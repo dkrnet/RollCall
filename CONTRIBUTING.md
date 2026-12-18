@@ -30,7 +30,7 @@ The planned default test runner is:
 python3 -m pytest -q
 ```
 
-The project does not yet have runnable tests. Test commands and deployment runtimes will be finalized with the first implementation; the supported Python range is 3.9–3.12 on RHEL 8/9. Do not claim successful test execution unless it actually occurred.
+The project does not yet have runnable tests. Test commands will be finalized with the first implementation. The source and regression-test range is Python 3.9–3.12; deployment targets are Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9. Do not claim successful test execution unless it actually occurred.
 
 ## License
 

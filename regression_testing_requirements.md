@@ -30,7 +30,7 @@
 
 **RT-015** Verify `closing` remains reportable indefinitely until authoritative absence is established; a stuck-session threshold may flag but never delete a record.
 
-**RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing.
+**RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing. On both RHEL 8 and 9, exercise concurrent sessions for different users, multiple sessions for one user where the login mechanism permits them, and mixed session types for one user on the same host (for example, GDM and SSH). In the target GDM configuration, test concurrent sessions for different users; multiple concurrent GDM sessions for the same user are not required. Test XRDP concurrency according to its configuration. RollCall must report OS-recognized sessions individually, not enforce login concurrency. Where available, compare observed sessions and properties against the existing Bash-based implementation and the authoritative OS source; do not treat the Bash implementation as a replacement for D-Bus and PAM regression testing.
 
 ## 3. Host and session identification
 
@@ -158,13 +158,13 @@
 
 ## 9. Packaging and deployment
 
-**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility, package contents and approved service/path names, systemd service behavior, SELinux enforcing, dedicated unprivileged server account and least-privilege permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
+**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility (RHEL 8.10/Python 3.12 and RHEL 9/Python 3.9), correct conditional Python dependencies and version-specific interpreter invocation without changes to the system Python default, package contents and approved service/path names, systemd service behavior, SELinux enforcing, dedicated unprivileged server account and least-privilege permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
 
 ## 10. CI and acceptance
 
 **RT-060** The project shall provide a repeatable command for fast, unprivileged Python tests (planned: `python3 -m pytest -q`), documented once package/dependency choices are made.
 
-**RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images.
+**RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images. Validate the production runtime combinations specifically on RHEL 8.10 with Red Hat Python 3.12 and RHEL 9 with Red Hat Python 3.9; the source compatibility matrix is not a requirement to install every version on each RHEL release.
 
 **RT-062** All mandatory regression tests shall pass before merging implementation changes. No tests may be weakened merely to match a failing implementation.
 

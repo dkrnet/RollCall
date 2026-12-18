@@ -6,7 +6,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 1. Definitions and scope
 
-**FR-001** RollCall shall track network-wide sessions on participating Red Hat Enterprise Linux 8 and 9 hosts.
+**FR-001** RollCall shall track network-wide sessions on participating Red Hat Enterprise Linux 8 and 9 hosts. The initial supported RHEL 8 deployment baseline is 8.10 (DEV-002).
 
 **FR-002** A **session exists** if the host operating system recognizes it as existing, regardless of whether the user believes that session is functioning. A session in the OS's `closing` state exists. An administrative removal is an inventory override, not a statement that the OS session ceased to exist.
 
