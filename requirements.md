@@ -161,3 +161,9 @@ This is the authoritative description of **required behavior**. Python-specific 
 **FR-ENROLL-002** Authenticate enrolled hosts by proof of possession of an approved SSH host private key, using application-scoped challenge-response over HTTPS. Public keys must be explicitly trusted by the enrolling administrator; unauthenticated key discovery alone is insufficient. Support a dedicated application key when suitable SSH host keys are unavailable.
 
 **FR-ENROLL-003** Provide scriptable local enrollment and host management commands with noninteractive operation, predictable exit codes and machine-readable results. External provisioning systems may invoke these commands; built-in automatic enrollment and provisioning integrations are outside initial release scope. Audit enrollment, rotation, revocation and conflict resolution. Disabling or unenrolling a host shall not itself remove its sessions.
+
+## Trusted host user attestation
+
+**FR-USERAUTH-001** Permit transparent user authentication for read-only session queries, including PAM login display, through an explicitly enrolled and authenticated host's trusted attestation of the locally established OS user identity. Do not require separate user credentials or domain membership. The central service shall independently resolve identity and enforce own-read/all-read authorization; host attestation alone shall not grant elevated permissions.
+
+**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and distinguish local accounts from enterprise identities; ambiguous identity shall not grant access to another user's records. Human administrative write authentication remains to be specified. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
