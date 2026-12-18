@@ -123,3 +123,9 @@
 **RT-PAM-002** In explicitly authorized isolated RHEL 8 and 9 integration environments, validate PAM configuration and actual user-visible login display for console, SSH, GDM and XRDP. Verify correct user authorization, terminal and graphical delivery, failure/unavailable messaging, and no disclosure on failed authentication.
 
 **RT-PAM-003** Verify bounded reporting and display under unavailable helpers, central service/network failures and slow or unavailable graphical delivery. Confirm login/logout remain functional, no orphaned work accumulates, and configuration rollback restores original PAM stacks. Ordinary CI shall use mocks and shall not modify live PAM configuration.
+
+## Central SQLite storage coverage
+
+**RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata.
+
+**RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory.
