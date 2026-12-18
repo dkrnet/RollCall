@@ -143,3 +143,11 @@
 **RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing.
 
 **RT-SESSION-002** Verify multiple sessions for one user on one host remain individually identifiable in login and CLI output using available session ID, establishment time, service, remote origin, terminal/display, state and idle information. Exercise forgotten/long-lived sessions, unknown fields, stale verification and reliable current-session correlation. Verify idle and closing never cause deletion.
+
+## Out-of-order report reconciliation
+
+**RT-ORDER-001** Deliver establishment, state and termination reports in differing orders across multiple sessions. Verify older nonconflicting observations are applied and conflicting observations resolve to newer authoritative information. Verify duplicate delivery is idempotent.
+
+**RT-ORDER-002** Verify a newer complete inventory suppresses delayed establishment of an absent session, including previously unknown sessions; an older complete inventory cannot erase a newer establishment. Incomplete inventories cannot establish absence. Verify ordering and absence/termination metadata survive central restart.
+
+**RT-ORDER-003** Exercise reporter restart, sequence reset, generation fencing, concurrent snapshot observation and delayed prior-boot reports. Verify ambiguous ordering cannot authorize removal and no stale report resurrects terminated sessions.

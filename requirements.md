@@ -50,9 +50,9 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-024** A valid complete inventory shall add sessions present but not previously known, update/verify sessions that remain present, and remove previously known sessions absent from that inventory **for the same host and operating instance**, subject to freshness/ordering.
 
-**FR-025** The repository shall reject or harmlessly ignore duplicate, malformed, unauthorized, replayed, incomplete, or out-of-order reports. No old report may roll back a newer accepted state.
+**FR-025** The repository shall reject malformed or unauthorized reports and handle duplicates and replays idempotently. Reports shall carry identifiably sequential IDs within their authenticated host/OS instance reporting stream. Accept valid older reports wherever their information does not conflict with newer authoritative observations; resolve conflicts in favor of newer observations, not arrival order. Incomplete inventories shall not establish absence. No old report may roll back newer accepted state.
 
-**FR-026** When events overlap snapshots, reconciliation shall honor the authoritative **generation/observation order**, not network arrival order. An older empty inventory must not erase a newly established session; an older establishment event must not resurrect a subsequently terminated session.
+**FR-026** When events overlap snapshots, reconciliation shall honor the authoritative **generation/observation order**, not network arrival order. Apply ordering per session, including authoritative absence from newer complete inventories and verified termination. An older empty inventory must not erase a newly established session; an older establishment event must not resurrect a subsequently terminated session or one absent from a newer complete inventory. Older nonconflicting observations of unrelated sessions remain usable.
 
 **FR-027** Host operating instances shall be distinguished across reboots so reused session IDs cannot be conflated. A verified change of operating instance shall trigger a defined reconciliation of records from the earlier instance; it must not be inferred from arbitrary hostname claims.
 
