@@ -158,13 +158,13 @@
 
 ## 9. Packaging and deployment
 
-**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility, package contents and approved service/path names, systemd service behavior, SELinux enforcing, dedicated unprivileged server account and least-privilege permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
+**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility (RHEL 8.10/Python 3.12 and RHEL 9/Python 3.9), correct conditional Python dependencies and version-specific interpreter invocation without changes to the system Python default, package contents and approved service/path names, systemd service behavior, SELinux enforcing, dedicated unprivileged server account and least-privilege permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
 
 ## 10. CI and acceptance
 
 **RT-060** The project shall provide a repeatable command for fast, unprivileged Python tests (planned: `python3 -m pytest -q`), documented once package/dependency choices are made.
 
-**RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images.
+**RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images. Validate the production runtime combinations specifically on RHEL 8.10 with Red Hat Python 3.12 and RHEL 9 with Red Hat Python 3.9; the source compatibility matrix is not a requirement to install every version on each RHEL release.
 
 **RT-062** All mandatory regression tests shall pass before merging implementation changes. No tests may be weakened merely to match a failing implementation.
 
