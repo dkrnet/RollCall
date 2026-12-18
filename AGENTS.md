@@ -92,3 +92,5 @@ Treat these as security-critical and regression-critical invariants.
 Before writing runtime code, confirm and document deployment runtime availability within the established Python 3.9–3.12 baseline, the OS session adapter, unique host/session identity strategy, report ordering/transport, central authentication and group authorization, storage engine and migrations, failure timeouts, and administrative removal policy. Preserve open requirements as open; do not fill them with guesses.
 
 **When in doubt, favor correctness and preservation of last-known session information over premature deletion, while always keeping the operating-system login path available.**
+
+PAM integration is mandatory for host session establishment/termination reporting and login display for console, SSH, GDM and XRDP. PAM callbacks are lifecycle signals, not independent proof of OS session termination. Keep Python application logic within the approved runtime baseline; resolve the PAM bridge explicitly before implementation. Test live PAM changes only in explicitly authorized isolated environments.
