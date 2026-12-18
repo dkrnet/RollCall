@@ -26,7 +26,7 @@ Do not silently resolve contradictions in favor of convenient implementation. Th
 ## 3. Language and compatibility
 
 - RollCall core implementation **must use Python**, consistent with `requirements-dev.md`; the PAM bridge may require an explicitly approved minimal native shim.
-- Support RHEL 8 and 9 and the selected, documented Python runtime compatibility.
+- Deploy with Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9; keep the full Python 3.9–3.12 source and test compatibility. Use distribution-conditional interpreter/dependencies in packaging, without changing the system Python default.
 - Maintain Python 3.9–3.12 compatibility; use only syntax and standard-library APIs available in Python 3.9 (e.g., `datetime.timezone.utc`, not `datetime.UTC`). Do not expand the supported range without an approved coordinated runtime upgrade.
 - Avoid unapproved runtime frameworks, data stores, network dependencies or privileged daemons.
 - When authoring project-owned Python code, use the SPDX identifier matching the existing `LICENSE`; do not alter the license file.
@@ -109,6 +109,6 @@ Treat these as security-critical and regression-critical invariants.
 
 ## 10. Initial implementation sequencing
 
-Before writing runtime code, confirm and document deployment runtime availability and compatible dependencies within the established Python 3.9–3.12 baseline on RHEL 8 and 9. The architectural policies for OS discovery, identity, ordering, transport, authentication, authorization, storage, failure timeouts, removal, UX and packaging are established in the requirements. Follow the phase-specific design gates in `development_roadmap.md` and the approval rules in `requirements-dev.md` §10 before implementing dependent features. Preserve open requirements as open; do not fill them with guesses.
+Before writing runtime code, confirm and document the compatibility of dependencies required in the relevant phase with the approved RHEL 8.10/Python 3.12 and RHEL 9/Python 3.9 deployments and the Python 3.9–3.12 baseline. The architectural policies for OS discovery, identity, ordering, transport, authentication, authorization, storage, failure timeouts, removal, UX and packaging are established in the requirements. Follow the phase-specific design gates in `development_roadmap.md` and the approval rules in `requirements-dev.md` §10 before implementing dependent features. Preserve open requirements as open; do not fill them with guesses.
 
 **When in doubt, favor correctness and preservation of last-known session information over premature deletion, while always keeping the operating-system login path available.**
