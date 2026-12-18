@@ -155,3 +155,9 @@
 ## HTTPS REST protocol coverage
 
 **RT-API-001** Verify versioned JSON requests/responses, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering.
+
+## Host authentication and enrollment coverage
+
+**RT-ENROLL-001** Verify authorized local enrollment and noninteractive automation, denial of unauthorized local/remote enrollment, trusted key registration, challenge freshness and replay resistance, application signature separation, wrong-key rejection, key rotation/revocation, scoped token behavior if used, and no private key disclosure or weakened permissions. Exercise standalone and domain hosts and supported FIPS algorithms.
+
+**RT-ENROLL-002** Verify enrollment operations use protected central service access, audit attribution, stable host IDs across authorized key rotation, and no session removal merely from disablement/revocation or duplicated key conflicts. Use isolated keys, identities and service fixtures; do not change production SSH/sudo configuration.

@@ -104,3 +104,5 @@ Use systemd-logind D-Bus for OS-authoritative session enumeration and state obse
 Reconcile sequential reports per session: accept older nonconflicting observations, prefer newer authoritative information in conflicts, and treat complete-inventory absence as ordered information. Do not use a host-wide high-water mark to discard unrelated late events.
 
 Use a versioned HTTPS REST API with JSON for central application operations. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.
+
+Host authentication uses approved SSH host keys and application-scoped challenge-response over HTTPS. Enrollment is privileged and local to the repository host through its protected service interface; external provisioning may invoke scriptable commands. Never weaken SSH key permissions, trust unverified key discovery, expose unrestricted signing or automatically remove sessions on revocation.

@@ -84,3 +84,5 @@ Host identity is centrally assigned and associated with an application-specific 
 Session discovery uses systemd-logind through D-Bus, supplemented by PAM lifecycle notifications. Reports distinguish individual sessions on the same host using available login time, service, remote origin, terminal/display, state and idle information.
 
 Host reporting, queries and administrative operations use a versioned HTTPS REST API with JSON and mandatory TLS validation.
+
+Hosts are explicitly enrolled by authorized administrators on the repository host and authenticate using SSH host keys over HTTPS challenge-response. Scriptable enrollment supports external provisioning automation without requiring domain membership.
