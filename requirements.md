@@ -182,8 +182,8 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-004** **Policy selected; implementation details outstanding (Phases 3–4/10).** Group defaults, cumulative privileges, local root exception and required administrative removal reason/audit are approved. Define NSS lookup/cache mechanics, administrative ordering boundary and audit retention.
 
-**OPEN-005** **Defaults selected; implementation details outstanding (Phases 5/7/9).** Use DEV-TIME-001. Define queue/capacity limits, jitter algorithm, configuration validation and precise freshness presentation without treating thresholds as removal criteria.
+**OPEN-005** **Defaults selected; implementation details outstanding (Phases 5/7/9).** Use DEV-TIME-001. Define queue/capacity limits, jitter algorithm, further operational configuration bounds and precise freshness presentation (Phase 1 establishes basic validation) without treating thresholds as removal criteria.
 
 **OPEN-006** **Resolved for initial release.** Only FR-REMOVE-001 conditions permit removal. No automatic age-based fallback or other unapproved fallback criterion.
 
-**OPEN-007** **Architecture selected; implementation details outstanding (Phases 6–10).** Define PAM bridge, service-stack placement, identity correlation, graphical delivery and timing, CLI schema/output, diagnostics and supported deployment lifecycle. Modality defaults off; the RPM split and single SPEC are approved.
+**OPEN-007** **Architecture selected; implementation details outstanding (Phases 6–10).** Define PAM bridge, service-stack placement, identity correlation, graphical delivery and timing, CLI schema/output, diagnostics and supported deployment lifecycle. Modality defaults off and the client INI setting login.dialog_modal is defined in Phase 1; the RPM split and single SPEC are approved.
