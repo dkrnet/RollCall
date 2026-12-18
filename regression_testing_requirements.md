@@ -129,3 +129,11 @@
 **RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata.
 
 **RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory.
+
+## Host and session identification coverage
+
+**RT-HOST-001** Verify stable internal host identity and session keys across live hostname/FQDN changes, IP changes and adapter replacement; verify distinct OS instances across authenticated, verified reboots and reused OS session IDs.
+
+**RT-HOST-002** Exercise independently booted clones with duplicate machine IDs, running VM clones with duplicate machine and boot IDs, hostname/IP/MAC reuse, missing network attributes and OS reinstall. Verify conflicting evidence cannot cause automatic removal or cross-host mutation, and existing sessions remain visible pending resolution.
+
+**RT-HOST-003** Verify domain-member and non-domain enrollment scenarios using the approved authentication mechanism; reject spoofed host attributes and unauthorized identity bindings. Verify raw machine ID is not transmitted and persistent identity mappings survive central restart.
