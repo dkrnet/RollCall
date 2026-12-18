@@ -16,7 +16,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 |---|---|---|
 | Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
 | OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
-| Central storage | SQLite with transactions, migrations, protected local storage and backups; validate concurrency and scale | Phase 2 |
+| Central storage | **Approved:** SQLite, exclusively accessed by the central service for application operations, default data directory `/var/lib/rollcall/`; transactions, migrations, protected storage and backups; validate concurrency and scale | Phase 2 |
 | Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
 | Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
 | User authentication | Kerberos/GSSAPI if enterprise infrastructure supports it; explicitly resolve login-time credential availability and trusted delegation | Phase 4 |
@@ -66,7 +66,7 @@ Bound all retries, work queues and subprocess lifetimes. Define failure behavior
 
 CLI candidates: rollcall, rollcall list, rollcall list --user USER, rollcall list --host HOST, rollcall list --all, rollcall hosts, rollcall status, rollcall remove SESSION_KEY. Define filtering, ordering, output fields, exit status, JSON schema, administrative confirmation and globally unambiguous session keys. Display closing and stale verification separately; distinguish unavailable from empty results and disclose incomplete coverage.
 
-Candidate paths: /etc/rollcall/, /var/lib/rollcall/, /run/rollcall/. Journal logging, dedicated unprivileged central account, separate rollcall-server and rollcall-client RPMs. Protect configuration, database, backups and credentials; do not require disabling SELinux. Audit administrative/security actions rather than retaining a full session history.
+Approved persistent data directory: /var/lib/rollcall/. Candidate configuration and runtime paths: /etc/rollcall/ and /run/rollcall/. Journal logging, dedicated unprivileged central account, separate rollcall-server and rollcall-client RPMs. Protect configuration, database, backups and credentials; do not require disabling SELinux. Audit administrative/security actions rather than retaining a full session history.
 
 **Exit gate:** approved design and updated requirements sufficient for dependent implementation; unresolved choices explicitly assigned to later gates. No production integration before security and acceptance gates.
 
@@ -78,7 +78,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 |---|---|---|---|
 | 0. Finalize design | Pending | Foundation documentation | Approved decisions and synchronized requirements; feasibility checks on target platforms |
 | 1. Development foundation | Pending | 0 runtime deployment/dependency gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
-| 2. Central repository | Pending | 1, storage and identity gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
+| 2. Central repository | Pending | 1, identity and storage schema/operational gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
 | 3. Reconciliation engine | Pending | 2, protocol and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
 | 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |
 | 5. Central service | Pending | 3, 4, transport gate | Authenticated versioned API, input validation, deadlines, concurrency, diagnostics; simulated clients can report/query safely |
