@@ -96,3 +96,5 @@ Users are identified across hosts by matching OS-established usernames and numer
 Configurable repository-host OS groups control elevated access: rollcall_auditors, rollcall_admins and rollcall_enrollment. Ordinary authenticated users need no special group.
 
 Repository-local root implicitly holds all administrative privileges; root on participating hosts receives no implicit network-wide elevation.
+
+Session records are removed only on verified authoritative absence/termination, verified reboot, or authorized audited administrative removal. No age-based automatic removal is supported in the initial release; administrative removal does not terminate OS sessions.
