@@ -22,7 +22,7 @@
 
 **DEV-012** Distinguish host identity and per-boot instance identity, and implement monotonic report ordering or equivalent robust sequencing. A delayed snapshot must never cancel a later session event; replayed event IDs must not resurrect terminated sessions.
 
-**DEV-013** Use transactions and concurrency controls appropriate to the selected persistence layer; restart must not lose already committed inventory records.
+**DEV-013** Use SQLite for centralized persistent storage, with atomic transactions, concurrency controls, schema migrations and safe backup/recovery procedures. Restart must not lose already committed inventory records. All application database access shall be mediated by the central RollCall service; clients and host reporters shall not access the database directly. The default persistent data directory shall be `/var/lib/rollcall/`, configurable for deployment and isolated testing. Restrict database, journal/WAL, backup and directory access to authorized service/maintenance identities.
 
 **DEV-014** An empty *complete* inventory is a valid authoritative update. An incomplete, failed, or timed-out enumeration must not be accepted as a complete inventory for removal purposes.
 
@@ -70,7 +70,7 @@
 
 ## 5. Decisions requiring explicit approval
 
-Before writing the implementation, document agreed selections for the minimum Python runtime, packaging, OS session adapter, persistent database, transport/API, central identity provider, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
+Before writing the implementation, document agreed selections for deployment Python runtime, packaging, OS session adapter, SQLite schema and operational settings, transport/API, central identity provider, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
 
 ## PAM integration requirements
 
