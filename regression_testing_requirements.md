@@ -161,3 +161,7 @@
 **RT-ENROLL-001** Verify authorized local enrollment and noninteractive automation, denial of unauthorized local/remote enrollment, trusted key registration, challenge freshness and replay resistance, application signature separation, wrong-key rejection, key rotation/revocation, scoped token behavior if used, and no private key disclosure or weakened permissions. Exercise standalone and domain hosts and supported FIPS algorithms.
 
 **RT-ENROLL-002** Verify enrollment operations use protected central service access, audit attribution, stable host IDs across authorized key rotation, and no session removal merely from disablement/revocation or duplicated key conflicts. Use isolated keys, identities and service fixtures; do not change production SSH/sudo configuration.
+
+## Trusted user attestation coverage
+
+**RT-USERAUTH-001** Verify transparent read-only CLI and PAM authentication using trusted local identity, authenticated host binding and central authorization. Reject forged username/UID/group claims, unprivileged impersonation, replay, unauthenticated hosts and ambiguous cross-host local/enterprise identity mappings. Verify read-only attestation cannot authorize administrative writes absent an explicitly approved mechanism. Exercise standalone and domain environments using isolated fixtures.

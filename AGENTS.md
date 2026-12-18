@@ -106,3 +106,5 @@ Reconcile sequential reports per session: accept older nonconflicting observatio
 Use a versioned HTTPS REST API with JSON for central application operations. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.
 
 Host authentication uses approved SSH host keys and application-scoped challenge-response over HTTPS. Enrollment is privileged and local to the repository host through its protected service interface; external provisioning may invoke scriptable commands. Never weaken SSH key permissions, trust unverified key discovery, expose unrestricted signing or automatically remove sessions on revocation.
+
+For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human write authentication is not yet approved.
