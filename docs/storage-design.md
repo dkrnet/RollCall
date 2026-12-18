@@ -2,7 +2,7 @@
 
 ## Scope and authority
 
-This is the internal persistence adapter for the central service only. It is not an enrollment API, authentication mechanism, authorization mechanism, report receiver, or reconciliation engine. Its callers must establish host identity, report validity, observation order and removal authority before persisting a reconciled decision. No client/PAM/CLI component opens the database; no database maintenance command is exposed remotely. The Phase 3 [reconciliation design](reconciliation-design.md) adds schema 2 and report-generation fencing, replay, verified-instance transition consumption and administrative override/audit. Actual identity proof, authorization, clone/conflict resolution and protected service interfaces remain Phases 4–5 gates.
+This is the internal persistence adapter for the central service only. It is not an enrollment API, authentication mechanism, authorization mechanism, report receiver, or reconciliation engine. Its callers must establish host identity, report validity, observation order and removal authority before persisting a reconciled decision. No client/PAM/CLI component opens the database; no database maintenance command is exposed remotely. The Phase 3 [reconciliation design](reconciliation-design.md) adds schema 2 and report-generation fencing, replay, verified-instance transition consumption and administrative override/audit. Phase 4 [authentication design](authentication-design.md) extends storage to schema 3 with enrolled public keys, identity holds, approved instance grants and authority revisions; actual protected service interfaces and platform evidence remain dependent gates.
 
 ## Initial storage model (schema 1, extended in Phase 3)
 

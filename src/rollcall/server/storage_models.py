@@ -91,3 +91,40 @@ class AuditEntry:
     keys: tuple[SessionKey, ...]
     boot_id: Optional[str] = None
     prior_boot_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class TrustedKey:
+    credential_ref: str
+    public_key: str
+    algorithm: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class IdentityHold:
+    credential_ref: str
+    candidate_boot_id: str
+    candidate_machine_id: str
+    observed_us: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class BootApproval:
+    credential_ref: str
+    boot_id: str
+    prior_boot_id: Optional[str]
+    approved_us: int
+    expires_us: int
+
+
+@dataclass(frozen=True)
+class EnrollmentAuditEntry:
+    action: str
+    at_us: int
+    actor_username: Optional[str]
+    actor_uid: Optional[int]
+    credential_ref: Optional[str]
+    boot_id: Optional[str]
+    reason: str

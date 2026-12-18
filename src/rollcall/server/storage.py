@@ -14,7 +14,8 @@ from typing import Iterable, Iterator, Optional, Tuple
 
 from rollcall.common.config import DATA_DIRECTORY
 from rollcall.server.storage_models import (
-    AuditEntry, HostRecord, HostReporting, Position, SessionKey, SessionOrder, SessionRecord,
+    AuditEntry, BootApproval, EnrollmentAuditEntry, HostRecord, HostReporting, IdentityHold,
+    Position, SessionKey, SessionOrder, SessionRecord, TrustedKey,
 )
 from rollcall.server.storage_schema import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION
 
@@ -588,3 +589,96 @@ class RepositoryTransaction:
                              "ORDER BY boot_id, session_id", (row["operation_id"],)))
             yield AuditEntry(row["action"], row["at_us"], row["actor_username"],
                              row["actor_uid"], row["reason"], keys, row["boot_id"], row["prior_boot_id"])
+
+    def trusted_key(self, credential_ref: str) -> Optional[TrustedKey]:
+        row = self._db.execute(
+            "SELECT * FROM trusted_public_keys WHERE credential_ref=?", (credential_ref,),
+        ).fetchone()
+        return TrustedKey(row["credential_ref"], row["public_key"], row["algorithm"], row["kind"]) if row else None
+
+    def register_trusted_key(self, host_id: str, key: TrustedKey) -> None:
+        with self._atomic_operation():
+            self.bind_credential(host_id, key.credential_ref)
+            self._db.execute("INSERT INTO trusted_public_keys VALUES (?, ?, ?, ?)",
+                             (key.credential_ref, key.public_key, key.algorithm, key.kind))
+
+    def credential_refs(self, host_id: str) -> Iterator[Tuple[str, bool]]:
+        for row in self._db.execute("SELECT credential_ref, enabled FROM credential_bindings WHERE host_id=?",
+                                    (host_id,)):
+            yield row["credential_ref"], bool(row["enabled"])
+
+    def boot_known_elsewhere(self, host_id: str, boot_id: str) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM host_instances WHERE boot_id=? AND host_id!=? LIMIT 1",
+            (boot_id, host_id),
+        ).fetchone() is not None
+
+    def identity_hold(self, host_id: str) -> Optional[IdentityHold]:
+        row = self._db.execute("SELECT * FROM identity_holds WHERE host_id=?", (host_id,)).fetchone()
+        if row is None:
+            return None
+        return IdentityHold(row["credential_ref"], row["candidate_boot_id"], row["candidate_machine_id"],
+                            row["observed_us"], row["reason"])
+
+    def persist_identity_hold(self, host_id: str, hold: IdentityHold) -> None:
+        self._db.execute(
+            """INSERT INTO identity_holds VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(host_id) DO UPDATE SET credential_ref=excluded.credential_ref,
+                   candidate_boot_id=excluded.candidate_boot_id,
+                   candidate_machine_id=excluded.candidate_machine_id,
+                   observed_us=excluded.observed_us, reason=excluded.reason""",
+            (host_id, hold.credential_ref, hold.candidate_boot_id, hold.candidate_machine_id,
+             hold.observed_us, hold.reason),
+        )
+
+    def clear_identity_hold(self, host_id: str) -> None:
+        self._db.execute("DELETE FROM identity_holds WHERE host_id=?", (host_id,))
+
+    def boot_approval(self, host_id: str) -> Optional[BootApproval]:
+        row = self._db.execute("SELECT * FROM boot_approvals WHERE host_id=?", (host_id,)).fetchone()
+        if row is None:
+            return None
+        return BootApproval(row["credential_ref"], row["boot_id"], row["prior_boot_id"],
+                            row["approved_us"], row["expires_us"])
+
+    def persist_boot_approval(self, host_id: str, approval: BootApproval) -> None:
+        self._db.execute(
+            """INSERT INTO boot_approvals VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(host_id) DO UPDATE SET credential_ref=excluded.credential_ref,
+                boot_id=excluded.boot_id, prior_boot_id=excluded.prior_boot_id,
+                approved_us=excluded.approved_us, expires_us=excluded.expires_us""",
+            (host_id, approval.credential_ref, approval.boot_id, approval.prior_boot_id,
+             approval.approved_us, approval.expires_us),
+        )
+
+    def clear_boot_approval(self, host_id: str) -> None:
+        self._db.execute("DELETE FROM boot_approvals WHERE host_id=?", (host_id,))
+
+    def enrollment_audit(self, host_id: str, action: str, at_us: int, reason: str,
+                         *, actor: Optional[Tuple[str, int]] = None,
+                         credential_ref: Optional[str] = None, boot_id: Optional[str] = None) -> None:
+        username, uid = actor if actor is not None else (None, None)
+        self._db.execute(
+            """INSERT INTO enrollment_audit(host_id, action, at_us, actor_username, actor_uid,
+                                            credential_ref, boot_id, reason)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (host_id, action, at_us, username, uid, credential_ref, boot_id, reason),
+        )
+
+    def enrollment_audit_entries(self, host_id: str) -> Iterator[EnrollmentAuditEntry]:
+        for row in self._db.execute("SELECT * FROM enrollment_audit WHERE host_id=? ORDER BY operation_id",
+                                    (host_id,)):
+            yield EnrollmentAuditEntry(row["action"], row["at_us"], row["actor_username"],
+                                       row["actor_uid"], row["credential_ref"], row["boot_id"], row["reason"])
+
+
+    def authority_revision(self, host_id: str) -> int:
+        row = self._db.execute("SELECT revision FROM host_authority_versions WHERE host_id=?",
+                               (host_id,)).fetchone()
+        return row[0] if row else 0
+
+    def bump_authority_revision(self, host_id: str) -> None:
+        self._db.execute(
+            """INSERT INTO host_authority_versions VALUES (?, 1)
+               ON CONFLICT(host_id) DO UPDATE SET revision=revision+1""", (host_id,),
+        )
