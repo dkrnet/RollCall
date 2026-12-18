@@ -177,3 +177,5 @@
 **RT-REMOVE-001** Verify verified termination, newer complete inventory absence, verified reboot and authorized administrative removal; retain records on incomplete inventory, unverified logout, closing, age, unreachable/silent hosts, revoked enrollment and identity conflict. Verify no age-based deletion configuration in initial release.
 
 **RT-REMOVE-002** Verify individual, exact user/host and whole-host administrative removal scopes, required reason and bulk confirmation, audit attribution and atomicity, remote/unauthorized denial, no OS termination, restoration on newer authoritative observation, and rejection of delayed/replayed older observations. Use isolated fixtures.
+
+**RT-TIME-001** Verify configurable defaults and elapsed-time bounds, including slow/trickling responses, authentication, IPC, retries, unavailable local service and repository, login success and no logout network wait. Verify immediate asynchronous reporting, single-flight reporting, bounded retry/backoff and pending resources, fresh inventory on recovery, and no deletion due to stale/prolonged closing thresholds. Use controlled clocks and isolated fault fixtures.
