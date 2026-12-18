@@ -76,3 +76,5 @@ The initial specification does not select the transport, service/API protocol, s
 ## License
 
 See the existing [LICENSE](LICENSE) file. The license is unchanged.
+
+Central persistence uses SQLite under `/var/lib/rollcall/` by default. Application clients and host reporters access session information exclusively through the central service.
