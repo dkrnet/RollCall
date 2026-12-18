@@ -1,8 +1,8 @@
 # RollCall Regression Testing Requirements
 
-**Status:** initial test specification, to be implemented alongside the Python application. This document defines tests of the behavior in `requirements.md`, following development constraints in `requirements-dev.md`.
+**Status:** consolidated initial test specification, to be implemented alongside the Python application. This document defines tests of the behavior in `requirements.md`, following development constraints in `requirements-dev.md`. Requirement IDs are stable.
 
-## 1. Framework, scope, and isolation
+## 1. Framework, scope and isolation
 
 **RT-001** Tests shall be implemented in Python using **pytest** as the primary framework, with dependencies documented when introduced.
 
@@ -16,7 +16,7 @@
 
 **RT-006** Maintain traceability between functional requirements and tests (in test identifiers, cases, or a requirements-to-tests map). When behavior changes, update tests and requirements together.
 
-## 2. OS semantics, collection, and events
+## 2. OS semantics, collection and events
 
 **RT-010** Verify an OS-recognized session is included even if `closing`, idle, online, opening, or otherwise not interactively usable.
 
@@ -30,7 +30,17 @@
 
 **RT-015** Verify `closing` remains reportable indefinitely until authoritative absence is established; a stuck-session threshold may flag but never delete a record.
 
-## 3. Reconciliation and ordering
+**RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing.
+
+## 3. Host and session identification
+
+**RT-HOST-001** Verify stable internal host identity and session keys across live hostname/FQDN changes, IP changes and adapter replacement; verify distinct OS instances across authenticated, verified reboots and reused OS session IDs.
+
+**RT-HOST-002** Exercise independently booted clones with duplicate machine IDs, running VM clones with duplicate machine and boot IDs, hostname/IP/MAC reuse, missing network attributes and OS reinstall. Verify conflicting evidence cannot cause automatic removal or cross-host mutation, and existing sessions remain visible pending resolution.
+
+**RT-HOST-003** Verify domain-member and non-domain enrollment scenarios using the approved authentication mechanism; reject spoofed host attributes and unauthorized identity bindings. Verify raw machine ID is not transmitted and persistent identity mappings survive central restart.
+
+## 4. Persistence, reconciliation and ordering
 
 **RT-020** Verify new events add sessions, duplicates do not duplicate records, valid updates change session state, and termination removes only the intended matching session.
 
@@ -42,7 +52,7 @@
 
 **RT-024** Simulate the opposite race: termination received before an older establishment event. The old event must not resurrect the session.
 
-**RT-025** Verify replayed report IDs, out-of-order sequences, and duplicate snapshots are safely rejected/ignored.
+**RT-025** Verify replayed report IDs and duplicate snapshots are idempotent. Out-of-order sequences shall apply older nonconflicting per-session observations while preventing rollback, stale resurrection, and conflicts with newer authoritative observations (RT-ORDER-001 through RT-ORDER-003).
 
 **RT-026** Verify same session identifier on two hosts or after a verified reboot does not cross-contaminate sessions.
 
@@ -52,17 +62,29 @@
 
 **RT-029** Verify previously committed central inventory and ordering state survive central service restart and persistent-store reopen.
 
-## 4. Authentication and role-based access
+**RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata.
 
-**RT-030** Verify anonymous access to all query and mutation endpoints is denied.
+**RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory.
+
+**RT-ORDER-001** Deliver establishment, state and termination reports in differing orders across multiple sessions. Verify older nonconflicting observations are applied and conflicting observations resolve to newer authoritative information. Verify duplicate delivery is idempotent.
+
+**RT-ORDER-002** Verify a newer complete inventory suppresses delayed establishment of an absent session, including previously unknown sessions; an older complete inventory cannot erase a newer establishment. Incomplete inventories cannot establish absence. Verify ordering and absence/termination metadata survive central restart.
+
+**RT-ORDER-003** Exercise reporter restart, sequence reset, generation fencing, concurrent snapshot observation and delayed prior-boot reports. Verify ambiguous ordering cannot authorize removal and no stale report resurrects terminated sessions.
+
+## 5. Network protocol, authentication and role-based access
+
+**RT-API-001** Verify versioned JSON requests/responses for host reporting and read-only queries, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering. Verify no remote human mutation/enrollment endpoints grant write access.
+
+**RT-030** Verify anonymous access to all protected query and mutation endpoints is denied; unauthenticated authentication-exchange initiation shall not disclose session information or authorize changes.
 
 **RT-031** Verify Standard users read their own sessions only, including attempts to request another user's ID directly or through bulk filters.
 
-**RT-032** Verify Auditor users read all sessions but cannot add, update, remove, or submit inventories.
+**RT-032** Verify a user with only Auditor elevation reads all sessions but cannot add, update, remove or submit inventories. Test independent cumulative privileges separately.
 
-**RT-033** Verify Administrator users can read and perform appropriately attributable authorized changes.
+**RT-033** Verify Administrator users can read all sessions and perform appropriately attributable authorized changes only through the protected local service interface on the repository host.
 
-**RT-034** Verify Reporter identities can mutate only their assigned host(s), not other hosts or administrative overrides.
+**RT-034** Verify Reporter identities can mutate only their assigned authenticated host records, not other hosts or administrative overrides.
 
 **RT-035** Verify hostile client-supplied usernames, group memberships, or host identifiers cannot substitute for server-established identity.
 
@@ -70,7 +92,39 @@
 
 **RT-037** Verify unauthorized bulk reconciliation is rejected **before** any record is modified.
 
-## 5. Best-effort behavior and failures
+**RT-ENROLL-001** Verify authorized local enrollment and noninteractive automation, denial of unauthorized local/remote enrollment, trusted key registration, challenge freshness and replay resistance, application signature separation, wrong-key rejection, dedicated application-key fallback, key rotation/revocation, scoped token behavior if used, and no private key disclosure or weakened permissions. Exercise standalone and domain hosts and supported FIPS algorithms.
+
+**RT-ENROLL-002** Verify enrollment operations use protected central service access, audit attribution, stable host IDs across authorized key rotation, and no session removal merely from disablement/revocation or duplicated key conflicts. Use isolated keys, identities and service fixtures; do not change production SSH/sudo configuration.
+
+**RT-USERAUTH-001** Verify transparent read-only CLI and PAM authentication using trusted local identity, authenticated host binding and central authorization. Reject forged username/UID/group claims, unprivileged impersonation, replay, unauthenticated hosts and missing or ambiguous username/UID identity mappings. Verify read-only attestation cannot authorize administrative writes through remote host attestation. Exercise standalone and domain environments using isolated fixtures.
+
+**RT-USERID-001** Verify same username/UID pairs across hosts (including local/domain combinations) share own-session access; same username with different UID and same UID with different username do not. Verify missing identity fails closed, account rename/UID change does not reassign existing records, and elevated central group lookup requires matching username and UID.
+
+**RT-GROUP-001** Verify default and configured group names, primary and supplementary membership, cumulative permissions, independent enrollment/session administration (enrollment-only does not confer all-session read), username/UID match, lookup failure, unknown repository account, forged client group claims, and remote privileged mutation denial even for members of administrative groups. Verify a valid attested ordinary user retains own-read access when there is no matching repository-host account or group lookup fails. Use isolated NSS fixtures.
+
+**RT-ROOT-001** Verify repository-local root can exercise all administrative roles without group membership, remote root receives no implicit elevated read or write privileges, explicitly authorized remote root can read according to ordinary group policy, remote root cannot perform human mutations, and local root mutations remain audited and service-mediated. Use isolated credential fixtures.
+
+**RT-ADMIN-001** Verify authorized local session administration and separately authorized enrollment administration, including SSH/sudo-equivalent test identities. Reject unauthorized local callers and all remote human mutation attempts, including attested administrator/root identities. Verify scoped host reporting remains functional and privileged local operations are audited and mediated by the central service.
+
+## 6. Administration, removal, auditing and privacy
+
+**RT-050** Verify allowed manual removals preserve administrative attribution, mandatory reason, timestamp and affected session identifiers and do not falsely assert OS verification.
+
+**RT-051** Verify there is no initial-release fallback or age-based removal mechanism or configuration beyond the explicit removal conditions in FR-REMOVE-001; test positive and negative cases in RT-REMOVE-001 and RT-REMOVE-002.
+
+**RT-052** Verify operational diagnostics show zero sessions vs missing reporting as distinct states.
+
+**RT-053** Verify sensitive origin/user/host information is not disclosed to unauthenticated or insufficiently privileged users.
+
+**RT-054** Verify malformed report inputs, excessive payloads, injection strings, malicious state values and untrusted IDs are rejected without code execution, query injection or partial mutation.
+
+**RT-055** Verify protected logs and response messages redact credentials and unnecessary sensitive details.
+
+**RT-REMOVE-001** Verify verified termination, newer complete inventory absence, verified reboot and authorized administrative removal; retain records on incomplete inventory, unverified logout, closing, age, unreachable/silent hosts, revoked enrollment and identity conflict. Verify no age-based deletion configuration in initial release.
+
+**RT-REMOVE-002** Verify individual, exact user/host and whole-host administrative removal scopes, required reason and explicit bulk confirmation (including noninteractive confirmation), timestamp, affected IDs, audit attribution and atomicity, remote/unauthorized denial, no OS termination, restoration on newer authoritative observation, and rejection of delayed/replayed older observations. Use isolated fixtures.
+
+## 7. Best-effort behavior and failures
 
 **RT-040** Verify central-service or transport unavailability does not prevent or materially delay an otherwise successful login.
 
@@ -88,21 +142,25 @@
 
 **RT-047** Verify success-empty and error-unavailable responses remain distinguishable to clients.
 
-## 6. Administration, auditing, and privacy
+**RT-TIME-001** Verify configurable defaults and elapsed-time bounds, including slow/trickling responses, authentication, IPC, retries, unavailable local service and repository, login success and no logout network wait. Verify immediate asynchronous reporting, single-flight reporting, bounded retry/backoff and pending resources, fresh inventory on recovery, and no deletion due to stale/prolonged closing thresholds. Use controlled clocks and isolated fault fixtures.
 
-**RT-050** Verify allowed manual removals preserve administrative attribution, reason/evidence when policy requires it, and do not falsely assert OS verification.
+## 8. PAM integration and user-facing presentation
 
-**RT-051** Verify fallback removal rules are not activated until documented and approved; test positive and negative cases once policy exists.
+**RT-PAM-001** Test open_session and close_session handling, identity correlation, repeated/missing callbacks, callbacks before OS session creation or before final removal, and closing-state retention. Verify no duplicate or premature removal and eventual inventory reconciliation.
 
-**RT-052** Verify operational diagnostics show zero sessions vs missing reporting as distinct states.
+**RT-PAM-002** In explicitly authorized isolated RHEL 8 and 9 integration environments, validate PAM configuration and actual user-visible login display for console, SSH, GDM and XRDP. Verify correct user authorization, terminal and graphical delivery, failure/unavailable messaging, and no disclosure on failed authentication.
 
-**RT-053** Verify sensitive origin/user/host information is not disclosed to unauthenticated or insufficiently privileged users.
+**RT-PAM-003** Verify bounded reporting and display under unavailable helpers, central service/network failures and slow or unavailable graphical delivery. Confirm login/logout remain functional, no orphaned work accumulates, and configuration rollback restores original PAM stacks. Ordinary CI shall use mocks and shall not modify live PAM configuration.
 
-**RT-054** Verify malformed report inputs, excessive payloads, injection strings, malicious state values and untrusted IDs are rejected without code execution, query injection or partial mutation.
+**RT-SESSION-002** Verify multiple sessions for one user on one host remain individually identifiable in login and CLI output using available session ID, establishment time, service, remote origin, terminal/display, state and idle information. Exercise forgotten/long-lived sessions, unknown fields, stale verification and reliable current-session correlation. Verify idle and closing never cause deletion.
 
-**RT-055** Verify protected logs and response messages redact credentials and unnecessary sensitive details.
+**RT-UI-001** Verify console/SSH and GDM/XRDP notifications, reliable current-session exclusion, closing and unverified visibility, separate state/idle/freshness, unavailable information handling, default nonmodal and configured modal graphical behavior, and no PAM or desktop initialization blocking, including when the desktop is not ready or acknowledgment is delayed. Verify CLI filters individually and combined, authorization, JSON, verbose, help/version, narrow terminal and color-free/noninteractive behavior, and separate privileged local administration.
 
-## 7. CI and acceptance
+## 9. Packaging and deployment
+
+**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility, package contents and approved service/path names, systemd service behavior, SELinux enforcing, dedicated unprivileged server account and least-privilege permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
+
+## 10. CI and acceptance
 
 **RT-060** The project shall provide a repeatable command for fast, unprivileged Python tests (planned: `python3 -m pytest -q`), documented once package/dependency choices are made.
 
@@ -116,70 +174,19 @@
 
 **RT-065** CI may initially be documentation-only while no executable code exists; add test jobs when code and dependencies are introduced. Do not claim passing tests that have not been run.
 
-## PAM integration coverage
+## 11. Functional requirements traceability
 
-**RT-PAM-001** Test open_session and close_session handling, identity correlation, repeated/missing callbacks, callbacks before OS session creation or before final removal, and closing-state retention. Verify no duplicate or premature removal and eventual inventory reconciliation.
+This is a topic-level planning crosswalk between the functional baseline and regression requirements, not evidence of executed tests. Individual test cases must trace the specific requirements they exercise (RT-006). Development-only constraints and out-of-scope features also require source/configuration/packaging review where an executable test is not applicable. OPEN IDs are decision-register entries, not test cases.
 
-**RT-PAM-002** In explicitly authorized isolated RHEL 8 and 9 integration environments, validate PAM configuration and actual user-visible login display for console, SSH, GDM and XRDP. Verify correct user authorization, terminal and graphical delivery, failure/unavailable messaging, and no disclosure on failed authentication.
-
-**RT-PAM-003** Verify bounded reporting and display under unavailable helpers, central service/network failures and slow or unavailable graphical delivery. Confirm login/logout remain functional, no orphaned work accumulates, and configuration rollback restores original PAM stacks. Ordinary CI shall use mocks and shall not modify live PAM configuration.
-
-## Central SQLite storage coverage
-
-**RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata.
-
-**RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory.
-
-## Host and session identification coverage
-
-**RT-HOST-001** Verify stable internal host identity and session keys across live hostname/FQDN changes, IP changes and adapter replacement; verify distinct OS instances across authenticated, verified reboots and reused OS session IDs.
-
-**RT-HOST-002** Exercise independently booted clones with duplicate machine IDs, running VM clones with duplicate machine and boot IDs, hostname/IP/MAC reuse, missing network attributes and OS reinstall. Verify conflicting evidence cannot cause automatic removal or cross-host mutation, and existing sessions remain visible pending resolution.
-
-**RT-HOST-003** Verify domain-member and non-domain enrollment scenarios using the approved authentication mechanism; reject spoofed host attributes and unauthorized identity bindings. Verify raw machine ID is not transmitted and persistent identity mappings survive central restart.
-
-## OS discovery and session distinguishability
-
-**RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing.
-
-**RT-SESSION-002** Verify multiple sessions for one user on one host remain individually identifiable in login and CLI output using available session ID, establishment time, service, remote origin, terminal/display, state and idle information. Exercise forgotten/long-lived sessions, unknown fields, stale verification and reliable current-session correlation. Verify idle and closing never cause deletion.
-
-## Out-of-order report reconciliation
-
-**RT-ORDER-001** Deliver establishment, state and termination reports in differing orders across multiple sessions. Verify older nonconflicting observations are applied and conflicting observations resolve to newer authoritative information. Verify duplicate delivery is idempotent.
-
-**RT-ORDER-002** Verify a newer complete inventory suppresses delayed establishment of an absent session, including previously unknown sessions; an older complete inventory cannot erase a newer establishment. Incomplete inventories cannot establish absence. Verify ordering and absence/termination metadata survive central restart.
-
-**RT-ORDER-003** Exercise reporter restart, sequence reset, generation fencing, concurrent snapshot observation and delayed prior-boot reports. Verify ambiguous ordering cannot authorize removal and no stale report resurrects terminated sessions.
-
-## HTTPS REST protocol coverage
-
-**RT-API-001** Verify versioned JSON requests/responses, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering.
-
-## Host authentication and enrollment coverage
-
-**RT-ENROLL-001** Verify authorized local enrollment and noninteractive automation, denial of unauthorized local/remote enrollment, trusted key registration, challenge freshness and replay resistance, application signature separation, wrong-key rejection, key rotation/revocation, scoped token behavior if used, and no private key disclosure or weakened permissions. Exercise standalone and domain hosts and supported FIPS algorithms.
-
-**RT-ENROLL-002** Verify enrollment operations use protected central service access, audit attribution, stable host IDs across authorized key rotation, and no session removal merely from disablement/revocation or duplicated key conflicts. Use isolated keys, identities and service fixtures; do not change production SSH/sudo configuration.
-
-## Trusted user attestation coverage
-
-**RT-USERAUTH-001** Verify transparent read-only CLI and PAM authentication using trusted local identity, authenticated host binding and central authorization. Reject forged username/UID/group claims, unprivileged impersonation, replay, unauthenticated hosts and missing or ambiguous username/UID identity mappings. Verify read-only attestation cannot authorize administrative writes through remote host attestation. Exercise standalone and domain environments using isolated fixtures.
-
-**RT-ADMIN-001** Verify authorized local session administration and separately authorized enrollment administration, including SSH/sudo-equivalent test identities. Reject unauthorized local callers and all remote human mutation attempts, including attested administrator/root identities. Verify scoped host reporting remains functional and privileged local operations are audited and mediated by the central service.
-
-**RT-USERID-001** Verify same username/UID pairs across hosts (including local/domain combinations) share own-session access; same username with different UID and same UID with different username do not. Verify missing identity fails closed, account rename/UID change does not reassign existing records, and elevated central group lookup requires matching username and UID.
-
-**RT-GROUP-001** Verify default and configured group names, primary and supplementary membership, cumulative permissions, independent enrollment/session administration, username/UID match, lookup failure, unknown repository account, forged client group claims, and remote privileged mutation denial even for members of administrative groups. Use isolated NSS fixtures.
-
-**RT-ROOT-001** Verify repository-local root can exercise all administrative roles without group membership, remote root receives no implicit elevated read or write privileges, explicitly authorized remote root can read according to ordinary group policy, remote root cannot perform human mutations, and local root mutations remain audited and service-mediated. Use isolated credential fixtures.
-
-**RT-REMOVE-001** Verify verified termination, newer complete inventory absence, verified reboot and authorized administrative removal; retain records on incomplete inventory, unverified logout, closing, age, unreachable/silent hosts, revoked enrollment and identity conflict. Verify no age-based deletion configuration in initial release.
-
-**RT-REMOVE-002** Verify individual, exact user/host and whole-host administrative removal scopes, required reason and bulk confirmation, audit attribution and atomicity, remote/unauthorized denial, no OS termination, restoration on newer authoritative observation, and rejection of delayed/replayed older observations. Use isolated fixtures.
-
-**RT-TIME-001** Verify configurable defaults and elapsed-time bounds, including slow/trickling responses, authentication, IPC, retries, unavailable local service and repository, login success and no logout network wait. Verify immediate asynchronous reporting, single-flight reporting, bounded retry/backoff and pending resources, fresh inventory on recovery, and no deletion due to stale/prolonged closing thresholds. Use controlled clocks and isolated fault fixtures.
-
-**RT-UI-001** Verify console/SSH and GDM/XRDP notifications, reliable current-session exclusion, closing and unverified visibility, separate state/idle/freshness, unavailable information handling, default nonmodal and configured modal graphical behavior, and no PAM or desktop initialization blocking. Verify CLI filters individually and combined, authorization, JSON, verbose, help/version, narrow terminal and color-free/noninteractive behavior, and separate privileged local administration.
-
-**RT-PKG-001** Verify a single SPEC builds the three RPMs, exact matching common dependencies, independent server/client and combined installation, RHEL 8/9 compatibility, systemd service behavior, SELinux enforcing, permissions, upgrade preservation and migrations, and no automatic PAM, enrollment or firewall modifications. Verify documented installation and recovery in isolated environments.
+| Topic | Functional requirements | Regression requirements |
+| --- | --- | --- |
+| OS scope/existence, state and coverage | `FR-001`, `FR-002`, `FR-003`, `FR-004`, `FR-005`, `FR-006`, `FR-043`, `FR-044` | `RT-010`, `RT-011`, `RT-013`, `RT-014`, `RT-015`, `RT-SESSION-001`, `RT-046`, `RT-REMOVE-001` |
+| Scope exclusions | `FR-075` | `RT-REMOVE-002`, `RT-PKG-001` |
+| Host collection and recovery | `FR-010`, `FR-011`, `FR-012`, `FR-013`, `FR-014`, `FR-015`, `FR-016`, `FR-017`, `FR-018` | `RT-012`, `RT-013`, `RT-014`, `RT-021`, `RT-022`, `RT-034`, `RT-042`, `RT-044`, `RT-045`, `RT-ORDER-001`, `RT-TIME-001` |
+| Persistent central inventory, ordered reconciliation and removal | `FR-020`, `FR-021`, `FR-022`, `FR-023`, `FR-024`, `FR-025`, `FR-026`, `FR-027`, `FR-028`, `FR-029`, `FR-030`, `FR-031`, `FR-032`, `FR-REMOVE-001`, `FR-REMOVE-002` | `RT-020`, `RT-021`, `RT-022`, `RT-023`, `RT-024`, `RT-025`, `RT-026`, `RT-027`, `RT-028`, `RT-029`, `RT-STORAGE-001`, `RT-STORAGE-002`, `RT-ORDER-001`, `RT-ORDER-002`, `RT-ORDER-003`, `RT-043`, `RT-050`, `RT-051`, `RT-052`, `RT-REMOVE-001`, `RT-REMOVE-002` |
+| Host, user and session identity and presentation data | `FR-040`, `FR-HOST-001`, `FR-HOST-002`, `FR-HOST-003`, `FR-USERID-001`, `FR-041`, `FR-042`, `FR-SESSION-001` | `RT-HOST-001`, `RT-HOST-002`, `RT-HOST-003`, `RT-USERID-001`, `RT-026`, `RT-SESSION-001`, `RT-SESSION-002`, `RT-046`, `RT-UI-001` |
+| Host enrollment and authentication | `FR-ENROLL-001`, `FR-ENROLL-002`, `FR-ENROLL-003` | `RT-API-001`, `RT-ENROLL-001`, `RT-ENROLL-002`, `RT-HOST-003`, `RT-ADMIN-001` |
+| User authentication and central authorization | `FR-050`, `FR-051`, `FR-052`, `FR-053`, `FR-054`, `FR-055`, `FR-056`, `FR-057`, `FR-USERAUTH-001`, `FR-USERAUTH-002`, `FR-GROUP-001`, `FR-ROOT-001`, `FR-ADMIN-001`, `FR-ADMIN-002` | `RT-030`, `RT-031`, `RT-032`, `RT-033`, `RT-034`, `RT-035`, `RT-036`, `RT-037`, `RT-USERAUTH-001`, `RT-USERID-001`, `RT-GROUP-001`, `RT-ROOT-001`, `RT-ADMIN-001`, `RT-053`, `RT-REMOVE-002` |
+| Login and interactive queries | `FR-PAM-001`, `FR-PAM-002`, `FR-PAM-003`, `FR-PAM-004`, `FR-060`, `FR-061`, `FR-062`, `FR-063`, `FR-064`, `FR-UI-001`, `FR-UI-002` | `RT-PAM-001`, `RT-PAM-002`, `RT-PAM-003`, `RT-SESSION-002`, `RT-040`, `RT-041`, `RT-046`, `RT-047`, `RT-TIME-001`, `RT-UI-001` |
+| Robustness and operations | `FR-070`, `FR-071`, `FR-072`, `FR-073`, `FR-074`, `FR-TIME-001` | `RT-028`, `RT-029`, `RT-042`, `RT-043`, `RT-044`, `RT-045`, `RT-052`, `RT-054`, `RT-055`, `RT-API-001`, `RT-TIME-001` |
+| Deployment | `FR-PKG-001` | `RT-PKG-001`, `RT-STORAGE-002`, `RT-PAM-003` |
