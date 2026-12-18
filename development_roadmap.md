@@ -1,6 +1,6 @@
 # RollCall — Initial Release Development Roadmap
 
-Status: design baseline approved; Phase 0 consolidation and feasibility gates in progress. Target: first operational release (version TBD).
+Status: design baseline and deployment-runtime selection approved; Phase 0 documentation review and foundation dependency check outstanding. Target: first operational release (version TBD).
 
 This roadmap sequences development; it does not supersede [functional requirements](requirements.md), [development requirements](requirements-dev.md), [regression testing requirements](regression_testing_requirements.md), or [agent instructions](AGENTS.md). Approved policies are recorded in the authoritative requirements; remaining design choices are gates, not implementation authorizations. Maintain phase status and links to implementing PRs here as work progresses.
 
@@ -14,7 +14,7 @@ Status: in progress. Consolidated policies are established; resolve the followin
 
 | Decision | Approved baseline and outstanding implementation choices | Gate |
 |---|---|---|
-| Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
+| Python runtime and dependencies | **Approved:** Python 3.9–3.12 source and test compatibility, aligned with Issues and ProvManager; Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9. Verify phase-specific dependencies | Phase 1 |
 | OS source and event detection | **Approved:** systemd-logind D-Bus, supplemented by PAM lifecycle notifications; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions; resolve gaps before release | Phase 6 |
 | Central storage | **Approved:** SQLite, exclusively accessed by the central service for application operations, default data directory `/var/lib/rollcall/`; transactions, migrations, protected storage and backups; validate concurrency and scale | Phase 2 |
 | Service and transport | **Approved:** Python central service, versioned HTTPS REST API with JSON, mandatory TLS validation, bounded requests and structured errors; host authentication and user attestation approved; endpoint schemas, local interface, framework and TLS deployment remain open; human mutations are local-only | Phase 5; contract before phase 3 |
@@ -30,6 +30,12 @@ Status: in progress. Consolidated policies are established; resolve the followin
 | Operational limits | **Approved:** DEV-TIME-001 defaults; exact queue/capacity limits, configuration validation and jitter algorithm remain open | Phase 5/7/9 |
 | Packaging | **Approved:** single packaging/rollcall.spec for rollcall-common, rollcall-server and rollcall-client; matching common dependencies; independent installation, RHEL 8/9, systemd, SELinux enforcing, dedicated service identity; build/runtime dependencies, scriptlets and SELinux policy remain open | Phase 10 |
 | Audit and deployment | Administrative/security audit retention, privacy, backup/restore, upgrade and rollback, supported scale and acceptance thresholds | Phase 10/11 |
+
+### Deployment runtime selection and evidence
+
+Approved deployment targets (2026-12-18): RHEL 8.10 with Red Hat Python 3.12 and RHEL 9 with Red Hat Python 3.9. Red Hat lists both as full-life Application Streams for their respective distributions. On RHEL 9, Python 3.12 instead has a published retirement date of April 2027; Python 3.9 on RHEL 8 retired in November 2025. See the [Red Hat Application Streams Life Cycle](https://access.redhat.com/support/policy/updates/rhel-app-streams-life-cycle), [RHEL 8 Python documentation](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/installing-and-using-dynamic-programming-languages_configuring-basic-system-settings), and [RHEL 9 Python documentation](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/installing_and_using_dynamic_programming_languages/assembly_installing-and-using-python_installing-and-using-dynamic-programming-languages).
+
+The production runtime targets intentionally differ to obtain the longest vendor maintenance under the agreed source compatibility range. Keep the test matrix at Python 3.9, 3.10, 3.11 and 3.12, use an explicit version-specific interpreter and conditional Python dependencies in one SPEC; do not change the OS default Python. Published package availability/lifecycle is verified from vendor documentation, not installation or integration testing. Verify the compatible foundation dependencies before writing runtime code and test actual RHEL runtime combinations in the dependent phases.
 
 ### Approved component boundaries
 
@@ -74,7 +80,7 @@ CLI: rollcall list (own by default), authorized --all, combinable --user, --uid,
 
 Deployment: one `packaging/rollcall.spec` builds `rollcall-common`, `rollcall-server`, and `rollcall-client` with an exact matching common version/release dependency, without server/client dependency on each other. Use approved paths and service names in DEV-PKG-001. Protect configuration, database, backups and credentials; use an unprivileged server account, minimal client privileges, systemd/journald and SELinux enforcing. Installation does not modify PAM, enroll hosts or change firewall rules. Audit administrative/security actions rather than retaining full session history; preserve data/configuration on upgrade.
 
-**Exit gate:** consolidated requirements reviewed and merged, deployment runtime/dependency availability and lifecycle confirmed for both RHEL versions, and remaining implementation choices explicitly assigned to dependent phase gates below. Resolve each gate before its dependent work; owner approval is required as specified in requirements-dev.md §10. No production integration before security and acceptance gates.
+**Exit gate:** consolidated requirements and approved runtime strategy reviewed and merged; Red Hat deployment runtime availability and lifecycle established from vendor documentation; compatible foundation dependencies and test matrix confirmed before runtime code; remaining implementation choices explicitly assigned to dependent phase gates below. Resolve each gate before its dependent work; owner approval is required as specified in requirements-dev.md §10. No production integration before security and acceptance gates.
 
 ### Remaining gate decisions and ownership
 
@@ -82,7 +88,7 @@ The owner has approved the policies in the requirements. Resolve implementation 
 
 | Before phase | Remaining gate |
 |---|---|
-| 1 | Deployment Python runtime availability/lifecycle on RHEL 8 and 9, compatible foundation dependencies and test matrix |
+| 1 | Confirm compatible foundation dependencies and the Python 3.9–3.12 test matrix against the approved RHEL 8.10/Python 3.12 and RHEL 9/Python 3.9 targets; no further runtime selection needed |
 | 2 | Host/instance identity bindings, conflict and reinstall handling, SQLite schema, transaction/migration and backup model; coordinate identity/ordering metadata with Phases 3–4 |
 | 3 | Report contract, ordering/generation fencing, verified boot transitions, concurrent observations, absence/termination metadata, administrative ordering boundary and audit model |
 | 4 | Signing/challenge and optional token lifecycle, key rotation/revocation, local peer identity, central NSS lookup/cache behavior, trust delegation; identity binding and conflict policy from Phase 2. Treat compromised enrolled hosts as a read-only attestation risk, including for centrally elevated reader identities |
@@ -97,7 +103,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 
 | Phase | Status | Dependencies | Deliverables and acceptance gate |
 |---|---|---|---|
-| 0. Finalize design | In progress | Foundation documentation and approved design PRs | Review and merge consolidated documents; verify target-platform runtime/dependency availability; assign remaining feasibility and implementation gates |
+| 0. Finalize design | In progress | Foundation documentation and approved design PRs | Consolidation merged in PR #20; deployment runtime selection approved and vendor lifecycle verified; merge remaining clarifications, confirm foundation dependency compatibility and assign remaining implementation gates |
 | 1. Development foundation | Pending | 0 exit gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
 | 2. Central repository | Pending | 1, identity and storage schema/operational gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
 | 3. Reconciliation engine | Pending | 2, report contract/order and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
@@ -135,4 +141,4 @@ Each phase is a focused development task with regression tests, a branch and pul
 
 ## Progress tracking
 
-Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall/pull/1). Protected default branch established. Approved architectural design through [PR #19](https://github.com/dkrnet/RollCall/pull/19) is incorporated into this baseline. No implementation phase has been completed. Update the phase table with In progress / Blocked / Complete and supporting PR/test evidence as development proceeds.
+Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall/pull/1). Protected default branch established. Approved architectural design through [PR #19](https://github.com/dkrnet/RollCall/pull/19) is incorporated into the consolidated baseline merged in [PR #20](https://github.com/dkrnet/RollCall/pull/20). No implementation phase has been completed. Update the phase table with In progress / Blocked / Complete and supporting PR/test evidence as development proceeds.
