@@ -14,7 +14,9 @@ RollCall handles security-sensitive information: which users are logged into whi
 
 - No anonymous access to session queries or mutations.
 - Central authentication is mandatory for users and reporting hosts.
-- Ordinary users may read only their own sessions; configured auditors may read all; administrators may write subject to administrative safeguards.
+- Read-only queries use trusted enrolled-host attestation of the exact OS username and numeric UID. Ordinary users read their own sessions; centrally authorized auditors and session administrators may read all. Group elevation uses repository-host NSS and matching username/UID.
+- Privileged human session mutations and separately authorized host enrollment/credential changes require kernel-verified local credentials on the repository host and service-mediated authorization; SSH login to that host is permitted. Only local root holds implicit administrative privileges. Remote host attestation never authorizes human writes.
+- Host reports and queries use validated HTTPS; enrolled hosts prove possession of explicitly trusted SSH host keys (or dedicated application keys). A compromised privileged enrolled host may falsely attest a user identity for reads, including an identity with all-session read privileges. Enroll hosts within this trust model.
 - Reporter identities must be restricted to their authorized hosts, not granted global administrative access.
 - Reports must be authenticated, validated, ordered and replay-resistant; never accept untrusted client-asserted identity.
 - Session records must persist when hosts go offline; failure or staleness must not be mistaken for verified termination.
@@ -25,7 +27,7 @@ RollCall handles security-sensitive information: which users are logged into whi
 
 ## Deployment
 
-No deployment mechanism or security configuration is approved yet. Do not expose a prototype central service to untrusted networks or integrate it with production authentication until its authentication, authorization, transport security, storage protections, and tests have been reviewed.
+The deployment architecture is approved (single SPEC for common/server/client RPMs, systemd, SELinux enforcing and protected SQLite storage), but implementation, detailed security configuration and deployment validation are outstanding. Do not expose a prototype central service to untrusted networks or integrate it with production authentication until its authentication, authorization, transport security, storage protections, and tests have been reviewed.
 
 ## Disclosure and handling
 
