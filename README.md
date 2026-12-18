@@ -1,6 +1,6 @@
 # RollCall
 
-**RollCall** is a Python-based, distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
+**RollCall** is a Python 3.9–3.12-based, distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
 > **Project status:** Initial design. No working session-management implementation has been committed. Do not rely on RollCall as an operational cybersecurity control until the implementation and its regression/integration tests are complete.
 

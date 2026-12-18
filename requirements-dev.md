@@ -6,7 +6,7 @@
 
 **DEV-001** The application, host reporting components, central service, administrative/query tools, and automated tests shall be implemented in **Python**. Avoid using shell scripts for core session reconciliation or authorization logic.
 
-**DEV-002** Support Red Hat Enterprise Linux **8 and 9**, including the Python runtime versions supplied by the targeted RHEL release(s). Do not assume newer language features are available without selecting a supported deployment runtime. Record the minimum supported Python version before introducing dependencies or runtime-specific syntax.
+**DEV-002** Support Red Hat Enterprise Linux **8 and 9** using Python **3.9 through 3.12**, inclusive. Python 3.9 is the minimum language and standard-library API baseline. Do not use newer syntax or APIs (for example, use `datetime.timezone.utc`, not `datetime.UTC`). Python 3.13 and later are outside the supported range until an intentional, coordinated runtime upgrade across RollCall, Issues and ProvManager. Do not introduce a dependency on the deprecated `cgi` module. Select and document supported deployment runtimes and compatible dependencies for both RHEL versions.
 
 **DEV-003** Prefer Python's standard library when practical. Additional runtime packages shall be explicitly declared, version-constrained appropriately, licensed compatibly, and justified by their function.
 

@@ -6,7 +6,7 @@ This roadmap sequences development; it does not supersede [functional requiremen
 
 ## Release scope and established decisions
 
-Python on RHEL 8 and 9; host-initiated individual establishment, termination and state-change reports plus recurring complete inventories; OS-authoritative session existence including closing; persistent central inventory and ordering state; no mandatory local inventory persistence; authenticated central authorization with own-read, all-read, and all-write human roles; best-effort bounded login reporting; on-demand queries. No deletion solely because a host is unreachable or data is stale. No session killing, web UI, or high availability is proposed for the first release.
+Python 3.9–3.12 on RHEL 8 and 9; host-initiated individual establishment, termination and state-change reports plus recurring complete inventories; OS-authoritative session existence including closing; persistent central inventory and ordering state; no mandatory local inventory persistence; authenticated central authorization with own-read, all-read, and all-write human roles; best-effort bounded login reporting; on-demand queries. No deletion solely because a host is unreachable or data is stale. No session killing, web UI, or high availability is proposed for the first release.
 
 ## Phase 0 — Design decisions
 
@@ -14,7 +14,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 
 | Decision | Proposed starting point | Gate |
 |---|---|---|
-| Python runtime and dependencies | Python 3.9 compatibility candidate; verify supported runtimes and lifecycle on RHEL 8/9 before selection | Phase 1 |
+| Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
 | OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
 | Central storage | SQLite with transactions, migrations, protected local storage and backups; validate concurrency and scale | Phase 2 |
 | Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
@@ -76,7 +76,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 | Phase | Status | Dependencies | Deliverables and acceptance gate |
 |---|---|---|---|
 | 0. Finalize design | Pending | Foundation documentation | Approved decisions and synchronized requirements; feasibility checks on target platforms |
-| 1. Development foundation | Pending | 0 runtime gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
+| 1. Development foundation | Pending | 0 runtime deployment/dependency gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
 | 2. Central repository | Pending | 1, storage and identity gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
 | 3. Reconciliation engine | Pending | 2, protocol and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
 | 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |

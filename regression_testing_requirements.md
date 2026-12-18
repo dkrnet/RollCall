@@ -106,7 +106,7 @@
 
 **RT-060** The project shall provide a repeatable command for fast, unprivileged Python tests (planned: `python3 -m pytest -q`), documented once package/dependency choices are made.
 
-**RT-061** Tests shall run against all supported Python versions and, where feasible, RHEL 8/9 environments or suitable CI images.
+**RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images.
 
 **RT-062** All mandatory regression tests shall pass before merging implementation changes. No tests may be weakened merely to match a failing implementation.
 

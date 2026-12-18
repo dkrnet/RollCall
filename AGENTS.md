@@ -27,7 +27,7 @@ Do not silently resolve contradictions in favor of convenient implementation. Ex
 
 - RollCall implementation **must use Python**, consistent with `requirements-dev.md`.
 - Support RHEL 8 and 9 and the selected, documented Python runtime compatibility.
-- Do not assume a modern Python syntax version before the baseline is selected.
+- Maintain Python 3.9–3.12 compatibility; use only syntax and standard-library APIs available in Python 3.9 (e.g., `datetime.timezone.utc`, not `datetime.UTC`). Do not expand the supported range without an approved coordinated runtime upgrade.
 - Avoid unapproved runtime frameworks, data stores, network dependencies or privileged daemons.
 - When authoring project-owned Python code, use the SPDX identifier matching the existing `LICENSE`; do not alter the license file.
 
@@ -89,6 +89,6 @@ Treat these as security-critical and regression-critical invariants.
 
 ## 9. Initial implementation sequencing
 
-Before writing runtime code, confirm and document the Python compatibility baseline, the OS session adapter, unique host/session identity strategy, report ordering/transport, central authentication and group authorization, storage engine and migrations, failure timeouts, and administrative removal policy. Preserve open requirements as open; do not fill them with guesses.
+Before writing runtime code, confirm and document deployment runtime availability within the established Python 3.9–3.12 baseline, the OS session adapter, unique host/session identity strategy, report ordering/transport, central authentication and group authorization, storage engine and migrations, failure timeouts, and administrative removal policy. Preserve open requirements as open; do not fill them with guesses.
 
 **When in doubt, favor correctness and preservation of last-known session information over premature deletion, while always keeping the operating-system login path available.**
