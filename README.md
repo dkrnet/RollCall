@@ -82,3 +82,5 @@ Central persistence uses SQLite under `/var/lib/rollcall/` by default. Applicati
 Host identity is centrally assigned and associated with an application-specific machine identifier, authenticated reporting identity and observed hostname/network attributes. Session keys combine internal host ID, Linux boot ID and OS session ID. Domain membership is optional; ambiguous host identification never authorizes automatic session removal.
 
 Session discovery uses systemd-logind through D-Bus, supplemented by PAM lifecycle notifications. Reports distinguish individual sessions on the same host using available login time, service, remote origin, terminal/display, state and idle information.
+
+Host reporting, queries and administrative operations use a versioned HTTPS REST API with JSON and mandatory TLS validation.

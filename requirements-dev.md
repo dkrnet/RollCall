@@ -87,3 +87,9 @@ Before writing the implementation, document agreed selections for deployment Pyt
 **DEV-SESSION-001** Use systemd-logind through its D-Bus interface as the authoritative OS session source, supplemented by PAM lifecycle notifications. Enumerate complete OS-recognized inventories and observe session creation, removal and relevant state/property changes. Validate completeness and property availability on RHEL 8 and 9 for console, SSH, GDM and XRDP; do not silently omit unsupported sessions or treat incomplete enumeration as complete. Resolve coverage gaps explicitly before release. Select a Python 3.9–3.12-compatible D-Bus binding during dependency design.
 
 **DEV-SESSION-002** Preserve OS-reported values and distinguish unavailable fields, idle hints, session state and verification freshness. Derive durations only from valid timestamps and do not interpret idle hints as proof of inactivity or disconnection. PAM notifications trigger observation/reporting but do not override OS existence.
+
+## Communication protocol
+
+**DEV-API-001** Use a versioned HTTPS REST API with JSON request and response bodies for central application operations, including host reports, session queries and administrative operations. Require TLS certificate and hostname validation; do not permit plaintext or disabled verification. PAM may use a bounded local helper or IPC to reach the API. Authentication mechanism, endpoint schema and TLS deployment configuration remain to be specified.
+
+**DEV-API-002** Define structured errors, request size limits, bounded connection/request deadlines, safe retries and idempotent report processing. Enforce authorization centrally on every operation; distinguish unavailable or incomplete results from empty inventories. Preserve report observation order across retries.

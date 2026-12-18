@@ -102,3 +102,5 @@ Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite 
 Use systemd-logind D-Bus for OS-authoritative session enumeration and state observation, supplemented by PAM lifecycle notifications. Preserve individual session distinguishability, unknown fields and independent state/idle/freshness semantics. Resolve RHEL 8/9 coverage gaps before release.
 
 Reconcile sequential reports per session: accept older nonconflicting observations, prefer newer authoritative information in conflicts, and treat complete-inventory absence as ordered information. Do not use a host-wide high-water mark to discard unrelated late events.
+
+Use a versioned HTTPS REST API with JSON for central application operations. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.
