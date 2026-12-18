@@ -136,7 +136,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
 
-**OPEN-003** Storage engine, API contract, service topology, and host-instance/report ordering design.
+**OPEN-003** API contract, service topology, host/session identity and host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
 
 **OPEN-004** Group names, role precedence, administrator removal evidence, and operational audit-retention policy.
 
