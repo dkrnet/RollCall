@@ -151,3 +151,7 @@
 **RT-ORDER-002** Verify a newer complete inventory suppresses delayed establishment of an absent session, including previously unknown sessions; an older complete inventory cannot erase a newer establishment. Incomplete inventories cannot establish absence. Verify ordering and absence/termination metadata survive central restart.
 
 **RT-ORDER-003** Exercise reporter restart, sequence reset, generation fencing, concurrent snapshot observation and delayed prior-boot reports. Verify ambiguous ordering cannot authorize removal and no stale report resurrects terminated sessions.
+
+## HTTPS REST protocol coverage
+
+**RT-API-001** Verify versioned JSON requests/responses, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering.
