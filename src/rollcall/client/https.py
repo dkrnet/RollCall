@@ -2,6 +2,7 @@
 """Trusted host-helper HTTPS client. No server imports and no unrestricted signing IPC."""
 import http.client
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -47,6 +48,9 @@ def _post(origin, route, body, *, context, deadline, connection_timeout):
             raise wire.WireError("Truncated response")
         deadline.remaining()
         return wire.result_of({"status": response.status, "body": wire.decode(raw)})
+    except socket.timeout:
+        # Python 3.9 distinguishes socket.timeout from built-in TimeoutError.
+        raise wire.DeadlineExceeded("HTTPS socket deadline") from None
     finally:
         connection.close()
 

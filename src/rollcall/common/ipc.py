@@ -11,7 +11,10 @@ def exchange(path, request, *, listener_uid, deadline):
     uid(listener_uid)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(deadline.remaining())
-        connection.connect(str(path))
+        try:
+            connection.connect(str(path))
+        except socket.timeout:
+            raise wire.DeadlineExceeded("Unix connection deadline") from None
         # REGRESSION GUARD: never send sensitive data to a substituted socket.
         if peer_credentials(connection).uid != listener_uid:
             raise AuthenticationError("Unexpected local listener identity")

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer  # TEST FIXTURE ONLY
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -78,6 +78,16 @@ class WireTests(unittest.TestCase):
             with self.assertRaises(wire.LimitExceeded):
                 wire.receive_frame(left, wire.Deadline(1))
 
+
+    def test_socket_timeout_normalized_read_write(self):
+        # Python 3.9 socket.timeout is not a TimeoutError subclass.
+        connection = Mock()
+        connection.recv.side_effect = socket.timeout("fixture")
+        with self.assertRaises(wire.DeadlineExceeded):
+            wire.receive_frame(connection, wire.Deadline(1))
+        connection.sendall.side_effect = socket.timeout("fixture")
+        with self.assertRaises(wire.DeadlineExceeded):
+            wire.send_frame(connection, {}, wire.Deadline(1))
 
     def test_transport_limits_config(self):
         with TemporaryDirectory() as directory:

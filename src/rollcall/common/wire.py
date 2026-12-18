@@ -211,7 +211,11 @@ def _read_exact(connection, count, deadline):
     data = bytearray()
     while len(data) < count:
         connection.settimeout(deadline.remaining())
-        block = connection.recv(min(65536, count - len(data)))
+        try:
+            block = connection.recv(min(65536, count - len(data)))
+        except socket.timeout:
+            # REGRESSION GUARD: Python 3.9 socket.timeout is not TimeoutError.
+            raise DeadlineExceeded("Frame read deadline") from None
         if not block:
             raise WireError("Truncated frame")
         data.extend(block)
@@ -230,7 +234,10 @@ def send_frame(connection, value, deadline, *, maximum=MAX_FRAME):
     data = encode(value, maximum=maximum)
     connection.settimeout(deadline.remaining())
     # Python sendall applies timeout to the entire send, not each chunk.
-    connection.sendall(struct.pack("!I", len(data)) + data)
+    try:
+        connection.sendall(struct.pack("!I", len(data)) + data)
+    except socket.timeout:
+        raise DeadlineExceeded("Frame write deadline") from None
     deadline.remaining()
 
 
