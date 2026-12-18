@@ -1,0 +1,116 @@
+# RollCall — Initial Release Development Roadmap
+
+Status: proposed roadmap; foundational documentation merged. Target: first operational release (version TBD).
+
+This roadmap sequences development; it does not supersede [functional requirements](requirements.md), [development requirements](requirements-dev.md), [regression testing requirements](regression_testing_requirements.md), or [agent instructions](AGENTS.md). Recommendations below are not approved architectural decisions until recorded in the appropriate requirements. Maintain phase status and links to implementing PRs here as work progresses.
+
+## Release scope and established decisions
+
+Python on RHEL 8 and 9; host-initiated individual establishment, termination and state-change reports plus recurring complete inventories; OS-authoritative session existence including closing; persistent central inventory and ordering state; no mandatory local inventory persistence; authenticated central authorization with own-read, all-read, and all-write human roles; best-effort bounded login reporting; on-demand queries. No deletion solely because a host is unreachable or data is stale. No session killing, web UI, or high availability is proposed for the first release.
+
+## Phase 0 — Design decisions
+
+Status: pending. Resolve the following before dependent implementation. Perform small feasibility experiments where needed, especially on both target RHEL releases. Record approved decisions in the requirements, not just this roadmap.
+
+| Decision | Proposed starting point | Gate |
+|---|---|---|
+| Python runtime and dependencies | Python 3.9 compatibility candidate; verify supported runtimes and lifecycle on RHEL 8/9 before selection | Phase 1 |
+| OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
+| Central storage | SQLite with transactions, migrations, protected local storage and backups; validate concurrency and scale | Phase 2 |
+| Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
+| Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
+| User authentication | Kerberos/GSSAPI if enterprise infrastructure supports it; explicitly resolve login-time credential availability and trusted delegation | Phase 4 |
+| Host authentication | Kerberos host/service principals or mutual TLS; define enrollment, identity binding, revocation and rotation | Phase 4 |
+| Groups and identities | Central NSS/SSSD; configurable rc_auditors and rc_admins defaults; define precedence, local versus enterprise identities, root policy and lookup failures | Phase 4 |
+| Host and session keys | Authenticated stable host identity + verified boot ID + OS session ID; canonical user identity distinct from display username/UID | Phase 2 |
+| Ordering | Host-scoped ordered reporting generations/sequences, durable central ordering metadata, explicit restart/reboot fencing and snapshot observation boundary | Phase 3 |
+| Removal | Verified termination or absence from complete newer inventory; verified reboot reconciliation; attributed administrator override with reason/evidence; initially no age-only fallback | Phase 3 |
+| Login and query UX | PAM integration after successful authentication/session authorization; CLI with human and JSON output; verify graphical notification path | Phase 8/9 |
+| Operational limits | Configurable deadlines, cadence, jitter, queue limits, stale and stuck labels | Phase 5/7/9 |
+| Packaging | Server/client RPMs, systemd, SELinux enforcing, dedicated service identity | Phase 10 |
+| Audit and deployment | Administrative/security audit retention, privacy, backup/restore, upgrade and rollback, supported scale and acceptance thresholds | Phase 10/11 |
+
+### Proposed component boundaries
+
+- rollcalld: central authentication, authorization, validation, reconciliation, persistence and query service.
+- rollcall-report: local OS session discovery and host-initiated reporting.
+- rollcall-login: bounded best-effort login notification.
+- rollcall: ordinary user, auditor and administrator CLI; permissions enforced centrally.
+
+### Data and reconciliation design
+
+Proposed session fields: stable host identity, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, establishment time, OS state, state observation time and last verification time. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
+
+Define a precise report protocol covering complete versus incomplete enumeration, event/snapshot observation ordering, duplicate and replay handling, missed events, concurrent OS changes during enumeration, reporter restart within a boot, authenticated boot transitions and central restart. A stale snapshot must never erase a newer session; an old establishment must never resurrect a terminated session. Do not assume a single high-water mark can safely discard unrelated late events without a recovery strategy. Periodic complete inventories repair missed events. Persist enough ordering metadata to prevent resurrection even after deletion or restart, without requiring full historical session records.
+
+Define administrator override reason/evidence and audit attribution, and what happens when a later authoritative inventory rediscovers a manually removed session. No fallback deletion policy is authorized yet. Closing remains present; stale or potentially stuck labels never cause removal.
+
+### Proposed configuration defaults (subject to testing and approval)
+
+| Parameter | Candidate |
+|---|---|
+| Complete inventory interval | 60 seconds |
+| Scheduling jitter | 10 seconds |
+| Individual changes | Immediate attempt |
+| Connection deadline | 2 seconds |
+| Total report deadline | 5 seconds |
+| Total login notification deadline | 2 seconds |
+| Stale verification threshold | 3 minutes |
+| Potentially stuck closing threshold | 15 minutes |
+| Concurrent outgoing reports per host | 1 |
+
+Bound all retries, work queues and subprocess lifetimes. Define failure behavior and total deadlines rather than relying solely on socket timeouts.
+
+### Proposed interfaces and deployment
+
+CLI candidates: rollcall, rollcall list, rollcall list --user USER, rollcall list --host HOST, rollcall list --all, rollcall hosts, rollcall status, rollcall remove SESSION_KEY. Define filtering, ordering, output fields, exit status, JSON schema, administrative confirmation and globally unambiguous session keys. Display closing and stale verification separately; distinguish unavailable from empty results and disclose incomplete coverage.
+
+Candidate paths: /etc/rollcall/, /var/lib/rollcall/, /run/rollcall/. Journal logging, dedicated unprivileged central account, separate rollcall-server and rollcall-client RPMs. Protect configuration, database, backups and credentials; do not require disabling SELinux. Audit administrative/security actions rather than retaining a full session history.
+
+**Exit gate:** approved design and updated requirements sufficient for dependent implementation; unresolved choices explicitly assigned to later gates. No production integration before security and acceptance gates.
+
+## Implementation phases
+
+Each phase is a focused development task with regression tests, a branch and pull request. Dependencies refer to completed gates, not merely started work. Phases may be split into smaller PRs.
+
+| Phase | Status | Dependencies | Deliverables and acceptance gate |
+|---|---|---|---|
+| 0. Finalize design | Pending | Foundation documentation | Approved decisions and synchronized requirements; feasibility checks on target platforms |
+| 1. Development foundation | Pending | 0 runtime gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
+| 2. Central repository | Pending | 1, storage and identity gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
+| 3. Reconciliation engine | Pending | 2, protocol and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
+| 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |
+| 5. Central service | Pending | 3, 4, transport gate | Authenticated versioned API, input validation, deadlines, concurrency, diagnostics; simulated clients can report/query safely |
+| 6. Local OS session discovery | Pending | 1, OS source gate | Adapter and event observation; verify console, SSH, GDM, closing and failure semantics on RHEL 8/9 |
+| 7. Host reporting service | Pending | 5, 6 | Startup, individual changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
+| 8. Command-line utility | Pending | 5, UX gate | Own/all queries, filters, host status, administrative removal, human/JSON output; authorization and unavailable/empty distinctions verified |
+| 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM and graphical/terminal reporting as applicable; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |
+| 10. Packaging and deployment | Pending | 7–9, deployment gate | RPMs, systemd, permissions, SELinux, install/upgrade/uninstall, backup/restore and rollback instructions; clean test installs on both platforms |
+| 11. System acceptance and initial release | Pending | 10 | Controlled multi-host RHEL 8/9 acceptance, complete regression suite, security review, documentation, release artifacts and approved version/tag |
+
+## Phase execution workflow
+
+1. Read current requirements, AGENTS.md, relevant source/tests and this roadmap.
+2. Identify the phase scope, dependencies, applicable requirement IDs and acceptance tests; resolve blocking decisions before coding.
+3. Establish regression cases before or alongside implementation; reproduce defects before fixing them where practical.
+4. Implement only the assigned functionality, using deterministic isolated tests and small reviewable changes.
+5. Run targeted tests and the complete existing regression suite; record actual results and any skipped tests or platform limitations.
+6. Review security boundaries, failure behavior, persistence and ordering; update affected documentation and roadmap status.
+7. Commit to a development branch and open a PR against protected main. Review and merge before starting dependent work.
+8. Record merged PR links and completion evidence. A phase is complete only when its acceptance gate is met, not simply when code is written.
+
+## Initial release acceptance checklist
+
+- [ ] All required functional and regression requirements implemented and traced to passing tests.
+- [ ] Actual RHEL 8 and 9 console, SSH and GDM coverage validated, including closing sessions.
+- [ ] Multiple users/hosts, all access roles, forged identities, cross-host reports and unauthorized queries tested.
+- [ ] Lost, duplicated, delayed, incomplete and reordered reports, reporter/central restart, host reboot and network interruption tested.
+- [ ] Persistent records and ordering survive restart; stale sessions remain visible; valid complete empty inventory reconciles correctly.
+- [ ] Login/logout availability and bounded failure behavior measured; no unbounded process/queue growth.
+- [ ] Deployment, SELinux enforcing, permissions, credential handling, backup/restore, upgrade and rollback verified.
+- [ ] Operational limits and supported scale documented and tested.
+- [ ] Security review completed; no unresolved release-blocking defects; release notes and version approved.
+
+## Progress tracking
+
+Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall/pull/1). Protected default branch established. No implementation phase has been completed. Update the phase table with In progress / Blocked / Complete and supporting PR/test evidence as development proceeds.

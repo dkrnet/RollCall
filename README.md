@@ -60,6 +60,7 @@ A session can be `closing` for an extended period and must still be shown. Stale
 
 ## Requirements and project files
 
+- [development_roadmap.md](development_roadmap.md): initial release design decisions, implementation phases and acceptance gates.
 - [requirements.md](requirements.md): authoritative functional, security, and operational behavior.
 - [requirements-dev.md](requirements-dev.md): Python implementation and development constraints.
 - [regression_testing_requirements.md](regression_testing_requirements.md): mandatory regression-test coverage and isolation.
