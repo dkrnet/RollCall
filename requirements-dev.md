@@ -70,7 +70,7 @@
 
 ## 5. Decisions requiring explicit approval
 
-Before writing the implementation, document agreed selections for deployment Python runtime, packaging, OS session adapter, SQLite schema and operational settings, transport/API, central identity provider, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
+Before writing the implementation, document agreed selections for deployment Python runtime, packaging, OS session adapter, SQLite schema and operational settings, transport/API, central group lookup configuration, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
 
 ## PAM integration requirements
 
@@ -102,6 +102,6 @@ Before writing the implementation, document agreed selections for deployment Pyt
 
 ## Trusted user attestation
 
-**DEV-USERAUTH-001** Use a trusted privileged host component to establish and attest local user identity for read-only operations. For CLI requests, use kernel-verified Unix socket peer credentials (SO_PEERCRED) or an equivalently trusted mechanism; for PAM use authenticated transaction identity through a protected integration. Bind assertions to the authenticated host, operation and request; prevent unprivileged impersonation and replay. Central identity resolution and authorization remain mandatory. Define local/enterprise identity mapping before enabling corresponding access. Privileged human writes require repository-host local OS authorization. Do not collect user passwords or private keys.
+**DEV-USERAUTH-001** Use a trusted privileged host component to establish and attest local user identity for read-only operations. For CLI requests, use kernel-verified Unix socket peer credentials (SO_PEERCRED) or an equivalently trusted mechanism; for PAM use authenticated transaction identity through a protected integration. Bind assertions to the authenticated host, operation and request; prevent unprivileged impersonation and replay. Central identity resolution and authorization remain mandatory. Use the exact OS-established username and numeric UID pair as canonical identity, independent of host/domain. Resolve both components when checking repository-side group membership; do not grant elevated access on username or UID alone. Missing or ambiguous identity must fail closed for protected queries. Privileged human writes require repository-host local OS authorization. Do not collect user passwords or private keys.
 
 **DEV-ADMIN-001** Implement privileged human writes via a protected local central-service interface with kernel-verified local credentials and server-side privilege checks. Do not expose privileged human mutation operations through remote HTTPS or grant them through host attestation. Do not bypass central reconciliation or directly mutate SQLite. Support authorized SSH/sudo-based automation; audit the authenticated administrative actor and operation.

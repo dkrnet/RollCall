@@ -110,3 +110,5 @@ Host authentication uses approved SSH host keys and application-scoped challenge
 For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human writes require authorized local execution on the repository host via its protected central-service interface; remote host attestation cannot authorize such writes.
 
 Keep session administration and enrollment administration separately authorizable; never bypass central service checks or mutate SQLite directly.
+
+Canonical user identity is the exact OS-established username and numeric UID pair, independent of host/domain. Do not merge accounts if either differs or reassign existing sessions automatically on account changes. Require both components for elevated central group resolution.

@@ -144,7 +144,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
 
-**OPEN-003** API contract, service topology, host enrollment, identity conflict resolution, canonical user identity and host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
+**OPEN-003** API contract, service topology, host enrollment, identity conflict resolution, host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
 
 **OPEN-004** Group names, role precedence, administrator removal evidence, and operational audit-retention policy.
 
@@ -166,10 +166,12 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-USERAUTH-001** Permit transparent user authentication for read-only session queries, including PAM login display, through an explicitly enrolled and authenticated host's trusted attestation of the locally established OS user identity. Do not require separate user credentials or domain membership. The central service shall independently resolve identity and enforce own-read/all-read authorization; host attestation alone shall not grant elevated permissions.
 
-**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and distinguish local accounts from enterprise identities; ambiguous identity shall not grant access to another user's records. Human administrative writes require authenticated and authorized local execution on the repository host. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
+**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and identify users by the exact OS-established username and numeric UID pair, independent of host or domain membership; ambiguous or missing identity shall not grant access to another user's records. Human administrative writes require authenticated and authorized local execution on the repository host. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
 
 ## Privileged human administration
 
 **FR-ADMIN-001** All privileged human session-record mutations shall originate from an authorized local administrative process on the central repository host, using its existing OS authentication and authorization. Administrators may authenticate to that host via SSH. Remote HTTPS user attestation shall not authorize privileged human writes, even for an administrator identity. Host-scoped automated reporting remains distinct.
 
 **FR-ADMIN-002** Session administration and enrollment administration shall be separately authorizable privileges; an administrator may hold both. Attribute and audit privileged operations. Preserve existing verified-removal and authorized-override requirements.
+
+**FR-USERID-001** The canonical user identity shall be the pair of OS-established username and numeric UID. Matching pairs on different hosts identify the same RollCall user, regardless of local or domain account origin; a difference in either component identifies a different user. Preserve the recorded identity of existing sessions across account renames or UID changes; do not automatically reassign them. This policy intentionally treats independently managed accounts with identical pairs as equivalent.
