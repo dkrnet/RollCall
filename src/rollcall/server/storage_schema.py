@@ -2,7 +2,7 @@
 """Forward-only SQLite migrations, executed by the repository in a transaction."""
 
 APPLICATION_ID = int.from_bytes(b"RCLL", "big")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # SQL syntax is restricted to SQLite 3.24-compatible constructs.
 MIGRATIONS = {
@@ -128,6 +128,42 @@ MIGRATIONS = {
             operation_id INTEGER NOT NULL REFERENCES audit_operations(operation_id),
             boot_id TEXT NOT NULL, session_id TEXT NOT NULL,
             PRIMARY KEY(operation_id, boot_id, session_id)
+        )""",
+    ),
+    3: (
+        """CREATE TABLE host_authority_versions (
+            host_id TEXT NOT NULL PRIMARY KEY REFERENCES hosts(host_id),
+            revision INTEGER NOT NULL CHECK(typeof(revision) = 'integer' AND revision >= 1)
+        )""",
+        """CREATE TABLE trusted_public_keys (
+            credential_ref TEXT PRIMARY KEY NOT NULL REFERENCES credential_bindings(credential_ref),
+            public_key TEXT NOT NULL, algorithm TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('ssh_host', 'dedicated'))
+        )""",
+        """CREATE TABLE identity_holds (
+            host_id TEXT NOT NULL PRIMARY KEY REFERENCES hosts(host_id),
+            credential_ref TEXT NOT NULL REFERENCES credential_bindings(credential_ref),
+            candidate_boot_id TEXT NOT NULL, candidate_machine_id TEXT NOT NULL,
+            observed_us INTEGER NOT NULL, reason TEXT NOT NULL
+        )""",
+        """CREATE TABLE boot_approvals (
+            host_id TEXT NOT NULL PRIMARY KEY REFERENCES hosts(host_id),
+            credential_ref TEXT NOT NULL REFERENCES trusted_public_keys(credential_ref),
+            boot_id TEXT NOT NULL, prior_boot_id TEXT,
+            approved_us INTEGER NOT NULL, expires_us INTEGER NOT NULL,
+            CHECK(expires_us > approved_us)
+        )""",
+        """CREATE TABLE enrollment_audit (
+            operation_id INTEGER PRIMARY KEY,
+            host_id TEXT NOT NULL REFERENCES hosts(host_id),
+            action TEXT NOT NULL CHECK(action IN ('enroll','rotate','revoke','disable','enable',
+                                                   'approve_instance','identity_hold','consume_approval')),
+            at_us INTEGER NOT NULL, actor_username TEXT, actor_uid INTEGER,
+            credential_ref TEXT, boot_id TEXT, reason TEXT NOT NULL,
+            CHECK((actor_username IS NULL AND actor_uid IS NULL
+                   AND action IN ('identity_hold','consume_approval'))
+               OR (actor_username IS NOT NULL AND actor_uid IS NOT NULL
+                   AND action NOT IN ('identity_hold','consume_approval')))
         )""",
     ),
 }

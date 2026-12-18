@@ -231,30 +231,35 @@ class Reconciler:
 
     def open_generation(self, verified: VerifiedInstance, *, at_us: int) -> int:
         """Issue a fresh generation only after independent verified-instance/grant decision."""
+        with self.repository.transaction(write=True) as tx:
+            return self.open_generation_in_transaction(tx, verified, at_us=at_us)
+
+    def open_generation_in_transaction(self, tx: RepositoryTransaction, verified: VerifiedInstance,
+                                       *, at_us: int) -> int:
+        """Internal transaction composition with verified central authorization."""
         _timestamp(at_us)
         if type(verified) is not VerifiedInstance:
             raise AuthorityError("Fresh verified operating-instance decision required")
         scope = verified.reporter
-        with self.repository.transaction(write=True) as tx:
-            host = self._authorized_host(tx, scope)
-            if host.current_boot_id != scope.boot_id:
-                if host.current_boot_id is not None:
-                    # REGRESSION GUARD: a delayed or reused prior boot cannot become current again.
-                    if tx.instance_exists(host.host_id, scope.boot_id):
-                        raise AuthorityError("Previously observed boot requires identity conflict resolution")
-                    old_boot = host.current_boot_id
-                    tx.fence_generation(host.host_id, old_boot)
-                    affected = tuple(record.key for record in tx.sessions(host_id=host.host_id)
-                                     if record.key.boot_id == old_boot)
-                    for key in affected:
-                        tx.discard_after_fence(key)
-                    tx.record_instance(host.host_id, scope.boot_id, at_us)
-                    tx.audit_operation(host.host_id, "verified_boot", at_us, affected,
-                                       boot_id=scope.boot_id, prior_boot_id=old_boot)
-                else:
-                    tx.record_instance(host.host_id, scope.boot_id, at_us)
-                tx.set_current_boot_after_verification(host.host_id, scope.boot_id)
-            return tx.open_generation(host.host_id, scope.boot_id)
+        host = self._authorized_host(tx, scope)
+        if host.current_boot_id != scope.boot_id:
+            if host.current_boot_id is not None:
+                # REGRESSION GUARD: a delayed or reused prior boot cannot become current again.
+                if tx.instance_exists(host.host_id, scope.boot_id):
+                    raise AuthorityError("Previously observed boot requires identity conflict resolution")
+                old_boot = host.current_boot_id
+                tx.fence_generation(host.host_id, old_boot)
+                affected = tuple(record.key for record in tx.sessions(host_id=host.host_id)
+                                 if record.key.boot_id == old_boot)
+                for key in affected:
+                    tx.discard_after_fence(key)
+                tx.record_instance(host.host_id, scope.boot_id, at_us)
+                tx.audit_operation(host.host_id, "verified_boot", at_us, affected,
+                                   boot_id=scope.boot_id, prior_boot_id=old_boot)
+            else:
+                tx.record_instance(host.host_id, scope.boot_id, at_us)
+            tx.set_current_boot_after_verification(host.host_id, scope.boot_id)
+        return tx.open_generation(host.host_id, scope.boot_id)
 
     @staticmethod
     def _superseded(tx: RepositoryTransaction, key: SessionKey, position: Position,
@@ -263,74 +268,79 @@ class Reconciler:
         return superseded(position, previous.position if previous is not None else None, boundary)
 
     def apply(self, scope: ReporterScope, report: Report, *, received_us: int) -> ReportResult:
+        with self.repository.transaction(write=True) as tx:
+            return self.apply_in_transaction(tx, scope, report, received_us=received_us)
+
+    def apply_in_transaction(self, tx: RepositoryTransaction, scope: ReporterScope,
+                             report: Report, *, received_us: int) -> ReportResult:
+        """Internal transaction composition with verified central authorization."""
         _timestamp(received_us)
         if type(report) is not Report:
             raise ReportError("Normalized report required")
         report.validate(self.max_sessions_per_report)
         digest = report.digest()
-        with self.repository.transaction(write=True) as tx:
-            host = self._authorized_host(tx, scope)
-            if (report.host_id != scope.host_id or report.boot_id != scope.boot_id
-                    or host.current_boot_id != scope.boot_id):
-                raise AuthorityError("Report is outside the verified current instance")
-            position = report.position
-            host_id, boot_id = scope.host_id, scope.boot_id
-            if tx.live_generation(host_id, boot_id) != position.generation:
-                raise ReportError("Reporting generation is fenced or unknown")
-            receipt = tx.report_digest(host_id, boot_id, position)
-            if receipt is not None:
-                if receipt != digest:
-                    raise ReportError("Contradictory content at an existing report position")
-                # REGRESSION GUARD: retransmission cannot refresh verification or reporting time.
-                return ReportResult(duplicate=True)
-            if tx.report_receipt_count(host_id, boot_id, position.generation) >= self.receipt_limit:
-                raise ReportError("Reporting generation receipt limit reached; fresh generation required")
+        host = self._authorized_host(tx, scope)
+        if (report.host_id != scope.host_id or report.boot_id != scope.boot_id
+                or host.current_boot_id != scope.boot_id):
+            raise AuthorityError("Report is outside the verified current instance")
+        position = report.position
+        host_id, boot_id = scope.host_id, scope.boot_id
+        if tx.live_generation(host_id, boot_id) != position.generation:
+            raise ReportError("Reporting generation is fenced or unknown")
+        receipt = tx.report_digest(host_id, boot_id, position)
+        if receipt is not None:
+            if receipt != digest:
+                raise ReportError("Contradictory content at an existing report position")
+            # REGRESSION GUARD: retransmission cannot refresh verification or reporting time.
+            return ReportResult(duplicate=True)
+        if tx.report_receipt_count(host_id, boot_id, position.generation) >= self.receipt_limit:
+            raise ReportError("Reporting generation receipt limit reached; fresh generation required")
 
-            boundary = tx.inventory_boundary(host_id, boot_id)
-            updated = ignored = 0
-            removed = []
-            for item in report.sessions:
-                key = SessionKey(host_id, boot_id, item.session_id)
-                if self._superseded(tx, key, position, boundary):
-                    ignored += 1
-                    continue
-                previous = tx.session(key)
-                if previous is not None and (previous.username, previous.uid) != (item.username, item.uid):
-                    raise ReportError("Conflicting owner for an existing session")
-                tx.persist_reconciled_session(item.to_record(host_id, boot_id, received_us), position)
-                updated += 1
+        boundary = tx.inventory_boundary(host_id, boot_id)
+        updated = ignored = 0
+        removed = []
+        for item in report.sessions:
+            key = SessionKey(host_id, boot_id, item.session_id)
+            if self._superseded(tx, key, position, boundary):
+                ignored += 1
+                continue
+            previous = tx.session(key)
+            if previous is not None and (previous.username, previous.uid) != (item.username, item.uid):
+                raise ReportError("Conflicting owner for an existing session")
+            tx.persist_reconciled_session(item.to_record(host_id, boot_id, received_us), position)
+            updated += 1
 
-            if report.kind == "terminated":
-                key = SessionKey(host_id, boot_id, report.termination_id)
-                if self._superseded(tx, key, position, boundary):
-                    ignored += 1
-                else:
-                    if tx.session(key) is not None:
-                        removed.append(key)
-                    tx.persist_authoritative_absence(key, position, disposition="terminated")
-                    if removed:
-                        tx.audit_operation(host_id, "termination", received_us, removed, boot_id=boot_id)
-
-            advanced = (report.kind == "inventory" and report.complete
-                        and (boundary is None or position > boundary))
-            if advanced:
-                # Only a newer complete inventory is evidence of absence. Never delete
-                # another boot or a session whose existence was observed later.
-                included = {item.session_id for item in report.sessions}
-                for record in list(tx.sessions(host_id=host_id)):
-                    if (record.key.boot_id != boot_id or record.key.session_id in included
-                            or self._superseded(tx, record.key, position, boundary)):
-                        continue
-                    tx.persist_authoritative_absence(record.key, position, disposition="inventory_absent")
-                    removed.append(record.key)
-                tx.persist_complete_boundary(host_id, boot_id, position)
+        if report.kind == "terminated":
+            key = SessionKey(host_id, boot_id, report.termination_id)
+            if self._superseded(tx, key, position, boundary):
+                ignored += 1
+            else:
+                if tx.session(key) is not None:
+                    removed.append(key)
+                tx.persist_authoritative_absence(key, position, disposition="terminated")
                 if removed:
-                    tx.audit_operation(host_id, "inventory_absence", received_us, removed, boot_id=boot_id)
+                    tx.audit_operation(host_id, "termination", received_us, removed, boot_id=boot_id)
 
-            tx.persist_report_digest(host_id, boot_id, position, digest)
-            tx.record_accepted_report(host_id, received_us, complete_inventory=advanced)
-            tx.record_instance_report(host_id, boot_id, received_us, complete_inventory=advanced)
-            return ReportResult(updated, len(removed), ignored, complete_boundary_advanced=advanced)
+        advanced = (report.kind == "inventory" and report.complete
+                    and (boundary is None or position > boundary))
+        if advanced:
+            # Only a newer complete inventory is evidence of absence. Never delete
+            # another boot or a session whose existence was observed later.
+            included = {item.session_id for item in report.sessions}
+            for record in list(tx.sessions(host_id=host_id)):
+                if (record.key.boot_id != boot_id or record.key.session_id in included
+                        or self._superseded(tx, record.key, position, boundary)):
+                    continue
+                tx.persist_authoritative_absence(record.key, position, disposition="inventory_absent")
+                removed.append(record.key)
+            tx.persist_complete_boundary(host_id, boot_id, position)
+            if removed:
+                tx.audit_operation(host_id, "inventory_absence", received_us, removed, boot_id=boot_id)
+
+        tx.persist_report_digest(host_id, boot_id, position, digest)
+        tx.record_accepted_report(host_id, received_us, complete_inventory=advanced)
+        tx.record_instance_report(host_id, boot_id, received_us, complete_inventory=advanced)
+        return ReportResult(updated, len(removed), ignored, complete_boundary_advanced=advanced)
 
     def administrative_remove(self, actor: AuthorizedLocalAdministrator, scope: RemovalScope,
                               *, reason: str, at_us: int, confirm_bulk: bool = False) -> Tuple[SessionKey, ...]:
@@ -355,6 +365,7 @@ class Reconciler:
                     boots.add(host.current_boot_id)
                 for boot_id in boots:
                     tx.fence_generation(scope.host_id, boot_id)
+                tx.bump_authority_revision(scope.host_id)
                 for key in affected:
                     tx.discard_after_fence(key)
             tx.audit_operation(scope.host_id, "admin_override", at_us, affected,
