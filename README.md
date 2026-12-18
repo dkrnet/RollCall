@@ -78,3 +78,5 @@ The initial specification does not select the transport, service/API protocol, s
 See the existing [LICENSE](LICENSE) file. The license is unchanged.
 
 Central persistence uses SQLite under `/var/lib/rollcall/` by default. Application clients and host reporters access session information exclusively through the central service.
+
+Host identity is centrally assigned and associated with an application-specific machine identifier, authenticated reporting identity and observed hostname/network attributes. Session keys combine internal host ID, Linux boot ID and OS session ID. Domain membership is optional; ambiguous host identification never authorizes automatic session removal.
