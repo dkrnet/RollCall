@@ -173,3 +173,7 @@
 **RT-GROUP-001** Verify default and configured group names, primary and supplementary membership, cumulative permissions, independent enrollment/session administration, username/UID match, lookup failure, unknown repository account, forged client group claims, and remote privileged mutation denial even for members of administrative groups. Use isolated NSS fixtures.
 
 **RT-ROOT-001** Verify repository-local root can exercise all administrative roles without group membership, remote root receives no implicit elevated read or write privileges, explicitly authorized remote root can read according to ordinary group policy, remote root cannot perform human mutations, and local root mutations remain audited and service-mediated. Use isolated credential fixtures.
+
+**RT-REMOVE-001** Verify verified termination, newer complete inventory absence, verified reboot and authorized administrative removal; retain records on incomplete inventory, unverified logout, closing, age, unreachable/silent hosts, revoked enrollment and identity conflict. Verify no age-based deletion configuration in initial release.
+
+**RT-REMOVE-002** Verify individual, exact user/host and whole-host administrative removal scopes, required reason and bulk confirmation, audit attribution and atomicity, remote/unauthorized denial, no OS termination, restoration on newer authoritative observation, and rejection of delayed/replayed older observations. Use isolated fixtures.
