@@ -6,11 +6,12 @@
 
 ## Goals
 
-- Track **operating-system-recognized sessions** across participating RHEL hosts, including console, SSH, and graphical sessions where supported.
+- Track **operating-system-recognized sessions** across participating RHEL hosts, including console, SSH, GDM and XRDP sessions.
 - Report session establishment, termination, and state changes as individual events, and periodically report **complete host inventories**.
 - Treat an OS-reported **closing** session as existing until authoritative information establishes that it no longer exists.
 - Maintain **persistent central records**; a host becoming unreachable must not silently remove its sessions.
 - Prevent late or replayed events and snapshots from reversing newer session information.
+- Integrate host session lifecycle reporting and login display through a configurable PAM session module for console, SSH, GDM and XRDP.
 - Show users their network-wide sessions at login on a **best-effort, bounded-time** basis, without blocking successful authentication.
 - Enforce central authentication and role-based authorization for all reads and writes.
 - Avoid central SSH polling, unbounded cleanup jobs, and permanent per-host inventory databases.
