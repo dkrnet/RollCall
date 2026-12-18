@@ -166,4 +166,10 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-USERAUTH-001** Permit transparent user authentication for read-only session queries, including PAM login display, through an explicitly enrolled and authenticated host's trusted attestation of the locally established OS user identity. Do not require separate user credentials or domain membership. The central service shall independently resolve identity and enforce own-read/all-read authorization; host attestation alone shall not grant elevated permissions.
 
-**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and distinguish local accounts from enterprise identities; ambiguous identity shall not grant access to another user's records. Human administrative write authentication remains to be specified. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
+**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and distinguish local accounts from enterprise identities; ambiguous identity shall not grant access to another user's records. Human administrative writes require authenticated and authorized local execution on the repository host. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
+
+## Privileged human administration
+
+**FR-ADMIN-001** All privileged human session-record mutations shall originate from an authorized local administrative process on the central repository host, using its existing OS authentication and authorization. Administrators may authenticate to that host via SSH. Remote HTTPS user attestation shall not authorize privileged human writes, even for an administrator identity. Host-scoped automated reporting remains distinct.
+
+**FR-ADMIN-002** Session administration and enrollment administration shall be separately authorizable privileges; an administrator may hold both. Attribute and audit privileged operations. Preserve existing verified-removal and authorized-override requirements.
