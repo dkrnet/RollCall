@@ -1,0 +1,139 @@
+# RollCall Functional Requirements
+
+**Status:** Initial baseline for a new project; no implementation exists yet.
+
+This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. A requirement without an implementation decision must not be mistaken for a completed design.
+
+## 1. Definitions and scope
+
+**FR-001** RollCall shall track network-wide sessions on participating Red Hat Enterprise Linux 8 and 9 hosts.
+
+**FR-002** A **session exists** if the host operating system recognizes it as existing, regardless of whether the user believes that session is functioning. A session in the OS's `closing` state exists.
+
+**FR-003** A session **does not exist** once the operating system establishes that it is absent. The central repository shall not conclude this merely from a lack of contact or an incomplete enumeration.
+
+**FR-004** Session information shall represent the current/last-known operating-system view, not an immutable history. The current inventory need not retain records for verified terminated sessions.
+
+**FR-005** RollCall shall observe relevant console, SSH, and graphical sessions covered by the configured OS session source. A session's inclusion shall not depend on a user-created claim of login or logout.
+
+**FR-006** Session **state** (OS-reported state) and **freshness** (time since accepted verification) shall be separate concepts; the system shall not label stale data as definitely current.
+
+## 2. Host-driven collection and reporting
+
+**FR-010** Every participating host shall initiate its own reporting. Routine central SSH polling or remote enumeration shall not be required.
+
+**FR-011** The host shall attempt to send an individual event when a session is established, terminated, or changes OS-reported state.
+
+**FR-012** The host shall periodically enumerate and report a **complete inventory** of all qualifying OS-recognized sessions, including sessions in `closing`.
+
+**FR-013** A host shall report a complete snapshot on startup or recovery as necessary to reconcile missed events. The precise schedule is configurable/to be specified.
+
+**FR-014** The reporting path shall distinguish a **successfully complete empty** inventory from a failed, incomplete, interrupted, or unknown inventory. Partial data shall never cause removal as though it were complete.
+
+**FR-015** A local generated inventory need not be retained after enumeration and reporting. No permanent per-host session database is required.
+
+**FR-016** Reports shall identify the authenticated host, operating-system instance, affected session(s), type of report, relevant state(s), and enough ordering information to prevent stale reports overriding newer reports.
+
+**FR-017** Report failures may be recovered through a later complete inventory. Work and retries shall be bounded; indefinite queue growth shall not be required.
+
+**FR-018** Host-generated reports shall not attribute OS state to a different host or operating instance.
+
+## 3. Central persistence, reconciliation, and removal
+
+**FR-020** The centralized session repository shall persist known sessions across its own service restart or host restart.
+
+**FR-021** A valid session-establishment event shall add a previously unknown session or update the existing record without creating duplicates.
+
+**FR-022** A valid state-change event shall update the session's last-known OS state without removing it. Any OS-recognized state, including `closing`, remains reportable.
+
+**FR-023** A valid termination event may remove the matching session once it establishes that the operating system no longer recognizes that session.
+
+**FR-024** A valid complete inventory shall add sessions present but not previously known, update/verify sessions that remain present, and remove previously known sessions absent from that inventory **for the same host and operating instance**, subject to freshness/ordering.
+
+**FR-025** The repository shall reject or harmlessly ignore duplicate, malformed, unauthorized, replayed, incomplete, or out-of-order reports. No old report may roll back a newer accepted state.
+
+**FR-026** When events overlap snapshots, reconciliation shall honor the authoritative **generation/observation order**, not network arrival order. An older empty inventory must not erase a newly established session; an older establishment event must not resurrect a subsequently terminated session.
+
+**FR-027** Host operating instances shall be distinguished across reboots so reused session IDs cannot be conflated. A verified change of operating instance shall trigger a defined reconciliation of records from the earlier instance; it must not be inferred from arbitrary hostname claims.
+
+**FR-028** A missing report, unreachable host, failed enumeration, disconnected network, or expired verification interval shall not alone justify deletion. Existing sessions shall remain reportable and be marked stale/unverified as appropriate.
+
+**FR-029** The repository shall retain each known session until an authenticated authoritative OS report establishes absence, an authorized administrator removes it, or an explicitly approved **fallback criterion** applies. Fallback removal criteria remain undefined and must be decided separately.
+
+**FR-030** Administrative removal must be attributed to an authenticated actor and must distinguish an administrative override from OS-verified termination. Reason/evidence requirements for the override shall be approved before implementation.
+
+**FR-031** The repository shall track host reporting information separately from sessions, including last accepted report, last accepted complete inventory, and host operating-instance identity.
+
+**FR-032** Persistent current-state storage is required. Full historical storage of terminated sessions is not required for the active inventory, but security-relevant administrative/reconciliation actions shall be logged under an explicit retention policy.
+
+## 4. Session identity and status data
+
+**FR-040** Session records shall use identifiers sufficient to distinguish users' sessions across hosts and host restarts; mutable display hostnames alone are insufficient session identities.
+
+**FR-041** Each known session shall record, where available from the OS: host identity, host instance, session identity, user identity, session start time, type, origin/terminal, and OS-reported state.
+
+**FR-042** Each known session shall record its last successful verification and its current-state observation time; when actual transition time is unavailable, first-observed time may be used but must not be misrepresented as the actual OS transition time.
+
+**FR-043** OS states shall be retained without collapsing `closing` into `terminated` or `active`. Additional OS-defined states shall be handled without loss of the existence rule.
+
+**FR-044** A long-running `closing` session shall remain visible. Optional potentially-stuck classification shall never by itself remove or forcibly end the session.
+
+## 5. Central authentication, authorization, and queries
+
+**FR-050** The central service shall authenticate the requester and authorize **every** session addition, update, removal, inventory reconciliation, and query; anonymous access shall be denied.
+
+**FR-051** User authorization shall be based on membership in administrator-configurable groups, using centrally established user identity. Role/group names and the identity backend remain implementation choices.
+
+**FR-052** **Standard:** read-only access to the requester's own sessions.
+
+**FR-053** **Auditor:** read-only access to all users' sessions.
+
+**FR-054** **Administrator:** query and modify sessions for all users, with administrative changes attributed and constrained by approved policies.
+
+**FR-055** **Reporter:** a distinct service/host authorization role capable of reporting changes and inventories only for its authorized host identity/instance; reporter identity shall not grant arbitrary administrative writes.
+
+**FR-056** Usernames, group memberships, host identities, or OS states supplied by untrusted clients shall not be treated as proof of identity. Enforcement shall be server-side, including bulk reconciliation and direct interface requests.
+
+**FR-057** Authorization failures shall not change stored session information or reveal another user's records.
+
+## 6. Login reporting and interactive access
+
+**FR-060** Upon successful OS authentication and session authorization, RollCall shall attempt to display the user's known network-wide sessions.
+
+**FR-061** All reporting and login notification shall be **best-effort**. A RollCall or network failure shall not deny an otherwise successful login or materially delay login/logout.
+
+**FR-062** The system shall permit authorized on-demand session queries as well as login-time notification.
+
+**FR-063** Session queries shall include known sessions without proof of termination, even when information is stale; listings shall indicate OS state including `closing`, session location, and verification freshness when available.
+
+**FR-064** Inability to query the repository shall be handled promptly; the system shall not claim a complete current inventory if reporting hosts have stale/unknown status.
+
+## 7. Robustness and operations
+
+**FR-070** Host reporting, central reconciliation, login notification, and administrative operations shall have bounded run time, concurrency, retries, and resource consumption.
+
+**FR-071** Crashed, stalled, or unreachable components shall not create indefinitely accumulating processes, nor interfere with the operating system's own session creation/termination.
+
+**FR-072** After failures or restart, the system shall recover through fresh host-initiated inventories while preserving last-known central information until appropriately reconciled.
+
+**FR-073** Newer accepted state shall not be overwritten by older reports after delays, restarts, retries, or reconnects.
+
+**FR-074** Operational health shall distinguish hosts with zero sessions from hosts that are not reporting. Diagnostic information should include latest report/inventory, validation failures, and reconciliation outcomes without exposing unnecessary personal data.
+
+**FR-075** Session recording, remote command execution, forcibly closing stuck sessions, and general session remediation are outside the initial scope.
+
+## 8. Outstanding decisions — not implementation authorizations
+
+**OPEN-001** OS session-enumeration mechanism and exact coverage of SSH/console/GDM.
+
+**OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
+
+**OPEN-003** Storage engine, API contract, service topology, and host-instance/report ordering design.
+
+**OPEN-004** Group names, role precedence, administrator removal evidence, and operational audit-retention policy.
+
+**OPEN-005** Full-inventory frequency, jitter, retry ceilings, network/request deadlines, and freshness labels.
+
+**OPEN-006** The authorized **fallback session removal** policy; no time-only deletion is implied.
+
+**OPEN-007** Login display and on-demand query format, diagnostics, and supported deployment lifecycle.
