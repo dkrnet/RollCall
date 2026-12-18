@@ -11,7 +11,7 @@ Review current versions of **all four** authoritative repository documents befor
 3. `regression_testing_requirements.md` — required automated testing.
 4. `AGENTS.md` — agent editing and verification obligations.
 
-Also inspect relevant existing source, tests and configuration. If a required document is absent, report the omission and stop substantive work unless the owner explicitly authorizes proceeding. **Bootstrap exception:** an explicit request to initialize these documents in a new repository authorizes creating them before implementation begins.
+Also inspect `README.md`, `development_roadmap.md`, relevant existing source, tests and configuration. If a required document is absent, report the omission and stop substantive work unless the owner explicitly authorizes proceeding. **Bootstrap exception:** an explicit request to initialize these documents in a new repository authorizes creating them before implementation begins.
 
 ## 2. Sources of truth and conflicts
 
@@ -21,11 +21,11 @@ Also inspect relevant existing source, tests and configuration. If a required do
 - Agent editing practices: this document.
 - Current code and tests are evidence of current behavior, not authority to weaken requirements.
 
-Do not silently resolve contradictions in favor of convenient implementation. Explain conflicts and request an intentional requirements decision. Keep behavioral and regression documentation in sync with approved changes.
+Do not silently resolve contradictions in favor of convenient implementation. The roadmap sequences work but does not override the requirements. Explain conflicts and request an intentional requirements decision. Keep behavioral and regression documentation in sync with approved changes.
 
 ## 3. Language and compatibility
 
-- RollCall implementation **must use Python**, consistent with `requirements-dev.md`.
+- RollCall core implementation **must use Python**, consistent with `requirements-dev.md`; the PAM bridge may require an explicitly approved minimal native shim.
 - Support RHEL 8 and 9 and the selected, documented Python runtime compatibility.
 - Maintain Python 3.9–3.12 compatibility; use only syntax and standard-library APIs available in Python 3.9 (e.g., `datetime.timezone.utc`, not `datetime.UTC`). Do not expand the supported range without an approved coordinated runtime upgrade.
 - Avoid unapproved runtime frameworks, data stores, network dependencies or privileged daemons.
@@ -39,7 +39,7 @@ Do not silently resolve contradictions in favor of convenient implementation. Ex
 4. An incomplete enumeration, absent report, unreachable host, or elapsed time **must not** be treated as proof a session ended.
 5. New reports must not be undone by **older snapshots or events** received late.
 6. The central inventory and ordering state **must persist** across restarts.
-7. Ordinary user queries are restricted to their **own** records; auditor/admin access requires appropriate centrally established roles.
+7. Ordinary user queries are restricted to their **own** records; all-session access requires centrally established elevation or repository-local root.
 8. Host Reporter identities may write only their **authorized host** records.
 9. RollCall failure must not block normal operating-system login or logout.
 10. No job may hang indefinitely or spawn unbounded work.
@@ -56,6 +56,14 @@ Treat these as security-critical and regression-critical invariants.
 - Treat session details (usernames, terminal/origin addresses, time patterns) as sensitive security information.
 - Validate untrusted payloads, lengths, types, identity references and ordering; use parameterized database statements and avoid shell interpolation.
 - Never commit credentials, real session inventories, production configuration or private keys.
+- Use a versioned HTTPS REST API with JSON for network host reports, authentication exchanges and read-only queries; never expose remote privileged human mutation or enrollment. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.
+- Host authentication uses approved SSH host keys and application-scoped challenge-response over HTTPS. Enrollment is privileged and local to the repository host through its protected service interface; external provisioning may invoke scriptable commands. Never weaken SSH key permissions, trust unverified key discovery, expose unrestricted signing or automatically remove sessions on revocation.
+- For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human writes require authorized local execution on the repository host via its protected central-service interface; remote host attestation cannot authorize such writes.
+- Keep session administration and enrollment administration separately authorizable; never bypass central service checks or mutate SQLite directly.
+- Canonical user identity is the exact OS-established username and numeric UID pair, independent of host/domain. Do not merge accounts if either differs or reassign existing sessions automatically on account changes. Require both components for elevated central group resolution.
+- Resolve elevated authorization through repository-host NSS groups except repository-local root: configurable defaults rollcall_auditors, rollcall_admins and rollcall_enrollment. Require username/UID match, fail closed on elevated lookup failure, preserve authenticated own-read access, and enforce local-only privileged human writes.
+- Implicit root administrative privileges apply only to kernel-verified repository-local UID 0 callers. Remote root attestations never confer implicit elevation or human write authority.
+- Document that compromised privileged enrolled hosts can falsely attest user identities for read-only queries, including identities with centrally granted all-session read. This trust does not authorize human writes.
 
 ## 6. Session correctness and persistence
 
@@ -64,8 +72,13 @@ Treat these as security-critical and regression-critical invariants.
 - Preserve previously known sessions when a host stops reporting.
 - Ensure event/snapshot reconciliation is atomic, replay-safe, idempotent, and ordered.
 - Distinguish a valid empty snapshot from failure or incompleteness.
-- Never introduce time-based deletion/fallback criteria without explicit functional approval.
+- Do not implement age-based or other fallback deletion in the initial release.
 - Do not add automated session-killing or remediation to this observational project.
+- Use SQLite for central persistence, with `/var/lib/rollcall/` as the configurable default data directory. All application database operations go through the central service; use isolated temporary databases in tests.
+- Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite session keys. Do not require domain membership or treat hostname, IP, MAC or machine ID as authentication. Never remove sessions on ambiguous host identity or an unverified reboot; use application-specific machine-ID derivation.
+- Use systemd-logind D-Bus for OS-authoritative session enumeration and state observation, supplemented by PAM lifecycle notifications. Preserve individual session distinguishability, unknown fields and independent state/idle/freshness semantics. Resolve RHEL 8/9 coverage gaps before release.
+- Reconcile sequential reports per session: accept older nonconflicting observations, prefer newer authoritative information in conflicts, and treat complete-inventory absence as ordered information. Do not use a host-wide high-water mark to discard unrelated late events.
+- Administrative removal is repository-local, reasoned, audited and scoped to individual session, exact user/host or entire host; bulk operations require confirmation. Never terminate OS sessions. Newer authoritative observations may restore administratively removed records; older/replayed reports may not.
 
 ## 7. Testing
 
@@ -87,40 +100,15 @@ Treat these as security-critical and regression-critical invariants.
 - When authorized to edit a workspace/repository directly, perform the edits and summarize changes, tests, and outstanding design decisions rather than duplicating the entire patch.
 - Do not state that a commit, PR, merge, ruleset change, or test run occurred unless the tool explicitly confirms it.
 
-## 9. Initial implementation sequencing
+## 9. Login integration and deployment
 
-Before writing runtime code, confirm and document deployment runtime availability within the established Python 3.9–3.12 baseline, the OS session adapter, unique host/session identity strategy, report ordering/transport, central authentication and group authorization, storage engine and migrations, failure timeouts, and administrative removal policy. Preserve open requirements as open; do not fill them with guesses.
+- PAM integration is mandatory for host session establishment/termination reporting and login display for console, SSH, GDM and XRDP. PAM callbacks are lifecycle signals, not independent proof of OS session termination. Keep Python application logic within the approved runtime baseline; resolve the PAM bridge explicitly before implementation. Test live PAM changes only in explicitly authorized isolated environments.
+- Honor end-to-end PAM display deadline (default 2 seconds), asynchronous reporting and no logout network wait. Use monotonic elapsed deadlines, bounded single-flight reporting, retry backoff and pending resources. Never delete sessions based on timing thresholds.
+- Provide terminal and graphical login notifications and authorized CLI queries. GUI dialog modality is configurable and off by default; never block PAM completion or desktop initialization even when modal. Distinguish OS state, idle and verification freshness. Exclude current login only if reliably identified. Keep administrative CLI separate.
+- Maintain a single packaging/rollcall.spec for common/server/client RPMs with matching common dependencies and independent server/client installation. Do not automatically change PAM, enrollment or firewall configuration. Preserve data and configuration on upgrade; support SELinux enforcing and least privilege.
+
+## 10. Initial implementation sequencing
+
+Before writing runtime code, confirm and document deployment runtime availability and compatible dependencies within the established Python 3.9–3.12 baseline on RHEL 8 and 9. The architectural policies for OS discovery, identity, ordering, transport, authentication, authorization, storage, failure timeouts, removal, UX and packaging are established in the requirements. Follow the phase-specific design gates in `development_roadmap.md` and the approval rules in `requirements-dev.md` §10 before implementing dependent features. Preserve open requirements as open; do not fill them with guesses.
 
 **When in doubt, favor correctness and preservation of last-known session information over premature deletion, while always keeping the operating-system login path available.**
-
-PAM integration is mandatory for host session establishment/termination reporting and login display for console, SSH, GDM and XRDP. PAM callbacks are lifecycle signals, not independent proof of OS session termination. Keep Python application logic within the approved runtime baseline; resolve the PAM bridge explicitly before implementation. Test live PAM changes only in explicitly authorized isolated environments.
-
-Use SQLite for central persistence, with `/var/lib/rollcall/` as the configurable default data directory. All application database operations go through the central service; use isolated temporary databases in tests.
-
-Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite session keys. Do not require domain membership or treat hostname, IP, MAC or machine ID as authentication. Never remove sessions on ambiguous host identity or an unverified reboot; use application-specific machine-ID derivation.
-
-Use systemd-logind D-Bus for OS-authoritative session enumeration and state observation, supplemented by PAM lifecycle notifications. Preserve individual session distinguishability, unknown fields and independent state/idle/freshness semantics. Resolve RHEL 8/9 coverage gaps before release.
-
-Reconcile sequential reports per session: accept older nonconflicting observations, prefer newer authoritative information in conflicts, and treat complete-inventory absence as ordered information. Do not use a host-wide high-water mark to discard unrelated late events.
-
-Use a versioned HTTPS REST API with JSON for central application operations. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.
-
-Host authentication uses approved SSH host keys and application-scoped challenge-response over HTTPS. Enrollment is privileged and local to the repository host through its protected service interface; external provisioning may invoke scriptable commands. Never weaken SSH key permissions, trust unverified key discovery, expose unrestricted signing or automatically remove sessions on revocation.
-
-For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human writes require authorized local execution on the repository host via its protected central-service interface; remote host attestation cannot authorize such writes.
-
-Keep session administration and enrollment administration separately authorizable; never bypass central service checks or mutate SQLite directly.
-
-Canonical user identity is the exact OS-established username and numeric UID pair, independent of host/domain. Do not merge accounts if either differs or reassign existing sessions automatically on account changes. Require both components for elevated central group resolution.
-
-Resolve elevated authorization only through repository-host NSS groups: configurable defaults rollcall_auditors, rollcall_admins and rollcall_enrollment. Require username/UID match, fail closed on elevated lookup failure, preserve authenticated own-read access, and enforce local-only privileged human writes.
-
-Implicit root administrative privileges apply only to kernel-verified repository-local UID 0 callers. Remote root attestations never confer implicit elevation or human write authority.
-
-No automatic age-based session removal in initial release. Administrative removal is repository-local, reasoned, audited and scoped to individual session, exact user/host or entire host; bulk operations require confirmation. Never terminate OS sessions. Newer authoritative observations may restore administratively removed records; older/replayed reports may not.
-
-Honor end-to-end PAM display deadline (default 2 seconds), asynchronous reporting and no logout network wait. Use monotonic elapsed deadlines, bounded single-flight reporting, retry backoff and pending resources. Never delete sessions based on timing thresholds.
-
-Provide terminal and graphical login notifications and authorized CLI queries. GUI dialog modality is configurable and off by default; never block PAM completion or desktop initialization even when modal. Distinguish OS state, idle and verification freshness. Exclude current login only if reliably identified. Keep administrative CLI separate.
-
-Maintain a single packaging/rollcall.spec for common/server/client RPMs with matching common dependencies and independent server/client installation. Do not automatically change PAM, enrollment or firewall configuration. Preserve data and configuration on upgrade; support SELinux enforcing and least privilege.
