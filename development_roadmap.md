@@ -1,24 +1,24 @@
 # RollCall — Initial Release Development Roadmap
 
-Status: proposed roadmap; foundational documentation merged. Target: first operational release (version TBD).
+Status: design baseline approved; Phase 0 consolidation and feasibility gates in progress. Target: first operational release (version TBD).
 
-This roadmap sequences development; it does not supersede [functional requirements](requirements.md), [development requirements](requirements-dev.md), [regression testing requirements](regression_testing_requirements.md), or [agent instructions](AGENTS.md). Recommendations below are not approved architectural decisions until recorded in the appropriate requirements. Maintain phase status and links to implementing PRs here as work progresses.
+This roadmap sequences development; it does not supersede [functional requirements](requirements.md), [development requirements](requirements-dev.md), [regression testing requirements](regression_testing_requirements.md), or [agent instructions](AGENTS.md). Approved policies are recorded in the authoritative requirements; remaining design choices are gates, not implementation authorizations. Maintain phase status and links to implementing PRs here as work progresses.
 
 ## Release scope and established decisions
 
-Python 3.9–3.12 on RHEL 8 and 9; host-initiated individual establishment, termination and state-change reports plus recurring complete inventories; OS-authoritative session existence including closing; persistent central inventory and ordering state; no mandatory local inventory persistence; authenticated central authorization with own-read, all-read, and all-write human roles; best-effort bounded login reporting; on-demand queries. No deletion solely because a host is unreachable or data is stale. No session killing, web UI, or high availability is proposed for the first release.
+Python 3.9–3.12 on RHEL 8 and 9; host-initiated individual establishment, termination and state-change reports plus recurring complete inventories; OS-authoritative session existence including closing; persistent central inventory and ordering state; no mandatory local inventory persistence; authenticated central authorization with own-read, all-read, repository-local session administration, separate repository-local enrollment authority, and scoped reporting; best-effort bounded login reporting; on-demand queries. No deletion solely because a host is unreachable or data is stale. No session killing, web UI, built-in provisioning, historical analytics, non-RHEL support or high availability is in the first-release scope.
 
 ## Phase 0 — Design decisions
 
-Status: pending. Resolve the following before dependent implementation. Perform small feasibility experiments where needed, especially on both target RHEL releases. Record approved decisions in the requirements, not just this roadmap.
+Status: in progress. Consolidated policies are established; resolve the following before dependent implementation. Perform small feasibility experiments where needed, especially on both target RHEL releases. Record approved decisions in the requirements, not just this roadmap.
 
-| Decision | Proposed starting point | Gate |
+| Decision | Approved baseline and outstanding implementation choices | Gate |
 |---|---|---|
 | Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
 | OS source and event detection | **Approved:** systemd-logind D-Bus, supplemented by PAM lifecycle notifications; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions; resolve gaps before release | Phase 6 |
 | Central storage | **Approved:** SQLite, exclusively accessed by the central service for application operations, default data directory `/var/lib/rollcall/`; transactions, migrations, protected storage and backups; validate concurrency and scale | Phase 2 |
-| Service and transport | **Approved:** Python central service, versioned HTTPS REST API with JSON, mandatory TLS validation, bounded requests and structured errors; endpoint schema and authentication remain open | Phase 5; contract before phase 3 |
-| Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
+| Service and transport | **Approved:** Python central service, versioned HTTPS REST API with JSON, mandatory TLS validation, bounded requests and structured errors; host authentication and user attestation approved; endpoint schemas, local interface, framework and TLS deployment remain open; human mutations are local-only | Phase 5; contract before phase 3 |
+| Host reporter | **Approved:** Python systemd-managed service, bounded single-flight asynchronous reporting; queue, jitter and recovery mechanics remain open | Phase 7 |
 | User authentication | **Approved for read-only:** trusted enrolled host attests locally established OS user identity for CLI and PAM queries; central identity resolution and authorization; no separate credentials or domain requirement. Canonical user identity is username + numeric UID; delegation mechanics remain open; privileged human writes require repository-host local OS authorization | Phase 4 |
 | Host authentication | **Approved:** existing SSH host keys, application-scoped challenge-response over HTTPS, privileged local enrollment on repository host using OS authorization; dedicated application key fallback; external provisioning automation; signing/token details, rotation and conflict handling remain to be specified | Phase 4 |
 | Groups and identities | **Approved:** central NSS, configurable rollcall_auditors, rollcall_admins, rollcall_enrollment; username + numeric UID; cumulative permissions, fail closed for elevated lookup; repository-local root implicitly administrative; lookup mechanics open | Phase 4 |
@@ -26,51 +26,70 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | Ordering | **Approved:** sequential report IDs scoped to authenticated host/OS instance reporting streams; accept older nonconflicting information, newer authoritative observations win conflicts per session, including complete-inventory absence; durable ordering metadata. Generation/restart fencing and snapshot observation mechanics remain open | Phase 3 |
 | Removal | **Approved:** verified termination, newer complete inventory absence, verified reboot, or audited local administrative removal; no age-based fallback in initial release; newer authoritative observation can restore records | Phase 3 |
 | PAM integration | **Approved:** PAM session module for host lifecycle change reporting and login display in console, SSH, GDM and XRDP; bridge mechanism, stack placement, OS correlation and graphical delivery remain open | Phase 6/7/9 |
-| Login and query UX | CLI with human and JSON output; PAM terminal and graphical display after authentication/session authorization | Phase 8/9 |
-| Operational limits | Configurable deadlines, cadence, jitter, queue limits, stale and stuck labels | Phase 5/7/9 |
-| Packaging | **Approved:** single SPEC, common/server/client RPMs, RHEL 8/9, systemd, SELinux enforcing, dedicated service identity | Phase 10 |
+| Login and query UX | **Approved:** conventional rollcall CLI, human/JSON output; separate rollcall-admin; PAM terminal and graphical display; GUI modality configurable off by default. Exact CLI schema and graphical delivery remain open | Phase 8/9 |
+| Operational limits | **Approved:** DEV-TIME-001 defaults; exact queue/capacity limits, configuration validation and jitter algorithm remain open | Phase 5/7/9 |
+| Packaging | **Approved:** single packaging/rollcall.spec for rollcall-common, rollcall-server and rollcall-client; matching common dependencies; independent installation, RHEL 8/9, systemd, SELinux enforcing, dedicated service identity; build/runtime dependencies, scriptlets and SELinux policy remain open | Phase 10 |
 | Audit and deployment | Administrative/security audit retention, privacy, backup/restore, upgrade and rollback, supported scale and acceptance thresholds | Phase 10/11 |
 
-### Proposed component boundaries
+### Approved component boundaries
 
-- rollcalld: central authentication, authorization, validation, reconciliation, persistence and query service.
-- rollcall-report: local OS session discovery and host-initiated reporting.
+- rollcall-server.service: central authentication, authorization, validation, reconciliation, persistence and query service.
+- rollcall-client.service: local OS session discovery and host-initiated reporting.
 - PAM session module (name TBD): lifecycle reporting and bounded best-effort login display; Python helpers may implement the underlying logic. Host reporter retains periodic inventory and OS state observation responsibilities.
-- rollcall: ordinary user, auditor and administrator CLI; permissions enforced centrally.
+- rollcall: read-only user CLI, including authorized all-session listing; permissions enforced centrally.
+- rollcall-admin: repository-local administrative CLI; separate session-administration and enrollment roles, kernel-verified local credentials, all mutations mediated by the central service.
+- rollcall-common: shared Python modules and protocol definitions.
 
 ### Data and reconciliation design
 
-Proposed session fields: centrally assigned internal host ID, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, graphical display, establishment time, OS state, idle indication and idle-since time, state observation time and last verification time. Derive durations where supported; reports must distinguish multiple sessions on a single host and identify the current login when reliable. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
+Required session fields (where available): centrally assigned internal host ID, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, graphical display, establishment time, OS state, idle indication and idle-since time, state observation time and last verification time. Derive durations where supported; reports must distinguish multiple sessions on a single host and identify the current login when reliable. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
 
 Host identification must distinguish live renames and network changes from reboots and clones. Duplicate machine IDs or even duplicate boot IDs are possible; corroborate with authenticated identity and observed attributes, and retain existing sessions when identification is ambiguous. Do not transmit raw machine IDs.
 
 Define a precise report protocol covering complete versus incomplete enumeration, event/snapshot observation ordering, duplicate and replay handling, missed events, concurrent OS changes during enumeration, reporter restart within a boot, authenticated boot transitions and central restart. A stale snapshot must never erase a newer session; an old establishment must never resurrect a terminated session. Do not discard otherwise valid older reports merely because a higher sequence has arrived; apply nonconflicting information per session. Newer authoritative absence from a complete inventory also supersedes older establishment reports. Preserve termination markers and complete-inventory boundaries or equivalent metadata. Periodic complete inventories repair missed events. Persist enough ordering metadata to prevent resurrection even after deletion or restart, without requiring full historical session records.
 
-Define administrator override reason/evidence and audit attribution, and what happens when a later authoritative inventory rediscovers a manually removed session. No fallback deletion policy is authorized yet. Closing remains present; stale or potentially stuck labels never cause removal.
+Administrative removal is restricted to a repository-local authorized actor; scopes are individual session, exact username/UID on a specified host, or entire host. Reason, timestamp, affected IDs, attribution and explicit bulk confirmation are required, including noninteractive confirmation. Removal is atomic with audit metadata and does not terminate OS sessions. Newer authoritative observations can restore records; older/replayed reports cannot. Define the precise administrative ordering boundary and audit retention. No age-based or other fallback deletion is authorized in the initial release. Closing remains present; stale or potentially stuck labels never cause removal.
 
-### Proposed configuration defaults (subject to testing and approval)
+### Approved configurable timing defaults
 
-| Parameter | Candidate |
+| Parameter | Default |
 |---|---|
 | Complete inventory interval | 60 seconds |
-| Scheduling jitter | 10 seconds |
-| Individual changes | Immediate attempt |
+| Scheduling jitter | ±10 seconds |
+| Individual changes | Immediate asynchronous attempt |
 | Connection deadline | 2 seconds |
 | Total report deadline | 5 seconds |
 | Total login notification deadline | 2 seconds |
-| Stale verification threshold | 3 minutes |
+| Stale host threshold | 3 minutes |
 | Potentially stuck closing threshold | 15 minutes |
 | Concurrent outgoing reports per host | 1 |
+| Initial retry delay | 5 seconds |
+| Maximum retry delay | 60 seconds |
 
-Bound all retries, work queues and subprocess lifetimes. Define failure behavior and total deadlines rather than relying solely on socket timeouts.
+Use monotonic elapsed deadlines covering authentication, IPC, network and retry work; connection timeout is subordinate to the total report deadline. Bound all retries, work queues and subprocess lifetimes. Exponential randomized backoff and a fresh complete inventory on recovery are required. Logout never waits for the network; GUI delivery must not block PAM or desktop initialization. Determine queue bounds, jitter algorithm, capacity and configuration validation before dependent implementation.
 
-### Proposed interfaces and deployment
+### Approved interfaces and deployment
 
-CLI candidates: rollcall, rollcall list, rollcall list --user USER, rollcall list --host HOST, rollcall list --all, rollcall hosts, rollcall status, rollcall remove SESSION_KEY. Define filtering, ordering, output fields, exit status, JSON schema, administrative confirmation and globally unambiguous session keys. Display closing and stale verification separately; distinguish unavailable from empty results and disclose incomplete coverage.
+CLI: rollcall list (own by default), authorized --all, combinable --user, --uid, --host, --verbose and --json; hosts/status/help/version. Use rollcall-admin for repository-local privileged operations. Define output fields, ordering, exit status, JSON schema, administrative command syntax and globally unambiguous session keys. Display closing and stale verification separately; distinguish unavailable from empty results and disclose incomplete coverage. Console/SSH and GDM/XRDP login notifications must exclude the current login only when reliably identified. GUI modality defaults off and may not wait for acknowledgment on the PAM path; deferred graphical delivery timing remains open.
 
-Approved persistent data directory: /var/lib/rollcall/. Candidate configuration and runtime paths: /etc/rollcall/ and /run/rollcall/. Journal logging, dedicated unprivileged central account, separate rollcall-server and rollcall-client RPMs. Protect configuration, database, backups and credentials; do not require disabling SELinux. Audit administrative/security actions rather than retaining a full session history.
+Deployment: one `packaging/rollcall.spec` builds `rollcall-common`, `rollcall-server`, and `rollcall-client` with an exact matching common version/release dependency, without server/client dependency on each other. Use approved paths and service names in DEV-PKG-001. Protect configuration, database, backups and credentials; use an unprivileged server account, minimal client privileges, systemd/journald and SELinux enforcing. Installation does not modify PAM, enroll hosts or change firewall rules. Audit administrative/security actions rather than retaining full session history; preserve data/configuration on upgrade.
 
-**Exit gate:** approved design and updated requirements sufficient for dependent implementation; unresolved choices explicitly assigned to later gates. No production integration before security and acceptance gates.
+**Exit gate:** consolidated requirements reviewed and merged, deployment runtime/dependency availability and lifecycle confirmed for both RHEL versions, and remaining implementation choices explicitly assigned to dependent phase gates below. Resolve each gate before its dependent work; owner approval is required as specified in requirements-dev.md §10. No production integration before security and acceptance gates.
+
+### Remaining gate decisions and ownership
+
+The owner has approved the policies in the requirements. Resolve implementation choices consistent with them in the relevant phase PR, with explicit owner approval for the matters specified in requirements-dev.md §10.
+
+| Before phase | Remaining gate |
+|---|---|
+| 1 | Deployment Python runtime availability/lifecycle on RHEL 8 and 9, compatible foundation dependencies and test matrix |
+| 2 | Host/instance identity bindings, conflict and reinstall handling, SQLite schema, transaction/migration and backup model; coordinate identity/ordering metadata with Phases 3–4 |
+| 3 | Report contract, ordering/generation fencing, verified boot transitions, concurrent observations, absence/termination metadata, administrative ordering boundary and audit model |
+| 4 | Signing/challenge and optional token lifecycle, key rotation/revocation, local peer identity, central NSS lookup/cache behavior, trust delegation; identity binding and conflict policy from Phase 2. Treat compromised enrolled hosts as a read-only attestation risk, including for centrally elevated reader identities |
+| 5 | HTTPS framework, endpoint schemas, TLS configuration, local IPC/service interface, validation and capacity/deadline limits |
+| 6–7 | D-Bus binding, target OS coverage, observation completeness, reporter queue/retry mechanics and PAM bridge/lifecycle intake |
+| 8–9 | CLI schema/exit status, PAM bridge approval and stack placement, correlation, graphical delivery/timing, modality setting and safe bounded UX |
+| 10–11 | RPM build dependencies/scriptlets, SELinux policy, permissions, audit retention, supported scale and operational acceptance measurements |
 
 ## Implementation phases
 
@@ -78,17 +97,17 @@ Each phase is a focused development task with regression tests, a branch and pul
 
 | Phase | Status | Dependencies | Deliverables and acceptance gate |
 |---|---|---|---|
-| 0. Finalize design | Pending | Foundation documentation | Approved decisions and synchronized requirements; feasibility checks on target platforms |
-| 1. Development foundation | Pending | 0 runtime deployment/dependency gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
+| 0. Finalize design | In progress | Foundation documentation and approved design PRs | Review and merge consolidated documents; verify target-platform runtime/dependency availability; assign remaining feasibility and implementation gates |
+| 1. Development foundation | Pending | 0 exit gate | Python package layout, configuration, logging, versioning, build/dependency setup, pytest fixtures and CI; repeatable build/import/test on supported runtimes |
 | 2. Central repository | Pending | 1, identity and storage schema/operational gates | Persistent host/session/ordering model, migrations, atomic transactions, restart recovery; isolated storage tests pass |
-| 3. Reconciliation engine | Pending | 2, protocol and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
-| 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |
-| 5. Central service | Pending | 3, 4, transport gate | Authenticated versioned API, input validation, deadlines, concurrency, diagnostics; simulated clients can report/query safely |
-| 6. Local OS session discovery | Pending | 1, OS source gate | systemd-logind D-Bus adapter and event/property observation; verify console, SSH, GDM, closing and failure semantics on RHEL 8/9 |
+| 3. Reconciliation engine | Pending | 2, report contract/order and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
+| 4. Authentication and authorization | Pending | 1, enrollment/identity/credential and local authorization gates; 2–3 for integration | Host-key challenge-response, trusted user attestation, central NSS group/root policy, protected local admin authorization and host-scoped reporting; negative, replay and cross-host tests pass |
+| 5. Central service | Pending | 3, 4, transport/local interface gate | Authenticated versioned HTTPS report/query API and protected repository-local enrollment/administration interface, input validation, deadlines, concurrency, diagnostics; simulated clients and local admin callers safely authorized |
+| 6. Local OS session discovery | Pending | 1, OS source gate | systemd-logind D-Bus adapter and event/property observation; verify console, SSH, GDM, XRDP, closing and failure semantics on RHEL 8/9 |
 | 7. Host reporting service | Pending | 5, 6 | Startup, PAM lifecycle notification intake, OS state changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
-| 8. Command-line utility | Pending | 5, UX gate | Own/all queries, filters, host status, administrative removal, human/JSON output; authorization and unavailable/empty distinctions verified |
+| 8. Command-line utilities | Pending | 5, UX gate | rollcall own/all queries, combinable filters, host/status and human/JSON output; separate rollcall-admin enrollment and session administration; authorization, audit and unavailable/empty distinctions verified |
 | 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM session module open/close lifecycle reporting and graphical/terminal display for console, SSH, GDM and XRDP; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |
-| 10. Packaging and deployment | Pending | 7–9, deployment gate | RPMs, systemd, PAM service configuration and rollback, permissions, SELinux, install/upgrade/uninstall, backup/restore and rollback instructions; clean test installs on both platforms |
+| 10. Packaging and deployment | Pending | 7–9, deployment gate | Single SPEC building all three RPMs; exact common dependencies, independent/combined installs, systemd, sample PAM and rollback, permissions, SELinux, install/upgrade/uninstall, backup/restore and rollback instructions; clean test installs on both platforms without automatic PAM/enrollment/firewall changes |
 | 11. System acceptance and initial release | Pending | 10 | Controlled multi-host RHEL 8/9 acceptance, complete regression suite, security review, documentation, release artifacts and approved version/tag |
 
 ## Phase execution workflow
@@ -106,30 +125,14 @@ Each phase is a focused development task with regression tests, a branch and pul
 
 - [ ] All required functional and regression requirements implemented and traced to passing tests.
 - [ ] Actual RHEL 8 and 9 console, SSH, GDM and XRDP coverage validated, including closing sessions.
-- [ ] Multiple users/hosts, all access roles, forged identities, cross-host reports and unauthorized queries tested.
+- [ ] Multiple users/hosts, canonical identity pairs, all access roles, forged identities, cross-host reports and unauthorized queries tested; remote human writes denied and repository-local privileged operations audited.
 - [ ] Lost, duplicated, delayed, incomplete and reordered reports, reporter/central restart, host reboot and network interruption tested.
 - [ ] Persistent records and ordering survive restart; stale sessions remain visible; valid complete empty inventory reconciles correctly.
 - [ ] Login/logout availability and bounded failure behavior measured; no unbounded process/queue growth.
-- [ ] Deployment, SELinux enforcing, permissions, credential handling, backup/restore, upgrade and rollback verified.
+- [ ] Three RPMs from one SPEC, independent/combined installation, matching common dependencies, SELinux enforcing, permissions, credential handling, backup/restore, upgrade and rollback verified.
 - [ ] Operational limits and supported scale documented and tested.
 - [ ] Security review completed; no unresolved release-blocking defects; release notes and version approved.
 
 ## Progress tracking
 
-Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall/pull/1). Protected default branch established. No implementation phase has been completed. Update the phase table with In progress / Blocked / Complete and supporting PR/test evidence as development proceeds.
-
-Privileged human session mutations and enrollment operations require authorized local execution on the repository host; remote SSH login to that host is permitted. Session administration and enrollment administration are separate privileges. Remote host reporting remains scoped to its enrolled host.
-
-**Approved user identity:** exact OS-established username and numeric UID pair, independent of host/domain membership. Matching pairs intentionally identify the same user even for independently managed accounts. Different username or UID identifies a different user. Central elevated group lookup must match both components.
-
-**Approved group authorization:** repository-host NSS primary and supplementary membership, configurable defaults rollcall_auditors, rollcall_admins and rollcall_enrollment; cumulative privileges, independent enrollment/session administration, matching username/UID, fail closed for elevated access. Repository-local root implicitly holds all administrative privileges; lookup/cache implementation remains open.
-
-**Approved root policy:** repository-local root implicitly holds all administrative privileges; participating-host root receives no implicit network-wide elevation. Distinguish kernel-verified local UID 0 from remote attestation. Group lookup/cache mechanics remain open.
-
-**Approved removal policy:** verified OS termination, newer complete inventory absence, verified reboot for prior-boot sessions, or authorized repository-local administrative removal. No age-based fallback in initial release. Administrative scopes: individual session, exact username/UID on host, entire host; reason and audit required, bulk confirmation, no OS termination, restoration by newer authoritative observation. Administrative ordering boundary and audit retention remain implementation decisions.
-
-**Approved timing defaults:** Complete inventory interval 60 seconds; inventory jitter ±10 seconds; immediate asynchronous establishment, termination and state-change reporting; connection timeout 2 seconds; total report request timeout 5 seconds; end-to-end PAM display deadline 2 seconds; stale host threshold 3 minutes; prolonged closing threshold 15 minutes; one concurrent outgoing reporting request per host; initial retry delay 5 seconds; maximum retry delay 60 seconds. Use monotonic elapsed deadlines, bounded retry/backoff and pending resources, fresh inventory on recovery, and informational-only staleness/closing thresholds. Exact queue limits, jitter algorithm and service capacity limits remain implementation decisions.
-
-**Approved user-facing presentation:** concise console/SSH and GDM/XRDP notifications, current-login exclusion when reliable, distinct state/idle/freshness, configurable GUI dialog modality off by default without blocking PAM or desktop initialization; conventional rollcall CLI with combinable filters, verbose/JSON, hosts/status/help/version, separate rollcall-admin. Exact GUI toolkit, delivery, configuration key and CLI schema remain implementation decisions.
-
-**Approved deployment and packaging:** Use a single SPEC file at packaging/rollcall.spec to build rollcall-common, rollcall-server and rollcall-client from the same source and version/release. Server and client require the matching common package, not each other. Support RHEL 8/9 and approved Python 3.9–3.12 compatibility, SELinux enforcing, systemd and journald. Default paths: /etc/rollcall/server.conf, /etc/rollcall/client.conf, /var/lib/rollcall/, /run/rollcall/, /usr/bin/rollcall, /usr/sbin/rollcall-admin, /usr/libexec/rollcall/, /usr/share/doc/rollcall/. Services: rollcall-server.service and rollcall-client.service. Server runs as dedicated unprivileged rollcall account; client uses minimum required privileges. Preserve configuration/data on upgrades and support versioned schema migrations. Provide sample console/SSH/GDM/XRDP PAM configurations; installation must not automatically modify PAM, enroll hosts or modify firewall rules. Document installation, enrollment, configuration, backup, recovery and troubleshooting. Initial release excludes HA clustering, web UI, built-in provisioning, non-RHEL platforms, historical analytics and remote OS session termination. Implement in Phase 10; exact build dependencies, SELinux policy, runtime selection and RPM scriptlets remain implementation decisions. Conduct a requirements consistency review before Phase 1.
+Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall/pull/1). Protected default branch established. Approved architectural design through [PR #19](https://github.com/dkrnet/RollCall/pull/19) is incorporated into this baseline. No implementation phase has been completed. Update the phase table with In progress / Blocked / Complete and supporting PR/test evidence as development proceeds.

@@ -1,32 +1,34 @@
 # RollCall Functional Requirements
 
-**Status:** Initial baseline for a new project; no implementation exists yet.
+**Status:** consolidated initial-release baseline; no implementation exists yet.
 
-This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. A requirement without an implementation decision must not be mistaken for a completed design.
+This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. The roadmap assigns outstanding implementation decisions to gates. Requirement IDs are stable across this reorganization.
 
 ## 1. Definitions and scope
 
 **FR-001** RollCall shall track network-wide sessions on participating Red Hat Enterprise Linux 8 and 9 hosts.
 
-**FR-002** A **session exists** if the host operating system recognizes it as existing, regardless of whether the user believes that session is functioning. A session in the OS's `closing` state exists.
+**FR-002** A **session exists** if the host operating system recognizes it as existing, regardless of whether the user believes that session is functioning. A session in the OS's `closing` state exists. An administrative removal is an inventory override, not a statement that the OS session ceased to exist.
 
 **FR-003** A session **does not exist** once the operating system establishes that it is absent. The central repository shall not conclude this merely from a lack of contact or an incomplete enumeration.
 
 **FR-004** Session information shall represent the current/last-known operating-system view, not an immutable history. The current inventory need not retain records for verified terminated sessions.
 
-**FR-005** RollCall shall observe relevant console, SSH, GDM, and XRDP sessions covered by the configured OS session source. A session's inclusion shall not depend on a user-created claim of login or logout.
+**FR-005** RollCall shall observe console, SSH, GDM, and XRDP sessions through the configured OS session source. Coverage must be validated on both supported RHEL releases; missing coverage is not acceptable as a silent omission. Inclusion shall not depend on a user-created claim of login or logout.
 
 **FR-006** Session **state** (OS-reported state) and **freshness** (time since accepted verification) shall be separate concepts; the system shall not label stale data as definitely current.
+
+**FR-075** Session recording, remote command execution, forcibly closing stuck sessions, general session remediation, HA clustering, web UI, built-in provisioning, non-RHEL platforms and historical analytics are outside the initial scope.
 
 ## 2. Host-driven collection and reporting
 
 **FR-010** Every participating host shall initiate its own reporting. Routine central SSH polling or remote enumeration shall not be required.
 
-**FR-011** The host shall attempt to send an individual event when a session is established, terminated, or changes OS-reported state.
+**FR-011** The host shall attempt to send an individual asynchronous event when a session is established, terminated, or changes OS-reported state.
 
 **FR-012** The host shall periodically enumerate and report a **complete inventory** of all qualifying OS-recognized sessions, including sessions in `closing`.
 
-**FR-013** A host shall report a complete snapshot on startup or recovery as necessary to reconcile missed events. The precise schedule is configurable/to be specified.
+**FR-013** A host shall report a complete snapshot on startup or recovery as necessary to reconcile missed events. See DEV-TIME-001 for the approved configurable reporting defaults.
 
 **FR-014** The reporting path shall distinguish a **successfully complete empty** inventory from a failed, incomplete, interrupted, or unknown inventory. Partial data shall never cause removal as though it were complete.
 
@@ -38,7 +40,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-018** Host-generated reports shall not attribute OS state to a different host or operating instance.
 
-## 3. Central persistence, reconciliation, and removal
+## 3. Central persistence, reconciliation and removal
 
 **FR-020** The centralized session repository shall persist known sessions across its own service restart or host restart.
 
@@ -46,7 +48,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-022** A valid state-change event shall update the session's last-known OS state without removing it. Any OS-recognized state, including `closing`, remains reportable.
 
-**FR-023** A valid termination event may remove the matching session once it establishes that the operating system no longer recognizes that session.
+**FR-023** A valid termination event may remove the matching session once it establishes that the operating system no longer recognizes that session, subject to observation ordering.
 
 **FR-024** A valid complete inventory shall add sessions present but not previously known, update/verify sessions that remain present, and remove previously known sessions absent from that inventory **for the same host and operating instance**, subject to freshness/ordering.
 
@@ -54,19 +56,23 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-026** When events overlap snapshots, reconciliation shall honor the authoritative **generation/observation order**, not network arrival order. Apply ordering per session, including authoritative absence from newer complete inventories and verified termination. An older empty inventory must not erase a newly established session; an older establishment event must not resurrect a subsequently terminated session or one absent from a newer complete inventory. Older nonconflicting observations of unrelated sessions remain usable.
 
-**FR-027** Host operating instances shall be distinguished across reboots so reused session IDs cannot be conflated. A verified change of operating instance shall trigger a defined reconciliation of records from the earlier instance; it must not be inferred from arbitrary hostname claims.
+**FR-027** Host operating instances shall be distinguished across reboots so reused session IDs cannot be conflated. A verified reboot shall remove the known sessions from the prior operating instance, subject to ordering and identity safeguards; it must not be inferred from arbitrary hostname or boot ID claims.
 
 **FR-028** A missing report, unreachable host, failed enumeration, disconnected network, or expired verification interval shall not alone justify deletion. Existing sessions shall remain reportable and be marked stale/unverified as appropriate.
 
-**FR-029** The repository shall retain each known session until an authenticated authoritative OS report establishes absence, an authorized administrator removes it, or an explicitly approved **fallback criterion** applies. Fallback removal criteria remain undefined and must be decided separately.
+**FR-029** The repository shall retain each known session until one of the removal conditions in FR-REMOVE-001 applies. There is no additional fallback removal criterion in the initial release.
 
-**FR-030** Administrative removal must be attributed to an authenticated actor and must distinguish an administrative override from OS-verified termination. Reason/evidence requirements for the override shall be approved before implementation.
+**FR-030** Administrative removal must be attributed to an authenticated actor and must distinguish an administrative override from OS-verified termination. A reason and the audit details in FR-REMOVE-002 are mandatory.
 
 **FR-031** The repository shall track host reporting information separately from sessions, including last accepted report, last accepted complete inventory, and host operating-instance identity.
 
 **FR-032** Persistent current-state storage is required. Full historical storage of terminated sessions is not required for the active inventory, but security-relevant administrative/reconciliation actions shall be logged under an explicit retention policy.
 
-## 4. Session identity and status data
+**FR-REMOVE-001** Remove records on verified OS termination, absence from a newer complete authoritative inventory, verified reboot for prior-boot sessions, or authorized repository-local administrative removal. Retain sessions on unverified PAM logout, closing state, unreachable or silent hosts, enrollment revocation, identity conflict, or age alone. No automatic age-based fallback removal, including configurable age-based removal, is supported in the initial release.
+
+**FR-REMOVE-002** Support administrative removal of an individual session, all sessions for an exact username/UID pair on a specified host, or all sessions on a specified host. Require a reason, attribution, timestamp, affected session identifiers and confirmation for bulk operations. Removal affects repository records only, never OS sessions. Restore a removed record if a subsequent newer authoritative observation establishes its continued existence; older or replayed observations must not resurrect it.
+
+## 4. Host, user and session identity and state
 
 **FR-040** Session records shall use a composite key consisting of a centrally assigned internal host ID, Linux boot ID, and OS session ID. Mutable display hostnames alone are insufficient session identities.
 
@@ -74,11 +80,11 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-HOST-002** Host renames during a running OS instance, IP changes and network adapter changes shall not by themselves create a new host or invalidate existing sessions. Independently booted clones with duplicate machine IDs shall not be automatically conflated with a reboot of the original host.
 
-**FR-HOST-003** Detect ambiguous or conflicting host identification, including duplicate machine IDs and potentially duplicated boot IDs. Retain existing session records until identity and termination are verified; ambiguous identification shall never justify automatic deletion. Authentication and authorization shall remain distinct from observed host attributes. A new boot ID alone is not proof of reboot of a particular registered host.
+**FR-HOST-003** Detect ambiguous or conflicting host identification, including duplicate machine IDs, potentially duplicated boot IDs, and duplicated host credentials. Retain existing session records until identity and termination are verified; ambiguous identification shall never justify automatic deletion. Authentication and authorization shall remain distinct from observed host attributes. A new boot ID alone is not proof of reboot of a particular registered host.
+
+**FR-USERID-001** The canonical user identity shall be the pair of OS-established username and numeric UID. Matching pairs on different hosts identify the same RollCall user, regardless of local or domain account origin; a difference in either component identifies a different user. Preserve the recorded identity of existing sessions across account renames or UID changes; do not automatically reassign them. This policy intentionally treats independently managed accounts with identical pairs as equivalent.
 
 **FR-041** Each known session shall record, where available from the OS: host identity and display hostname, host instance, session identity, user identity, session start time, session type, login service, remote hostname/address, terminal, graphical display, OS-reported state, idle indication and idle-since time, state observation time and last verification. Session duration and idle duration may be derived from valid timestamps. Unknown or unsupported information shall not be fabricated.
-
-**FR-SESSION-001** Login and on-demand reports shall provide sufficient per-session distinguishing information for a user to recognize multiple sessions on the same host, including forgotten or unexpected sessions. Show individual sessions rather than collapsing them into host summaries; distinguish OS state, idle indication and verification freshness. Do not imply idle means disconnected or terminated. Identify the current login when reliable correlation is available.
 
 **FR-042** Each known session shall record its last successful verification and its current-state observation time; when actual transition time is unavailable, first-observed time may be used but must not be misrepresented as the actual OS transition time.
 
@@ -86,17 +92,27 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-044** A long-running `closing` session shall remain visible. Optional potentially-stuck classification shall never by itself remove or forcibly end the session.
 
-## 5. Central authentication, authorization, and queries
+**FR-SESSION-001** Login and on-demand reports shall provide sufficient per-session distinguishing information for a user to recognize multiple sessions on the same host, including forgotten or unexpected sessions. Show individual sessions rather than collapsing them into host summaries; distinguish OS state, idle indication and verification freshness. Do not imply idle means disconnected or terminated. Identify the current login when reliable correlation is available.
 
-**FR-050** The central service shall authenticate the requester and authorize **every** session addition, update, removal, inventory reconciliation, and query; anonymous access shall be denied.
+## 5. Host authentication and enrollment
 
-**FR-051** User authorization shall be based on membership in administrator-configurable groups, using centrally established user identity. Role/group names and the identity backend remain implementation choices.
+**FR-ENROLL-001** Only explicitly enrolled hosts may report. Enrollment, key replacement, revocation and identity conflict resolution shall be privileged local operations on the repository host, authorized through its existing OS authentication and authorization mechanisms. Domain membership is not required. Participating-host administrative privileges do not confer enrollment authority.
+
+**FR-ENROLL-002** Authenticate enrolled hosts by proof of possession of an approved SSH host private key, using application-scoped challenge-response over HTTPS. Public keys must be explicitly trusted by the enrolling administrator; unauthenticated key discovery alone is insufficient. Support a dedicated application key when suitable SSH host keys are unavailable.
+
+**FR-ENROLL-003** Provide scriptable local enrollment and host management commands with noninteractive operation, predictable exit codes and machine-readable results. External provisioning systems may invoke these commands; built-in automatic enrollment and provisioning integrations are outside initial release scope. Audit enrollment, rotation, revocation and conflict resolution. Disabling or unenrolling a host shall not itself remove its sessions.
+
+## 6. User authentication, authorization and administration
+
+**FR-050** The central service shall authenticate the requester and authorize every protected session addition, update, removal, inventory reconciliation, and query; anonymous access to session data or mutations shall be denied. Authentication exchanges themselves may initiate authentication without disclosing protected data or performing privileged changes.
+
+**FR-051** User authorization shall use the centrally established canonical user identity and configurable repository-host group membership (FR-GROUP-001), with the repository-local root exception (FR-ROOT-001).
 
 **FR-052** **Standard:** read-only access to the requester's own sessions.
 
-**FR-053** **Auditor:** read-only access to all users' sessions.
+**FR-053** **Auditor:** read-only access to all users' sessions. Additional privileges require independent authorization.
 
-**FR-054** **Administrator:** query and modify sessions for all users, with administrative changes attributed and constrained by approved policies.
+**FR-054** **Administrator:** read all sessions and perform privileged session-record changes only from an authorized local process on the repository host, with administrative changes attributed and constrained by approved policies.
 
 **FR-055** **Reporter:** a distinct service/host authorization role capable of reporting changes and inventories only for its authorized host identity/instance; reporter identity shall not grant arbitrary administrative writes.
 
@@ -104,7 +120,19 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-057** Authorization failures shall not change stored session information or reveal another user's records.
 
-## 6. Login reporting and interactive access
+**FR-USERAUTH-001** Permit transparent user authentication for read-only session queries, including PAM login display, through an explicitly enrolled and authenticated host's trusted attestation of the locally established OS user identity. Do not require separate user credentials or domain membership. The central service shall enforce own-read/all-read authorization and independently resolve elevated group membership; host attestation alone shall not grant elevated permissions or require an ordinary user to have a repository-host OS account.
+
+**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and use the canonical identity in FR-USERID-001; missing or ambiguous identity shall fail closed for protected queries. Human administrative writes require authenticated and authorized local execution on the repository host. Document the trust-boundary risk that a compromised privileged enrolled host may falsely attest another identity for read-only queries, including an identity that is centrally authorized for all-session reads; attestation never authorizes human writes.
+
+**FR-GROUP-001** Except for repository-local root (FR-ROOT-001), resolve elevated user authorization exclusively through repository-host OS group membership. Configurable default groups are rollcall_auditors (all-session read), rollcall_admins (all-session read and repository-local privileged session mutation), and rollcall_enrollment (repository-local host enrollment and credential management, not all-session read by itself). Privileges are cumulative; enrollment and session administration are independent. Require matching username and numeric UID for elevated group resolution. Deny elevated privileges on failed or ambiguous lookup while preserving valid authenticated own-session read access. No remote attestation grants human write access.
+
+**FR-ROOT-001** Root executing locally on the central repository host implicitly holds all RollCall administrative privileges without explicit group membership. Root on a participating host receives no implicit network-wide privileges; read elevation follows ordinary central group authorization, and remote human writes remain prohibited. Host reporting authority remains independently scoped to enrolled host credentials. Root user identity follows the same username/UID rules as other users.
+
+**FR-ADMIN-001** All privileged human session-record mutations shall originate from an authorized local administrative process on the central repository host, using its existing OS authentication and authorization. Administrators may authenticate to that host via SSH. Remote HTTPS user attestation shall not authorize privileged human writes, even for an administrator identity. Host-scoped automated reporting remains distinct.
+
+**FR-ADMIN-002** Session administration and enrollment administration shall be separately authorizable privileges; an administrator may hold both. Attribute and audit privileged operations. Preserve existing verified-removal and authorized-override requirements.
+
+## 7. Login reporting and interactive access
 
 **FR-PAM-001** Host-side session establishment and termination reporting and login-time session display shall be integrated through a PAM session module configurable in PAM service stacks for local console (login), SSH (sshd), GDM and XRDP (including xrdp-sesman where applicable).
 
@@ -120,11 +148,15 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-062** The system shall permit authorized on-demand session queries as well as login-time notification.
 
-**FR-063** Session queries shall include known sessions without proof of termination, even when information is stale; listings shall indicate OS state including `closing`, session location, and verification freshness when available.
+**FR-063** Session queries shall include known sessions retained under the removal policy in FR-REMOVE-001, even when information is stale; listings shall indicate OS state including `closing`, session location, and verification freshness when available.
 
 **FR-064** Inability to query the repository shall be handled promptly; the system shall not claim a complete current inventory if reporting hosts have stale/unknown status.
 
-## 7. Robustness and operations
+**FR-UI-001** Provide concise terminal login notifications and equivalent graphical notifications for GDM/XRDP. Exclude the current login from the notification only when reliably identified. Clearly distinguish OS session state, idle duration and verification freshness; retain and identify closing/unverified sessions. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
+
+**FR-UI-002** Provide interactive CLI session listing (own by default), authorized all-session listing, combinable username, UID and host filters, verbose details, machine-readable JSON, authorized host/status information, help and version. Support noninteractive use and readable output without color. Separate repository-local administrative commands from ordinary queries.
+
+## 8. Robustness, operations and deployment
 
 **FR-070** Host reporting, central reconciliation, login notification, and administrative operations shall have bounded run time, concurrency, retries, and resource consumption.
 
@@ -136,58 +168,22 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-074** Operational health shall distinguish hosts with zero sessions from hosts that are not reporting. Diagnostic information should include latest report/inventory, validation failures, and reconciliation outcomes without exposing unnecessary personal data.
 
-**FR-075** Session recording, remote command execution, forcibly closing stuck sessions, and general session remediation are outside the initial scope.
-
-## 8. Outstanding decisions — not implementation authorizations
-
-**OPEN-001** Validate systemd-logind D-Bus enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9; resolve coverage gaps before release.
-
-**OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
-
-**OPEN-003** API contract, service topology, host enrollment, identity conflict resolution, host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
-
-**OPEN-004** Group names, role precedence, administrator removal evidence, and operational audit-retention policy.
-
-**OPEN-005** Full-inventory frequency, jitter, retry ceilings, network/request deadlines, and freshness labels.
-
-**OPEN-006** The authorized **fallback session removal** policy; no time-only deletion is implied.
-
-**OPEN-007** PAM module implementation mechanism, terminal/graphical display delivery, login display and on-demand query format, diagnostics, and supported deployment lifecycle.
-
-## Host authentication and enrollment
-
-**FR-ENROLL-001** Only explicitly enrolled hosts may report. Enrollment, key replacement, revocation and identity conflict resolution shall be privileged local operations on the repository host, authorized through its existing OS authentication and authorization mechanisms. Domain membership is not required. Participating-host administrative privileges do not confer enrollment authority.
-
-**FR-ENROLL-002** Authenticate enrolled hosts by proof of possession of an approved SSH host private key, using application-scoped challenge-response over HTTPS. Public keys must be explicitly trusted by the enrolling administrator; unauthenticated key discovery alone is insufficient. Support a dedicated application key when suitable SSH host keys are unavailable.
-
-**FR-ENROLL-003** Provide scriptable local enrollment and host management commands with noninteractive operation, predictable exit codes and machine-readable results. External provisioning systems may invoke these commands; built-in automatic enrollment and provisioning integrations are outside initial release scope. Audit enrollment, rotation, revocation and conflict resolution. Disabling or unenrolling a host shall not itself remove its sessions.
-
-## Trusted host user attestation
-
-**FR-USERAUTH-001** Permit transparent user authentication for read-only session queries, including PAM login display, through an explicitly enrolled and authenticated host's trusted attestation of the locally established OS user identity. Do not require separate user credentials or domain membership. The central service shall independently resolve identity and enforce own-read/all-read authorization; host attestation alone shall not grant elevated permissions.
-
-**FR-USERAUTH-002** Do not trust user-supplied usernames, UID claims, environment variables or group claims as proof of identity. Bind attestations to authenticated host requests and identify users by the exact OS-established username and numeric UID pair, independent of host or domain membership; ambiguous or missing identity shall not grant access to another user's records. Human administrative writes require authenticated and authorized local execution on the repository host. A compromised privileged enrolled host is a trust-boundary risk and shall be documented.
-
-## Privileged human administration
-
-**FR-ADMIN-001** All privileged human session-record mutations shall originate from an authorized local administrative process on the central repository host, using its existing OS authentication and authorization. Administrators may authenticate to that host via SSH. Remote HTTPS user attestation shall not authorize privileged human writes, even for an administrator identity. Host-scoped automated reporting remains distinct.
-
-**FR-ADMIN-002** Session administration and enrollment administration shall be separately authorizable privileges; an administrator may hold both. Attribute and audit privileged operations. Preserve existing verified-removal and authorized-override requirements.
-
-**FR-USERID-001** The canonical user identity shall be the pair of OS-established username and numeric UID. Matching pairs on different hosts identify the same RollCall user, regardless of local or domain account origin; a difference in either component identifies a different user. Preserve the recorded identity of existing sessions across account renames or UID changes; do not automatically reassign them. This policy intentionally treats independently managed accounts with identical pairs as equivalent.
-
-**FR-GROUP-001** Resolve elevated user authorization exclusively through repository-host OS group membership. Configurable default groups are rollcall_auditors (all-session read), rollcall_admins (all-session read and repository-local privileged session mutation), and rollcall_enrollment (repository-local host enrollment and credential management). Privileges are cumulative; enrollment and session administration are independent. Require matching username and numeric UID for elevated group resolution. Deny elevated privileges on failed or ambiguous lookup while preserving authenticated own-session read access. No remote attestation grants human write access.
-
-**FR-ROOT-001** Root executing locally on the central repository host implicitly holds all RollCall administrative privileges without explicit group membership. Root on a participating host receives no implicit network-wide privileges; read elevation follows ordinary central group authorization, and remote human writes remain prohibited. Host reporting authority remains independently scoped to enrolled host credentials. Root user identity follows the same username/UID rules as other users.
-
-**FR-REMOVE-001** Remove records on verified OS termination, absence from a newer complete authoritative inventory, verified reboot for prior-boot sessions, or authorized repository-local administrative removal. Retain sessions on unverified PAM logout, closing state, unreachable or silent hosts, enrollment revocation, identity conflict, or age alone. No automatic age-based fallback removal, including configurable age-based removal, is supported in the initial release.
-
-**FR-REMOVE-002** Support administrative removal of an individual session, all sessions for an exact username/UID pair on a specified host, or all sessions on a specified host. Require a reason, attribution, timestamp, affected session identifiers and confirmation for bulk operations. Removal affects repository records only, never OS sessions. Restore a removed record if a subsequent newer authoritative observation establishes its continued existence; older or replayed observations must not resurrect it.
-
 **FR-TIME-001** Login display is best effort with a configurable end-to-end deadline defaulting to 2 seconds. Login/logout must succeed independently of RollCall availability. Logout shall not wait for network communication. If session information is unavailable, provide a brief login notification where feasible within the deadline. Reporting shall be asynchronous. Staleness and prolonged closing thresholds are informational only and shall never cause removal.
 
-**FR-UI-001** Provide concise terminal login notifications and equivalent graphical notifications for GDM/XRDP. Exclude the current login from the notification only when reliably identified. Clearly distinguish OS session state, idle duration and verification freshness; retain and identify closing/unverified sessions. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
+**FR-PKG-001** Provide independently installable server and client RPM packages with a shared common package, built from a single SPEC file, supporting RHEL 8 and 9. Preserve configuration and repository data on upgrades. Installation shall not automatically modify PAM configuration, enroll hosts or modify firewall rules. Provide deployment and recovery documentation and sample PAM configurations.
 
-**FR-UI-002** Provide interactive CLI session listing (own by default), authorized all-session listing, combinable username, UID and host filters, verbose details, machine-readable JSON, authorized host/status information, help and version. Support noninteractive use and readable output without color. Separate repository-local administrative commands from ordinary queries.
+## 9. Design decision register (remaining implementation gates and resolved items)
 
-**FR-PKG-001** Provide independently installable server and client RPM packages with a shared common package, supporting RHEL 8 and 9. Preserve configuration and repository data on upgrades. Installation shall not automatically modify PAM configuration, enroll hosts or modify firewall rules. Provide deployment and recovery documentation and sample PAM configurations.
+**OPEN-001** **Selected; validation outstanding (Phase 6/9).** Validate systemd-logind D-Bus enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9; resolve coverage gaps before release.
+
+**OPEN-002** **Architecture selected; implementation details outstanding (Phases 4–5).** HTTPS REST/JSON with TLS validation, SSH-host-key challenge-response, local enrollment and trusted read-only user attestation are approved. Specify signing, challenge/token lifecycle if used, TLS deployment, credential rotation/revocation and delegation mechanics.
+
+**OPEN-003** **Architecture selected; implementation details outstanding (Phases 2–5).** Define the SQLite schema/migrations and operating settings, API contract, protected local service interface, host identification/conflict resolution, verified instance transition and generation/observation ordering mechanics.
+
+**OPEN-004** **Policy selected; implementation details outstanding (Phases 3–4/10).** Group defaults, cumulative privileges, local root exception and required administrative removal reason/audit are approved. Define NSS lookup/cache mechanics, administrative ordering boundary and audit retention.
+
+**OPEN-005** **Defaults selected; implementation details outstanding (Phases 5/7/9).** Use DEV-TIME-001. Define queue/capacity limits, jitter algorithm, configuration validation and precise freshness presentation without treating thresholds as removal criteria.
+
+**OPEN-006** **Resolved for initial release.** Only FR-REMOVE-001 conditions permit removal. No automatic age-based fallback or other unapproved fallback criterion.
+
+**OPEN-007** **Architecture selected; implementation details outstanding (Phases 6–10).** Define PAM bridge, service-stack placement, identity correlation, graphical delivery and timing, CLI schema/output, diagnostics and supported deployment lifecycle. Modality defaults off; the RPM split and single SPEC are approved.

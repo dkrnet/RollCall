@@ -4,7 +4,7 @@ RollCall is an early-stage, Python-based RHEL 8/9 user-session reporting project
 
 ## Before starting
 
-Read `README.md`, `requirements.md`, `requirements-dev.md`, `regression_testing_requirements.md`, and `AGENTS.md`. Treat the requirements as authoritative and flag unresolved design choices before implementing them as facts.
+Read `README.md`, `requirements.md`, `requirements-dev.md`, `regression_testing_requirements.md`, `AGENTS.md`, and `development_roadmap.md`. Treat the requirements as authoritative and flag unresolved design choices before implementing them as facts.
 
 ## Workflow
 
@@ -30,7 +30,7 @@ The planned default test runner is:
 python3 -m pytest -q
 ```
 
-The project does not yet have runnable tests. Test commands and supported Python versions will be finalized with the first implementation. Do not claim successful test execution unless it actually occurred.
+The project does not yet have runnable tests. Test commands and deployment runtimes will be finalized with the first implementation; the supported Python range is 3.9–3.12 on RHEL 8/9. Do not claim successful test execution unless it actually occurred.
 
 ## License
 
