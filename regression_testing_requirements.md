@@ -115,3 +115,11 @@
 **RT-064** Every fixed security, ordering, or session-deletion defect shall add a regression case showing the failed scenario and corrected behavior.
 
 **RT-065** CI may initially be documentation-only while no executable code exists; add test jobs when code and dependencies are introduced. Do not claim passing tests that have not been run.
+
+## PAM integration coverage
+
+**RT-PAM-001** Test open_session and close_session handling, identity correlation, repeated/missing callbacks, callbacks before OS session creation or before final removal, and closing-state retention. Verify no duplicate or premature removal and eventual inventory reconciliation.
+
+**RT-PAM-002** In explicitly authorized isolated RHEL 8 and 9 integration environments, validate PAM configuration and actual user-visible login display for console, SSH, GDM and XRDP. Verify correct user authorization, terminal and graphical delivery, failure/unavailable messaging, and no disclosure on failed authentication.
+
+**RT-PAM-003** Verify bounded reporting and display under unavailable helpers, central service/network failures and slow or unavailable graphical delivery. Confirm login/logout remain functional, no orphaned work accumulates, and configuration rollback restores original PAM stacks. Ordinary CI shall use mocks and shall not modify live PAM configuration.
