@@ -17,7 +17,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
 | OS source and event detection | **Approved:** systemd-logind D-Bus, supplemented by PAM lifecycle notifications; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions; resolve gaps before release | Phase 6 |
 | Central storage | **Approved:** SQLite, exclusively accessed by the central service for application operations, default data directory `/var/lib/rollcall/`; transactions, migrations, protected storage and backups; validate concurrency and scale | Phase 2 |
-| Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
+| Service and transport | **Approved:** Python central service, versioned HTTPS REST API with JSON, mandatory TLS validation, bounded requests and structured errors; endpoint schema and authentication remain open | Phase 5; contract before phase 3 |
 | Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
 | User authentication | Kerberos/GSSAPI if enterprise infrastructure supports it; explicitly resolve login-time credential availability and trusted delegation | Phase 4 |
 | Host authentication | Kerberos host/service principals or mutual TLS; define enrollment, identity binding, revocation and rotation | Phase 4 |
