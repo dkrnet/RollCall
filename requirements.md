@@ -68,7 +68,13 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 4. Session identity and status data
 
-**FR-040** Session records shall use identifiers sufficient to distinguish users' sessions across hosts and host restarts; mutable display hostnames alone are insufficient session identities.
+**FR-040** Session records shall use a composite key consisting of a centrally assigned internal host ID, Linux boot ID, and OS session ID. Mutable display hostnames alone are insufficient session identities.
+
+**FR-HOST-001** Domain membership shall not be required. The central repository shall associate its internal host ID with an application-specific machine-ID-derived identifier, authenticated reporting identity, hostname/FQDN and available IP and MAC addresses. Network addresses are supporting identification attributes, not mandatory primary-key components.
+
+**FR-HOST-002** Host renames during a running OS instance, IP changes and network adapter changes shall not by themselves create a new host or invalidate existing sessions. Independently booted clones with duplicate machine IDs shall not be automatically conflated with a reboot of the original host.
+
+**FR-HOST-003** Detect ambiguous or conflicting host identification, including duplicate machine IDs and potentially duplicated boot IDs. Retain existing session records until identity and termination are verified; ambiguous identification shall never justify automatic deletion. Authentication and authorization shall remain distinct from observed host attributes. A new boot ID alone is not proof of reboot of a particular registered host.
 
 **FR-041** Each known session shall record, where available from the OS: host identity, host instance, session identity, user identity, session start time, type, origin/terminal, and OS-reported state.
 
@@ -136,7 +142,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
 
-**OPEN-003** API contract, service topology, host/session identity and host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
+**OPEN-003** API contract, service topology, host enrollment, identity conflict resolution, canonical user identity and host-instance/report ordering design. Central storage engine and default location are established in requirements-dev.md.
 
 **OPEN-004** Group names, role precedence, administrator removal evidence, and operational audit-retention policy.
 
