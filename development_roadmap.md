@@ -15,7 +15,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | Decision | Proposed starting point | Gate |
 |---|---|---|
 | Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
-| OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
+| OS source and event detection | **Approved:** systemd-logind D-Bus, supplemented by PAM lifecycle notifications; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions; resolve gaps before release | Phase 6 |
 | Central storage | **Approved:** SQLite, exclusively accessed by the central service for application operations, default data directory `/var/lib/rollcall/`; transactions, migrations, protected storage and backups; validate concurrency and scale | Phase 2 |
 | Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
 | Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
@@ -40,7 +40,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 
 ### Data and reconciliation design
 
-Proposed session fields: centrally assigned internal host ID, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, establishment time, OS state, state observation time and last verification time. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
+Proposed session fields: centrally assigned internal host ID, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, graphical display, establishment time, OS state, idle indication and idle-since time, state observation time and last verification time. Derive durations where supported; reports must distinguish multiple sessions on a single host and identify the current login when reliable. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
 
 Host identification must distinguish live renames and network changes from reboots and clones. Duplicate machine IDs or even duplicate boot IDs are possible; corroborate with authenticated identity and observed attributes, and retain existing sessions when identification is ambiguous. Do not transmit raw machine IDs.
 
@@ -84,7 +84,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 | 3. Reconciliation engine | Pending | 2, protocol and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
 | 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |
 | 5. Central service | Pending | 3, 4, transport gate | Authenticated versioned API, input validation, deadlines, concurrency, diagnostics; simulated clients can report/query safely |
-| 6. Local OS session discovery | Pending | 1, OS source gate | Adapter and event observation; verify console, SSH, GDM, closing and failure semantics on RHEL 8/9 |
+| 6. Local OS session discovery | Pending | 1, OS source gate | systemd-logind D-Bus adapter and event/property observation; verify console, SSH, GDM, closing and failure semantics on RHEL 8/9 |
 | 7. Host reporting service | Pending | 5, 6 | Startup, PAM lifecycle notification intake, OS state changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
 | 8. Command-line utility | Pending | 5, UX gate | Own/all queries, filters, host status, administrative removal, human/JSON output; authorization and unavailable/empty distinctions verified |
 | 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM session module open/close lifecycle reporting and graphical/terminal display for console, SSH, GDM and XRDP; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |

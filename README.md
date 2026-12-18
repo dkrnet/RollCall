@@ -80,3 +80,5 @@ See the existing [LICENSE](LICENSE) file. The license is unchanged.
 Central persistence uses SQLite under `/var/lib/rollcall/` by default. Application clients and host reporters access session information exclusively through the central service.
 
 Host identity is centrally assigned and associated with an application-specific machine identifier, authenticated reporting identity and observed hostname/network attributes. Session keys combine internal host ID, Linux boot ID and OS session ID. Domain membership is optional; ambiguous host identification never authorizes automatic session removal.
+
+Session discovery uses systemd-logind through D-Bus, supplemented by PAM lifecycle notifications. Reports distinguish individual sessions on the same host using available login time, service, remote origin, terminal/display, state and idle information.

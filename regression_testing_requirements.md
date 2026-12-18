@@ -137,3 +137,9 @@
 **RT-HOST-002** Exercise independently booted clones with duplicate machine IDs, running VM clones with duplicate machine and boot IDs, hostname/IP/MAC reuse, missing network attributes and OS reinstall. Verify conflicting evidence cannot cause automatic removal or cross-host mutation, and existing sessions remain visible pending resolution.
 
 **RT-HOST-003** Verify domain-member and non-domain enrollment scenarios using the approved authentication mechanism; reject spoofed host attributes and unauthorized identity bindings. Verify raw machine ID is not transmitted and persistent identity mappings survive central restart.
+
+## OS discovery and session distinguishability
+
+**RT-SESSION-001** Verify systemd-logind D-Bus enumeration and event/property observation using deterministic adapters and explicitly authorized RHEL 8/9 integration tests for console, SSH, GDM and XRDP. Test closing, missed signals, incomplete enumeration, missing properties and PAM/OS lifecycle timing.
+
+**RT-SESSION-002** Verify multiple sessions for one user on one host remain individually identifiable in login and CLI output using available session ID, establishment time, service, remote origin, terminal/display, state and idle information. Exercise forgotten/long-lived sessions, unknown fields, stale verification and reliable current-session correlation. Verify idle and closing never cause deletion.

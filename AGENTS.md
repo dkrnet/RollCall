@@ -98,3 +98,5 @@ PAM integration is mandatory for host session establishment/termination reportin
 Use SQLite for central persistence, with `/var/lib/rollcall/` as the configurable default data directory. All application database operations go through the central service; use isolated temporary databases in tests.
 
 Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite session keys. Do not require domain membership or treat hostname, IP, MAC or machine ID as authentication. Never remove sessions on ambiguous host identity or an unverified reboot; use application-specific machine-ID derivation.
+
+Use systemd-logind D-Bus for OS-authoritative session enumeration and state observation, supplemented by PAM lifecycle notifications. Preserve individual session distinguishability, unknown fields and independent state/idle/freshness semantics. Resolve RHEL 8/9 coverage gaps before release.

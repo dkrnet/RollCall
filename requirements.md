@@ -76,7 +76,9 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-HOST-003** Detect ambiguous or conflicting host identification, including duplicate machine IDs and potentially duplicated boot IDs. Retain existing session records until identity and termination are verified; ambiguous identification shall never justify automatic deletion. Authentication and authorization shall remain distinct from observed host attributes. A new boot ID alone is not proof of reboot of a particular registered host.
 
-**FR-041** Each known session shall record, where available from the OS: host identity, host instance, session identity, user identity, session start time, type, origin/terminal, and OS-reported state.
+**FR-041** Each known session shall record, where available from the OS: host identity and display hostname, host instance, session identity, user identity, session start time, session type, login service, remote hostname/address, terminal, graphical display, OS-reported state, idle indication and idle-since time, state observation time and last verification. Session duration and idle duration may be derived from valid timestamps. Unknown or unsupported information shall not be fabricated.
+
+**FR-SESSION-001** Login and on-demand reports shall provide sufficient per-session distinguishing information for a user to recognize multiple sessions on the same host, including forgotten or unexpected sessions. Show individual sessions rather than collapsing them into host summaries; distinguish OS state, idle indication and verification freshness. Do not imply idle means disconnected or terminated. Identify the current login when reliable correlation is available.
 
 **FR-042** Each known session shall record its last successful verification and its current-state observation time; when actual transition time is unavailable, first-observed time may be used but must not be misrepresented as the actual OS transition time.
 
@@ -138,7 +140,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 8. Outstanding decisions — not implementation authorizations
 
-**OPEN-001** OS session-enumeration mechanism and exact coverage of SSH/console/GDM/XRDP.
+**OPEN-001** Validate systemd-logind D-Bus enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9; resolve coverage gaps before release.
 
 **OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
 
