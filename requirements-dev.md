@@ -1,0 +1,73 @@
+# RollCall Development and Implementation Requirements
+
+**Status:** initial development baseline. **Language:** Python. Functional behavior is defined in `requirements.md`; tests in `regression_testing_requirements.md`.
+
+## 1. Python and supported platforms
+
+**DEV-001** The application, host reporting components, central service, administrative/query tools, and automated tests shall be implemented in **Python**. Avoid using shell scripts for core session reconciliation or authorization logic.
+
+**DEV-002** Support Red Hat Enterprise Linux **8 and 9**, including the Python runtime versions supplied by the targeted RHEL release(s). Do not assume newer language features are available without selecting a supported deployment runtime. Record the minimum supported Python version before introducing dependencies or runtime-specific syntax.
+
+**DEV-003** Prefer Python's standard library when practical. Additional runtime packages shall be explicitly declared, version-constrained appropriately, licensed compatibly, and justified by their function.
+
+**DEV-004** Isolate OS-specific session enumeration/event handling behind a small adapter so the core reconciliation and authorization code can be tested without a live login manager or PAM deployment.
+
+**DEV-005** Keep the host reporter, central reconciliation, persistent storage, and querying interfaces logically independent even if the first implementation combines them in one package.
+
+## 2. Core implementation boundaries
+
+**DEV-010** The central repository shall own authentication, authorization, report validation, report ordering, and record mutation. Never trust a client-asserted user/host merely because a request contains that field.
+
+**DEV-011** Implement report acceptance and reconciliation as **atomic operations**. Validate the authenticated reporter, schema, complete/incomplete flag, host instance, generation order, and host scope before applying changes.
+
+**DEV-012** Distinguish host identity and per-boot instance identity, and implement monotonic report ordering or equivalent robust sequencing. A delayed snapshot must never cancel a later session event; replayed event IDs must not resurrect terminated sessions.
+
+**DEV-013** Use transactions and concurrency controls appropriate to the selected persistence layer; restart must not lose already committed inventory records.
+
+**DEV-014** An empty *complete* inventory is a valid authoritative update. An incomplete, failed, or timed-out enumeration must not be accepted as a complete inventory for removal purposes.
+
+**DEV-015** Retain raw OS-reported session state in a stable representation. Treat `closing` as present; timestamps shall distinguish OS event time, reporter observation time, and central receipt time where necessary.
+
+**DEV-016** Avoid indefinite queues, unbounded retries, overlapping workers, unrestricted subprocesses, or jobs that can block OS login/logout paths. Enforce configurable limits and safe defaults.
+
+**DEV-017** Fail open for **login availability** and fail closed for **unauthenticated/unauthorized data access or modification**. On session-query errors, return an explicit unavailable status rather than an empty-success inventory.
+
+**DEV-018** Local inventories may be transient; never build a second mandatory per-user or host-side persistent inventory store unless an approved need emerges.
+
+## 3. Security and safe coding
+
+**DEV-020** Verify requester identity at the central trust boundary. Distinguish human users from reporting hosts and restrict reporters to assigned hosts.
+
+**DEV-021** Enforce authorization on every protected server operation and data field, not merely in a CLI or UI. Use an NSS/enterprise identity integration only after its behavior is specified and tests exercise group changes and lookup failures.
+
+**DEV-022** Transport reporting and query data over authenticated, confidentiality-protected channels appropriate for the environment. Never include credentials or secrets in repository files, command arguments when avoidable, diagnostic output, or fixtures.
+
+**DEV-023** Validate report payload sizes, types, identities, timestamps, sequencing and state values. Use parameterized queries if SQL is selected; never interpolate untrusted fields into shell commands.
+
+**DEV-024** Run components with least privilege. OS session discovery may require elevated access, but it shall not imply unrestricted central write or arbitrary execution privileges.
+
+**DEV-025** Protect session information (including usernames, remote origins, and time patterns) as security-sensitive. Minimize logs, redact secrets, and control repository/backup permissions.
+
+**DEV-026** Log authentication/authorization failures, rejected/stale reports, administrative mutations, and unexpected reconciliation outcomes without enabling an attacker to flood unlimited logs.
+
+**DEV-027** Project-owned Python source/test files shall use a project-appropriate SPDX identifier consistent with the existing `LICENSE`. Preserve the original license file; do not claim a license identifier until verified against it.
+
+## 4. Maintainability and repository structure
+
+**DEV-030** Separate business rules from I/O. Core decision functions for event application, inventory reconciliation, ordering, freshness, and authorization should be independently testable.
+
+**DEV-031** Use typed interfaces where useful, clear module boundaries, actionable error messages, bounded logging, and stable serialized schemas with explicit versioning.
+
+**DEV-032** Use configuration for secrets paths, identity/group settings, host enrollment, reporting intervals, timeouts, and persistence locations. Do not hard-code deployment-specific paths, hostnames, account names, or credentials.
+
+**DEV-033** Support deterministic startup/restart and safe recovery of interrupted database transactions and stale in-flight communications.
+
+**DEV-034** Maintain the authoritative documentation together: any behavioral change updates `requirements.md`; implementation/runtime decisions update this file; regression scenarios update `regression_testing_requirements.md`; user-facing setup changes update `README.md`.
+
+**DEV-035** Use isolated development branches and pull requests; do not push ordinary changes directly to `main`.
+
+**DEV-036** Do not introduce live host logins, account/group changes, privileged OS configuration modifications, remote network calls, production database writes, or system service changes as part of automated tests.
+
+## 5. Decisions requiring explicit approval
+
+Before writing the implementation, document agreed selections for the minimum Python runtime, packaging, OS session adapter, persistent database, transport/API, central identity provider, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
