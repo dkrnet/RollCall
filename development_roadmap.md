@@ -10,7 +10,7 @@ Python 3.9–3.12 on RHEL 8 and 9; host-initiated individual establishment, term
 
 ## Phase 0 — Design decisions
 
-Status: in progress. Consolidated policies are established; resolve the following before dependent implementation. Perform small feasibility experiments where needed, especially on both target RHEL releases. Record approved decisions in the requirements, not just this roadmap.
+Status: in progress. Consolidated policies are established; resolve the following before dependent implementation. Perform small feasibility experiments where needed, especially on both target RHEL releases. The project owner reports that the existing Bash-based solution already handles the required console, SSH, GDM and XRDP session combinations; a separate session-discovery feasibility exercise is not a Phase 1 prerequisite. Use the existing solution as a comparative reference in later integration validation. This is owner-reported evidence, not a completed RollCall D-Bus/PAM integration test. Record approved decisions in the requirements, not just this roadmap.
 
 | Decision | Approved baseline and outstanding implementation choices | Gate |
 |---|---|---|
@@ -103,7 +103,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 | 3. Reconciliation engine | Pending | 2, report contract/order and removal gates | Pure/testable event and inventory reconciliation, complete-empty distinction, closing retention, ordering, replay, boot transition and concurrency tests; no network required |
 | 4. Authentication and authorization | Pending | 1, enrollment/identity/credential and local authorization gates; 2–3 for integration | Host-key challenge-response, trusted user attestation, central NSS group/root policy, protected local admin authorization and host-scoped reporting; negative, replay and cross-host tests pass |
 | 5. Central service | Pending | 3, 4, transport/local interface gate | Authenticated versioned HTTPS report/query API and protected repository-local enrollment/administration interface, input validation, deadlines, concurrency, diagnostics; simulated clients and local admin callers safely authorized |
-| 6. Local OS session discovery | Pending | 1, OS source gate | systemd-logind D-Bus adapter and event/property observation; verify console, SSH, GDM, XRDP, closing and failure semantics on RHEL 8/9 |
+| 6. Local OS session discovery | Pending | 1, OS source gate | systemd-logind D-Bus adapter and event/property observation; verify console, SSH, GDM, XRDP, closing and failure semantics on RHEL 8/9, including concurrency as permitted by OS/login configuration and comparison against the existing Bash reference where available |
 | 7. Host reporting service | Pending | 5, 6 | Startup, PAM lifecycle notification intake, OS state changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
 | 8. Command-line utilities | Pending | 5, UX gate | rollcall own/all queries, combinable filters, host/status and human/JSON output; separate rollcall-admin enrollment and session administration; authorization, audit and unavailable/empty distinctions verified |
 | 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM session module open/close lifecycle reporting and graphical/terminal display for console, SSH, GDM and XRDP; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |
