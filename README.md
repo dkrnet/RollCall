@@ -98,3 +98,5 @@ Configurable repository-host OS groups control elevated access: rollcall_auditor
 Repository-local root implicitly holds all administrative privileges; root on participating hosts receives no implicit network-wide elevation.
 
 Session records are removed only on verified authoritative absence/termination, verified reboot, or authorized audited administrative removal. No age-based automatic removal is supported in the initial release; administrative removal does not terminate OS sessions.
+
+Login display is best effort with a configurable two-second default end-to-end deadline. Reporting is asynchronous, and logout never waits for network communication.
