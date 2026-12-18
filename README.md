@@ -90,3 +90,5 @@ Hosts are explicitly enrolled by authorized administrators on the repository hos
 Read-only user queries and PAM login displays support transparent authentication through enrolled hosts' trusted OS user identity attestation, with central authorization.
 
 Privileged human session changes and host enrollment require authorized local execution on the repository host (including via SSH login). Remote host attestation permits read-only user queries, not privileged human writes.
+
+Users are identified across hosts by matching OS-established usernames and numeric UIDs, independent of domain membership.
