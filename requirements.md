@@ -1,6 +1,6 @@
 # RollCall Functional Requirements
 
-**Status:** consolidated initial-release baseline; no implementation exists yet.
+**Status:** consolidated initial-release baseline; the development foundation is merged and the central storage implementation is under review. Required operational behavior is not yet implemented.
 
 This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. The roadmap assigns outstanding implementation decisions to gates. Requirement IDs are stable across this reorganization.
 
@@ -178,7 +178,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-002** **Architecture selected; implementation details outstanding (Phases 4–5).** HTTPS REST/JSON with TLS validation, SSH-host-key challenge-response, local enrollment and trusted read-only user attestation are approved. Specify signing, challenge/token lifecycle if used, TLS deployment, credential rotation/revocation and delegation mechanics.
 
-**OPEN-003** **Architecture selected; implementation details outstanding (Phases 2–5).** Define the SQLite schema/migrations and operating settings, API contract, protected local service interface, host identification/conflict resolution, verified instance transition and generation/observation ordering mechanics.
+**OPEN-003** **Architecture selected; implementation details outstanding (Phases 2–5).** Phase 2 defines the initial SQLite schema, migration and operating settings (DEV-013; [storage design](docs/storage-design.md)). Define the remaining API contract, protected local service interface, host identification/conflict resolution, verified instance transition and generation/observation ordering mechanics.
 
 **OPEN-004** **Policy selected; implementation details outstanding (Phases 3–4/10).** Group defaults, cumulative privileges, local root exception and required administrative removal reason/audit are approved. Define NSS lookup/cache mechanics, administrative ordering boundary and audit retention.
 
