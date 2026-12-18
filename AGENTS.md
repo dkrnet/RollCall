@@ -107,4 +107,6 @@ Use a versioned HTTPS REST API with JSON for central application operations. Req
 
 Host authentication uses approved SSH host keys and application-scoped challenge-response over HTTPS. Enrollment is privileged and local to the repository host through its protected service interface; external provisioning may invoke scriptable commands. Never weaken SSH key permissions, trust unverified key discovery, expose unrestricted signing or automatically remove sessions on revocation.
 
-For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human write authentication is not yet approved.
+For read-only user queries and PAM display, trust enrolled hosts' privileged OS identity attestation, not caller-supplied identity claims. Resolve canonical identity and authorization centrally. Privileged human writes require authorized local execution on the repository host via its protected central-service interface; remote host attestation cannot authorize such writes.
+
+Keep session administration and enrollment administration separately authorizable; never bypass central service checks or mutate SQLite directly.

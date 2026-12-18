@@ -164,4 +164,6 @@
 
 ## Trusted user attestation coverage
 
-**RT-USERAUTH-001** Verify transparent read-only CLI and PAM authentication using trusted local identity, authenticated host binding and central authorization. Reject forged username/UID/group claims, unprivileged impersonation, replay, unauthenticated hosts and ambiguous cross-host local/enterprise identity mappings. Verify read-only attestation cannot authorize administrative writes absent an explicitly approved mechanism. Exercise standalone and domain environments using isolated fixtures.
+**RT-USERAUTH-001** Verify transparent read-only CLI and PAM authentication using trusted local identity, authenticated host binding and central authorization. Reject forged username/UID/group claims, unprivileged impersonation, replay, unauthenticated hosts and ambiguous cross-host local/enterprise identity mappings. Verify read-only attestation cannot authorize administrative writes through remote host attestation. Exercise standalone and domain environments using isolated fixtures.
+
+**RT-ADMIN-001** Verify authorized local session administration and separately authorized enrollment administration, including SSH/sudo-equivalent test identities. Reject unauthorized local callers and all remote human mutation attempts, including attested administrator/root identities. Verify scoped host reporting remains functional and privileged local operations are audited and mediated by the central service.
