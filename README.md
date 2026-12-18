@@ -92,3 +92,5 @@ Read-only user queries and PAM login displays support transparent authentication
 Privileged human session changes and host enrollment require authorized local execution on the repository host (including via SSH login). Remote host attestation permits read-only user queries, not privileged human writes.
 
 Users are identified across hosts by matching OS-established usernames and numeric UIDs, independent of domain membership.
+
+Configurable repository-host OS groups control elevated access: rollcall_auditors, rollcall_admins and rollcall_enrollment. Ordinary authenticated users need no special group.

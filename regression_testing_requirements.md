@@ -169,3 +169,5 @@
 **RT-ADMIN-001** Verify authorized local session administration and separately authorized enrollment administration, including SSH/sudo-equivalent test identities. Reject unauthorized local callers and all remote human mutation attempts, including attested administrator/root identities. Verify scoped host reporting remains functional and privileged local operations are audited and mediated by the central service.
 
 **RT-USERID-001** Verify same username/UID pairs across hosts (including local/domain combinations) share own-session access; same username with different UID and same UID with different username do not. Verify missing identity fails closed, account rename/UID change does not reassign existing records, and elevated central group lookup requires matching username and UID.
+
+**RT-GROUP-001** Verify default and configured group names, primary and supplementary membership, cumulative permissions, independent enrollment/session administration, username/UID match, lookup failure, unknown repository account, forged client group claims, and remote privileged mutation denial even for members of administrative groups. Use isolated NSS fixtures.
