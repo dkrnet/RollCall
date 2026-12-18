@@ -71,3 +71,9 @@
 ## 5. Decisions requiring explicit approval
 
 Before writing the implementation, document agreed selections for the minimum Python runtime, packaging, OS session adapter, persistent database, transport/API, central identity provider, host identity/enrollment, host-instance/report ordering, group names, administrator override rules, snapshot cadence/timeouts, and deployment method. These are implementation decisions, not permission to weaken functional requirements.
+
+## PAM integration requirements
+
+**DEV-PAM-001** Provide a PAM-loadable session integration for the supported service stacks, with reporting and display delegated to Python components compatible with the established runtime baseline. The exact PAM bridge (existing module versus minimal native shim) requires approval; do not assume PAM can load Python directly. Avoid unnecessary native application logic.
+
+**DEV-PAM-002** Define safe PAM stack placement, session identity correlation, privilege boundaries, trusted user delegation, bounded local IPC/helper execution, and graphical delivery timing. Treat PAM conversation support and actual visibility as service-dependent; verify GDM and XRDP behavior independently. Never expose credentials or trust unverified environment variables as identity. Do not modify production PAM stacks during development.
