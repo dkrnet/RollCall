@@ -122,3 +122,5 @@ No automatic age-based session removal in initial release. Administrative remova
 Honor end-to-end PAM display deadline (default 2 seconds), asynchronous reporting and no logout network wait. Use monotonic elapsed deadlines, bounded single-flight reporting, retry backoff and pending resources. Never delete sessions based on timing thresholds.
 
 Provide terminal and graphical login notifications and authorized CLI queries. GUI dialog modality is configurable and off by default; never block PAM completion or desktop initialization even when modal. Distinguish OS state, idle and verification freshness. Exclude current login only if reliably identified. Keep administrative CLI separate.
+
+Maintain a single packaging/rollcall.spec for common/server/client RPMs with matching common dependencies and independent server/client installation. Do not automatically change PAM, enrollment or firewall configuration. Preserve data and configuration on upgrade; support SELinux enforcing and least privilege.
