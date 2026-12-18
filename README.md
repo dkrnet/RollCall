@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core under review; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport under review; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -23,6 +23,9 @@ Participating RHEL host
             |  authenticated host reports / read-only queries
             |  versioned HTTPS REST / JSON
             v
+  Apache httpd + mod_ssl + mod_wsgi
+            | private Unix proxy socket
+            v
   rollcall-server.service
     authenticate, authorize, reconcile
             |
@@ -33,7 +36,7 @@ Participating RHEL host
   rollcall-admin (repository host)  --> protected local server interface
 ```
 
-Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. HTTPS/local IPC, privileged client/PAM integration, and actual RHEL behavior are still later phases.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Privileged client/PAM integration, installed Apache/systemd configuration, actual RHEL behavior and packaging remain later phases.
 
 Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
@@ -93,7 +96,7 @@ Server and client depend on the exact matching common version/release, not each 
 
 ## Development foundation
 
-The current development package is split into `rollcall.common`, `rollcall.server` and `rollcall.client`. It uses the explicitly approved Red Hat-packaged PyCA cryptography library for host-key proof (RHEL 8.10: python3.12-cryptography; RHEL 9: python3-cryptography); it has no operational service/CLI entry points yet. The first version string, `0.1.0.dev0`, is a development placeholder, not an approved release version.
+The current development package is split into `rollcall.common`, `rollcall.server` and `rollcall.client`. It uses the explicitly approved Red Hat-packaged PyCA cryptography library for host-key proof (RHEL 8.10: python3.12-cryptography; RHEL 9: python3-cryptography); Phase 5 provides the Python central service module and trusted-host transport primitives, but no fully deployed service or CLI yet. Apache, mod_ssl and the matching Red Hat mod_wsgi RPM are server-only dependencies approved for Phase 10 packaging. The first version string, `0.1.0.dev0`, is a development placeholder, not an approved release version.
 
 Use a supported development interpreter (for example, `python3.12` below), never change the system Python default, and install development/test tools only in an isolated virtual environment:
 

@@ -9,6 +9,7 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Tuple
 
@@ -18,6 +19,9 @@ from rollcall.server.storage_models import (
     Position, SessionKey, SessionOrder, SessionRecord, TrustedKey,
 )
 from rollcall.server.storage_schema import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION
+
+REQUEST_DEADLINE = ContextVar("repository_request_deadline", default=None)
+
 
 DATABASE_NAME = "rollcall.sqlite3"
 SQLITE_MINIMUM = (3, 24, 0)
@@ -53,11 +57,16 @@ def _connect(path: Path, busy_timeout: float, *, readonly: bool = False) -> sqli
         raise StorageError("The Python SQLite library must be version 3.24 or later")
     _private_file(path)
     mode = "ro" if readonly else "rw"
+    deadline = REQUEST_DEADLINE.get()
+    if deadline is not None:
+        busy_timeout = min(busy_timeout, deadline.remaining())
     connection = sqlite3.connect(
         path.as_uri() + "?mode=" + mode,
         uri=True, timeout=busy_timeout, isolation_level=None,
     )
     try:
+        if deadline is not None:
+            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline.end), 1000)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
@@ -90,6 +99,9 @@ def _transaction(connection: sqlite3.Connection, *, write: bool) -> Iterator[Non
     connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
     try:
         yield
+        deadline = REQUEST_DEADLINE.get()
+        if deadline is not None:
+            deadline.remaining()
         connection.commit()
     except BaseException:
         connection.rollback()
@@ -399,6 +411,7 @@ class RepositoryTransaction:
 
     def sessions(
         self, *, host_id: Optional[str] = None, owner: Optional[Tuple[str, int]] = None,
+        username: Optional[str] = None, numeric_uid: Optional[int] = None,
     ) -> Iterator[SessionRecord]:
         """Stream an already-authorized inventory within the transaction."""
         clauses, arguments = [], []
@@ -408,6 +421,12 @@ class RepositoryTransaction:
         if owner is not None:
             clauses.extend(("username = ?", "uid = ?"))
             arguments.extend(owner)
+        if username is not None:
+            clauses.append("username = ?")
+            arguments.append(username)
+        if numeric_uid is not None:
+            clauses.append("uid = ?")
+            arguments.append(numeric_uid)
         query = "SELECT * FROM sessions"
         if clauses:
             query += " WHERE " + " AND ".join(clauses)

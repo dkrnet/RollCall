@@ -4,46 +4,16 @@
 No JSON, network, PAM, NSS, credential verification, or repository-local IPC is exposed here.
 """
 
-import hashlib
-import json
 from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
+from rollcall.common.models import Report, ReportError, SessionObservation, _text, _timestamp, _uid
 from rollcall.server.storage import Repository, RepositoryTransaction
 from rollcall.server.storage_models import Position, SessionKey, SessionRecord
 
 
-class ReportError(ValueError):
-    """Malformed, contradictory or fenced report; no changes committed."""
-
-
 class AuthorityError(PermissionError):
     """The supplied trusted context is absent, inactive or out of scope."""
-
-
-def _text(value, *, limit=1024, optional=False, nonempty=True):
-    if value is None and optional:
-        return
-    if not isinstance(value, str) or (nonempty and not value.strip()):
-        raise ReportError("Invalid text field")
-    try:
-        valid = len(value.encode("utf-8")) <= limit
-    except UnicodeError:
-        valid = False
-    if not valid or any(ord(character) < 32 or ord(character) == 127 for character in value):
-        raise ReportError("Invalid text field")
-
-
-def _timestamp(value, *, optional=False):
-    if value is None and optional:
-        return
-    if type(value) is not int or not -(2**63) <= value <= 2**63 - 1:
-        raise ReportError("Invalid timestamp")
-
-
-def _uid(value):
-    if type(value) is not int or not 0 <= value <= 4294967294:
-        raise ReportError("Invalid UID")
 
 
 @dataclass(frozen=True)
@@ -81,94 +51,6 @@ class AuthorizedLocalAdministrator:
     def __post_init__(self):
         _text(self.username, limit=256)
         _uid(self.uid)
-
-
-@dataclass(frozen=True)
-class SessionObservation:
-    session_id: str
-    username: str
-    uid: int
-    last_verified_us: int
-    state_observed_us: int
-    transition_us: Optional[int] = None
-    started_us: Optional[int] = None
-    session_type: Optional[str] = None
-    login_service: Optional[str] = None
-    remote_host: Optional[str] = None
-    remote_address: Optional[str] = None
-    terminal: Optional[str] = None
-    display: Optional[str] = None
-    os_state: Optional[str] = None
-    idle_hint: Optional[bool] = None
-    idle_since_us: Optional[int] = None
-
-    def __post_init__(self):
-        _text(self.session_id, limit=256)
-        _text(self.username, limit=256)
-        _uid(self.uid)
-        _timestamp(self.last_verified_us)
-        _timestamp(self.state_observed_us)
-        for value in (self.transition_us, self.started_us, self.idle_since_us):
-            _timestamp(value, optional=True)
-        for value in (self.session_type, self.login_service, self.remote_host,
-                      self.remote_address, self.terminal, self.display, self.os_state):
-            _text(value, optional=True, nonempty=False)
-        if self.idle_hint is not None and type(self.idle_hint) is not bool:
-            raise ReportError("Invalid idle hint")
-
-    def to_record(self, host_id: str, boot_id: str, received_us: int) -> SessionRecord:
-        fields = asdict(self)
-        fields.pop("session_id")
-        return SessionRecord(SessionKey(host_id, boot_id, self.session_id),
-                             received_us=received_us, **fields)
-
-
-@dataclass(frozen=True)
-class Report:
-    """Normalized internal full observations, following the Phase 3 report contract."""
-
-    host_id: str
-    boot_id: str
-    position: Position
-    kind: str
-    sessions: Tuple[SessionObservation, ...] = ()
-    complete: Optional[bool] = None
-    termination_id: Optional[str] = None
-    verified_absence: bool = False
-
-    def validate(self, max_sessions: int) -> None:
-        _text(self.host_id)
-        _text(self.boot_id)
-        if type(self.position) is not Position or self.position.sequence < 1 or self.position.generation < 1:
-            raise ReportError("Invalid reporting position")
-        if (type(self.sessions) is not tuple or len(self.sessions) > max_sessions
-                or any(type(item) is not SessionObservation for item in self.sessions)):
-            raise ReportError("Invalid or oversized session collection")
-        if len({item.session_id for item in self.sessions}) != len(self.sessions):
-            raise ReportError("Duplicate session IDs in one report")
-        if type(self.verified_absence) is not bool:
-            raise ReportError("Invalid absence flag")
-        if self.kind in ("established", "changed"):
-            if (len(self.sessions) != 1 or self.complete is not None
-                    or self.termination_id is not None or self.verified_absence):
-                raise ReportError("Invalid positive event")
-        elif self.kind == "terminated":
-            _text(self.termination_id, limit=256)
-            if self.sessions or self.complete is not None or not self.verified_absence:
-                raise ReportError("Termination requires verified OS absence")
-        elif self.kind == "inventory":
-            if (type(self.complete) is not bool or self.termination_id is not None
-                    or self.verified_absence):
-                raise ReportError("Inventory must explicitly indicate completeness")
-        else:
-            raise ReportError("Unknown report kind")
-
-    def digest(self) -> str:
-        content = asdict(self)
-        # Inventory order is not meaningful; retries may serialize the same set differently.
-        content["sessions"] = sorted(content["sessions"], key=lambda row: row["session_id"])
-        return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"),
-                                         ensure_ascii=True).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

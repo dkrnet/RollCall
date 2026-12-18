@@ -6,6 +6,8 @@ from typing import Optional
 
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier, payload_digest, uid, uuid_id
 from rollcall.common.local_identity import SystemNSS, matched_account, peer_credentials
+from rollcall.common.models import AttestedQuery, QuerySpec
+from rollcall.common.wire import MAX_BODY, MAX_SESSIONS, LimitExceeded, encode
 from rollcall.server.config import ServerConfig
 from rollcall.server.reconciliation import AuthorizedLocalAdministrator
 from rollcall.server.storage import RepositoryTransaction
@@ -69,14 +71,17 @@ class Authorizer:
                                               or self.config.admins_group in groups))
 
     def local(self, connection) -> Permissions:
-        peer = peer_credentials(connection)
+        return self._local_uid(peer_credentials(connection).uid)
+
+    def _local_uid(self, peer_uid):
+        """Internal, only after kernel peer verification (including the NSS worker)."""
         try:
-            account = self.nss.user_by_uid(peer.uid)
-            identity = UserIdentity(account.pw_name, peer.uid)
+            account = self.nss.user_by_uid(peer_uid)
+            identity = UserIdentity(account.pw_name, peer_uid)
             matched_account(self.nss, identity)
         except (KeyError, OSError, ValueError, TypeError, AuthenticationError):
             identity = None
-        if peer.uid == 0:
+        if peer_uid == 0:
             # Only SO_PEERCRED UID 0 is implicit root, independent of group resolution.
             return Permissions(identity, True, True, True,
                                identity.username if identity else "uid:0", 0)
@@ -85,38 +90,7 @@ class Authorizer:
         groups = self._groups(identity)
         admin = self.config.admins_group in groups
         return Permissions(identity, admin or self.config.auditors_group in groups,
-                           admin, self.config.enrollment_group in groups, identity.username, peer.uid)
-
-
-@dataclass(frozen=True)
-class QuerySpec:
-    all_sessions: bool = False
-    host_id: Optional[str] = None
-    username: Optional[str] = None
-    uid: Optional[int] = None
-
-    def __post_init__(self):
-        if type(self.all_sessions) is not bool:
-            raise AuthenticationError("Invalid query scope")
-        if self.host_id is not None:
-            uuid_id(self.host_id)
-        if self.username is not None:
-            identifier(self.username, maximum=256)
-        if self.uid is not None:
-            uid(self.uid)
-
-
-@dataclass(frozen=True)
-class AttestedQuery:
-    identity: UserIdentity
-    query: QuerySpec = QuerySpec()
-
-    def __post_init__(self):
-        if type(self.identity) is not UserIdentity or type(self.query) is not QuerySpec:
-            raise AuthenticationError("Invalid attested query")
-
-    def digest(self):
-        return payload_digest(asdict(self))
+                           admin, self.config.enrollment_group in groups, identity.username, peer_uid)
 
 
 def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, query: QuerySpec):
@@ -131,6 +105,12 @@ def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, que
         if permissions.owner is None:
             raise AuthenticationError("Canonical own-session identity is unavailable")
         owner = (permissions.owner.username, permissions.owner.uid)
-    return tuple(record for record in tx.sessions(host_id=query.host_id, owner=owner)
-                 if (query.username is None or record.username == query.username)
-                 and (query.uid is None or record.uid == query.uid))
+    result = []
+    size = 1024  # success envelope and list delimiters
+    for record in tx.sessions(host_id=query.host_id, owner=owner,
+                              username=query.username, numeric_uid=query.uid):
+        size += len(encode(asdict(record))) + 1
+        if len(result) >= MAX_SESSIONS or size > MAX_BODY:
+            raise LimitExceeded("Query result exceeds wire limits; narrow filters")
+        result.append(record)
+    return tuple(result)

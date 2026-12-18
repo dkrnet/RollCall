@@ -12,5 +12,11 @@ enrollment = rollcall_enrollment
 stale_host_seconds = 180
 prolonged_closing_seconds = 900
 
+[transport]
+request_timeout_seconds = 5
+nss_timeout_seconds = 1
+remote_workers = 8
+local_workers = 2
+
 [logging]
 level = INFO
