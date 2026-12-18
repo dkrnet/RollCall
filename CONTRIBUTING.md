@@ -1,0 +1,37 @@
+# Contributing to RollCall
+
+RollCall is an early-stage, Python-based RHEL 8/9 user-session reporting project. Contributions should preserve the documented cybersecurity and availability requirements.
+
+## Before starting
+
+Read `README.md`, `requirements.md`, `requirements-dev.md`, `regression_testing_requirements.md`, and `AGENTS.md`. Treat the requirements as authoritative and flag unresolved design choices before implementing them as facts.
+
+## Workflow
+
+1. Create a focused **development branch** from `main`; do not push ordinary changes directly to `main`.
+2. Discuss or document significant design decisions, especially OS session coverage, host authentication, ordering, database persistence, and administrative removal policy.
+3. Implement in **Python**, respecting the supported RHEL 8/9 runtime baseline and dependency policy.
+4. Add or update automated regression tests for functional changes. In particular test late snapshots, duplicate events, complete-vs-incomplete inventories, stale `closing` sessions, and authorization boundaries.
+5. Keep functional requirements, development constraints, regression documentation, and README synchronized.
+6. Run the applicable tests and static/syntax checks and summarize actual results in the pull request.
+7. Open a pull request against `main` with the purpose, affected requirements, verification performed, and any remaining risks.
+
+## Safety
+
+Never use a production session database, host list, live identities, PAM configuration or privileged OS services in routine development tests. Do not submit actual user session records, host credentials, authentication secrets, private keys, or other sensitive deployment details.
+
+Security issues should be reported privately as described in [SECURITY.md](SECURITY.md), not filed publicly with exploit instructions.
+
+## Testing
+
+The planned default test runner is:
+
+```bash
+python3 -m pytest -q
+```
+
+The project does not yet have runnable tests. Test commands and supported Python versions will be finalized with the first implementation. Do not claim successful test execution unless it actually occurred.
+
+## License
+
+Contributions are accepted under the repository's existing [LICENSE](LICENSE).
