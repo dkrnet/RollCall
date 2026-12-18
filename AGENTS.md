@@ -100,3 +100,5 @@ Use SQLite for central persistence, with `/var/lib/rollcall/` as the configurabl
 Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite session keys. Do not require domain membership or treat hostname, IP, MAC or machine ID as authentication. Never remove sessions on ambiguous host identity or an unverified reboot; use application-specific machine-ID derivation.
 
 Use systemd-logind D-Bus for OS-authoritative session enumeration and state observation, supplemented by PAM lifecycle notifications. Preserve individual session distinguishability, unknown fields and independent state/idle/freshness semantics. Resolve RHEL 8/9 coverage gaps before release.
+
+Reconcile sequential reports per session: accept older nonconflicting observations, prefer newer authoritative information in conflicts, and treat complete-inventory absence as ordered information. Do not use a host-wide high-water mark to discard unrelated late events.
