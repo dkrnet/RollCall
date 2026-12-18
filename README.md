@@ -102,3 +102,5 @@ Session records are removed only on verified authoritative absence/termination, 
 Login display is best effort with a configurable two-second default end-to-end deadline. Reporting is asynchronous, and logout never waits for network communication.
 
 RollCall provides terminal and graphical login notifications, interactive session queries and JSON output. Graphical dialog modality is configurable and disabled by default; privileged administrative commands are separate.
+
+Deployment uses three RPM packages (rollcall-common, rollcall-server, rollcall-client) built from a single SPEC file. Server and client are independently installable with matching common dependencies. Packaging implementation is planned for Phase 10.
