@@ -114,3 +114,5 @@ Keep session administration and enrollment administration separately authorizabl
 Canonical user identity is the exact OS-established username and numeric UID pair, independent of host/domain. Do not merge accounts if either differs or reassign existing sessions automatically on account changes. Require both components for elevated central group resolution.
 
 Resolve elevated authorization only through repository-host NSS groups: configurable defaults rollcall_auditors, rollcall_admins and rollcall_enrollment. Require username/UID match, fail closed on elevated lookup failure, preserve authenticated own-read access, and enforce local-only privileged human writes.
+
+Implicit root administrative privileges apply only to kernel-verified repository-local UID 0 callers. Remote root attestations never confer implicit elevation or human write authority.
