@@ -86,3 +86,5 @@ Session discovery uses systemd-logind through D-Bus, supplemented by PAM lifecyc
 Host reporting, queries and administrative operations use a versioned HTTPS REST API with JSON and mandatory TLS validation.
 
 Hosts are explicitly enrolled by authorized administrators on the repository host and authenticate using SSH host keys over HTTPS challenge-response. Scriptable enrollment supports external provisioning automation without requiring domain membership.
+
+Read-only user queries and PAM login displays support transparent authentication through enrolled hosts' trusted OS user identity attestation, with central authorization.
