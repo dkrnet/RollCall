@@ -1,0 +1,76 @@
+# RollCall
+
+**RollCall** is a Python-based, distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
+
+> **Project status:** Initial design. No working session-management implementation has been committed. Do not rely on RollCall as an operational cybersecurity control until the implementation and its regression/integration tests are complete.
+
+## Goals
+
+- Track **operating-system-recognized sessions** across participating RHEL hosts, including console, SSH, and graphical sessions where supported.
+- Report session establishment, termination, and state changes as individual events, and periodically report **complete host inventories**.
+- Treat an OS-reported **closing** session as existing until authoritative information establishes that it no longer exists.
+- Maintain **persistent central records**; a host becoming unreachable must not silently remove its sessions.
+- Prevent late or replayed events and snapshots from reversing newer session information.
+- Show users their network-wide sessions at login on a **best-effort, bounded-time** basis, without blocking successful authentication.
+- Enforce central authentication and role-based authorization for all reads and writes.
+- Avoid central SSH polling, unbounded cleanup jobs, and permanent per-host inventory databases.
+
+## Conceptual architecture
+
+```text
+RHEL host (Python reporting component)
+  ├─ OS session establishment / termination / state change ─┐
+  └─ periodic complete OS inventory ─────────────────────────┤
+                                                             ▼
+                                             Host-initiated authenticated report
+                                                             │
+                                                             ▼
+                                  Central RollCall (Python service + persistent repository)
+                                     ├─ Authenticate and authorize requester
+                                     ├─ Validate completeness and report ordering
+                                     ├─ Reconcile events and full inventories
+                                     └─ Retain last known session state
+                                                 │
+                                   ┌─────────────┴─────────────┐
+                                   ▼                           ▼
+                         Login-time notification       Authorized on-demand query
+```
+
+The host operating system—not RollCall and not the end user—determines whether a session exists. A complete, successfully enumerated inventory is authoritative for the reporting host at its observation point. Incomplete or failed enumeration never represents an empty inventory.
+
+A host does not have to retain its generated inventory after reporting. Centralized session records must survive restarts and remain until authoritative termination evidence, a suitably authorized administrative action, or a separately approved fallback policy permits removal.
+
+## Planned access roles
+
+| Role | Permission |
+| --- | --- |
+| Anonymous | None |
+| Standard | Read own sessions only |
+| Auditor | Read all users' sessions |
+| Administrator | Read and modify any session record |
+| Reporter | Publish session changes and complete inventories for authorized host(s) only |
+
+The central component authenticates each request and determines authorization using administrator-configurable groups for human users. Host reporter authorization is scoped to trusted host identity. The precise authentication mechanism, transport and configured group names remain open design decisions.
+
+## Session information
+
+The central repository will capture sufficient data to identify a session uniquely across host restarts, including host identity, OS instance identity, session identity, user, login time, session type/origin (when available), last observed OS state, state-observation time, and last verification time.
+
+A session can be `closing` for an extended period and must still be shown. Staleness (how recently the host verified it) is distinct from OS state (what the OS last reported). No response should imply that missing reports prove termination.
+
+## Requirements and project files
+
+- [requirements.md](requirements.md): authoritative functional, security, and operational behavior.
+- [requirements-dev.md](requirements-dev.md): Python implementation and development constraints.
+- [regression_testing_requirements.md](regression_testing_requirements.md): mandatory regression-test coverage and isolation.
+- [AGENTS.md](AGENTS.md): rules for automated/AI-assisted changes.
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution workflow.
+- [SECURITY.md](SECURITY.md): vulnerability reporting and security deployment guidance.
+
+## Open decisions
+
+The initial specification does not select the transport, service/API protocol, storage engine, OS enumeration adapter, authentication method, group names, inventory cadence, exact reporting UX, administrative removal workflow, or fallback deletion criteria. Implementers must record and obtain agreement on these choices rather than quietly assuming them.
+
+## License
+
+See the existing [LICENSE](LICENSE) file. The license is unchanged.
