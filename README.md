@@ -69,6 +69,8 @@ The OS determines whether a session exists. Each known record identifies the hos
 
 ## Planned deployment
 
+The initial deployment runtime is Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9; source and regression tests remain compatible with Python 3.9–3.12. The single SPEC selects the interpreter and matching RPM dependencies for each distribution without altering the OS Python default.
+
 One SPEC file, `packaging/rollcall.spec`, will build three RPMs in Phase 10:
 
 | Package | Contents |
@@ -91,7 +93,7 @@ Server and client depend on the exact matching common version/release, not each 
 
 ## Remaining design work
 
-The architectural baseline is approved. Deployment Python availability and dependencies on both RHEL versions must be verified before Phase 1. Schema, precise report order/generation fencing and administrative ordering boundary, verified host-instance/conflict handling, authentication/signing and delegation mechanics, API/local interface contracts, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
+The architectural baseline and distribution-specific Python runtime selections are approved. Red Hat's published availability and lifecycle policies establish the runtime targets; compatible dependencies must be verified before dependent implementation, and actual target-host validation follows during development. Schema, precise report order/generation fencing and administrative ordering boundary, verified host-instance/conflict handling, authentication/signing and delegation mechanics, API/local interface contracts, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
 
 ## License
 
