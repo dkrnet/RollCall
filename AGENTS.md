@@ -1,0 +1,94 @@
+# AGENTS.md — RollCall Development Guardrails
+
+This file applies to automated and AI-assisted changes in **RollCall**. It is self-contained; do not assume access to another repository, a previous conversation, or an unpublished design.
+
+## 1. Read before nontrivial changes
+
+Review current versions of **all four** authoritative repository documents before changing application code, tests, security configuration, deployment, or architecture:
+
+1. `requirements.md` — what RollCall must do.
+2. `requirements-dev.md` — Python-specific engineering and implementation constraints.
+3. `regression_testing_requirements.md` — required automated testing.
+4. `AGENTS.md` — agent editing and verification obligations.
+
+Also inspect relevant existing source, tests and configuration. If a required document is absent, report the omission and stop substantive work unless the owner explicitly authorizes proceeding. **Bootstrap exception:** an explicit request to initialize these documents in a new repository authorizes creating them before implementation begins.
+
+## 2. Sources of truth and conflicts
+
+- Functional behavior: `requirements.md`.
+- Development/runtime/deployment constraints: `requirements-dev.md`.
+- Testing obligations: `regression_testing_requirements.md`.
+- Agent editing practices: this document.
+- Current code and tests are evidence of current behavior, not authority to weaken requirements.
+
+Do not silently resolve contradictions in favor of convenient implementation. Explain conflicts and request an intentional requirements decision. Keep behavioral and regression documentation in sync with approved changes.
+
+## 3. Language and compatibility
+
+- RollCall implementation **must use Python**, consistent with `requirements-dev.md`.
+- Support RHEL 8 and 9 and the selected, documented Python runtime compatibility.
+- Do not assume a modern Python syntax version before the baseline is selected.
+- Avoid unapproved runtime frameworks, data stores, network dependencies or privileged daemons.
+- When authoring project-owned Python code, use the SPDX identifier matching the existing `LICENSE`; do not alter the license file.
+
+## 4. Critical invariants — never regress
+
+1. The **operating system** decides whether a session exists.
+2. **Closing** is an existing session state, not a termination event.
+3. Full inventories are authoritative only when successful, complete, authenticated, correctly ordered, and scoped to their reporting host/OS instance.
+4. An incomplete enumeration, absent report, unreachable host, or elapsed time **must not** be treated as proof a session ended.
+5. New reports must not be undone by **older snapshots or events** received late.
+6. The central inventory and ordering state **must persist** across restarts.
+7. Ordinary user queries are restricted to their **own** records; auditor/admin access requires appropriate centrally established roles.
+8. Host Reporter identities may write only their **authorized host** records.
+9. RollCall failure must not block normal operating-system login or logout.
+10. No job may hang indefinitely or spawn unbounded work.
+11. A host is not required to retain a persistent local session inventory.
+12. An administrator removal is not equivalent to an OS-verified termination.
+
+Treat these as security-critical and regression-critical invariants.
+
+## 5. Authentication and privilege boundaries
+
+- Never trust claimed requester usernames, groups, hostnames or OS states as independent proof of identity.
+- Enforce authentication and authorization at the central trust boundary **for each read and write**, including bulk snapshot processing.
+- Scope reporter authorization to configured hosts, never global administration.
+- Treat session details (usernames, terminal/origin addresses, time patterns) as sensitive security information.
+- Validate untrusted payloads, lengths, types, identity references and ordering; use parameterized database statements and avoid shell interpolation.
+- Never commit credentials, real session inventories, production configuration or private keys.
+
+## 6. Session correctness and persistence
+
+- Keep session-state observation distinct from verification freshness.
+- Do not invent OS transition timestamps where only observation time is known.
+- Preserve previously known sessions when a host stops reporting.
+- Ensure event/snapshot reconciliation is atomic, replay-safe, idempotent, and ordered.
+- Distinguish a valid empty snapshot from failure or incompleteness.
+- Never introduce time-based deletion/fallback criteria without explicit functional approval.
+- Do not add automated session-killing or remediation to this observational project.
+
+## 7. Testing
+
+- Use Python and `pytest`; design code for deterministic, mocked OS/identity/time/transport dependencies.
+- No production hosts, PAM configuration, user accounts, remote commands, live services or real session databases in ordinary tests.
+- Every change to reconciliation, ordering, authentication, authorization, or removal must have targeted regression coverage.
+- Run relevant tests/syntax checks and clearly state results; do not claim tests passed without executing them.
+- Keep test behavior tied to requirements, not accidental implementation behavior.
+- Preserve and add nearby `BUGFIX:` / `REGRESSION GUARD:` comments for nonobvious correctness or security fixes.
+
+## 8. Workflow and patch quality
+
+- Work on a **development branch** and submit a pull request; do not commit ordinary work directly to `main`.
+- Make focused changes, avoid unrequested rewrites, keep public API/schema compatibility unless approved.
+- Update `README.md`, all affected requirements, and tests when behavior or configuration changes.
+- Prefer Python core logic separated from OS adapters, authentication backends and persistent storage.
+- Before completion, inspect the diff for accidental deletions, credentials, privilege expansion, unbounded operations and unsupported assumptions.
+- For patch-only requests, return a complete unified diff with `---`, `+++`, `@@` and sufficient unchanged context, without prose, fences or ellipses.
+- When authorized to edit a workspace/repository directly, perform the edits and summarize changes, tests, and outstanding design decisions rather than duplicating the entire patch.
+- Do not state that a commit, PR, merge, ruleset change, or test run occurred unless the tool explicitly confirms it.
+
+## 9. Initial implementation sequencing
+
+Before writing runtime code, confirm and document the Python compatibility baseline, the OS session adapter, unique host/session identity strategy, report ordering/transport, central authentication and group authorization, storage engine and migrations, failure timeouts, and administrative removal policy. Preserve open requirements as open; do not fill them with guesses.
+
+**When in doubt, favor correctness and preservation of last-known session information over premature deletion, while always keeping the operating-system login path available.**
