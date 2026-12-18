@@ -81,3 +81,9 @@ Before writing the implementation, document agreed selections for deployment Pyt
 ## Host identification
 
 **DEV-HOST-001** Persist centrally assigned host IDs and their authenticated identity bindings separately from mutable observed attributes. Use an application-specific derivation of the Linux machine ID rather than transmitting the raw machine ID. Use Linux boot ID and OS session ID in the composite session key. Define safe enrollment, credential binding, clone/conflict detection and resolution, reinstall handling and boot verification before implementing reconciliation. IP/MAC observations are corroborating signals, not authentication or sufficient proof of a reboot. Do not assume domain membership or globally unique machine/boot IDs.
+
+## OS session discovery
+
+**DEV-SESSION-001** Use systemd-logind through its D-Bus interface as the authoritative OS session source, supplemented by PAM lifecycle notifications. Enumerate complete OS-recognized inventories and observe session creation, removal and relevant state/property changes. Validate completeness and property availability on RHEL 8 and 9 for console, SSH, GDM and XRDP; do not silently omit unsupported sessions or treat incomplete enumeration as complete. Resolve coverage gaps explicitly before release. Select a Python 3.9–3.12-compatible D-Bus binding during dependency design.
+
+**DEV-SESSION-002** Preserve OS-reported values and distinguish unavailable fields, idle hints, session state and verification freshness. Derive durations only from valid timestamps and do not interpret idle hints as proof of inactivity or disconnection. PAM notifications trigger observation/reporting but do not override OS existence.
