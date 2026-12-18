@@ -62,9 +62,9 @@
 
 **RT-029** Verify previously committed central inventory and ordering state survive central service restart and persistent-store reopen.
 
-**RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata.
+**RT-STORAGE-001** Exercise the actual SQLite persistence adapter using isolated temporary directories. Verify schema initialization/migration, transaction atomicity, concurrent requests, restart recovery, backup/restore and preservation of session and ordering metadata. Phase 2 tests in tests/test_storage.py exercise schema v0→v1, migration rollback, rejection of foreign/newer databases, write-lock contention, atomic rollback/savepoints, reopen, checked backup/restore, independent host/boot/session keys, exact owner matching, and durable absence/boundary/report markers. Future schema upgrades, capacity, real service concurrency and authoritative report semantics require additional tests.
 
-**RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory.
+**RT-STORAGE-002** Verify the default persistent directory is `/var/lib/rollcall/`, configuration overrides work, deployment permissions protect database and auxiliary files, and application clients/reporters cannot directly access the central database. Ordinary tests shall not create or modify the production directory. Phase 2 tests assert the default path without opening it, use isolated directories, and reject insecure file/directory modes, symbolic links and hard links. Real service identity, SELinux, sidecar and client-access isolation remain deployment/integration requirements.
 
 **RT-ORDER-001** Deliver establishment, state and termination reports in differing orders across multiple sessions. Verify older nonconflicting observations are applied and conflicting observations resolve to newer authoritative information. Verify duplicate delivery is idempotent.
 

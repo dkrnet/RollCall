@@ -1,0 +1,474 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Central-service-only persistence. Authorization and reconciliation are caller duties."""
+
+import math
+import os
+import sqlite3
+import stat
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterable, Iterator, Optional, Tuple
+
+from rollcall.common.config import DATA_DIRECTORY
+from rollcall.server.storage_models import (
+    HostRecord, HostReporting, Position, SessionKey, SessionOrder, SessionRecord,
+)
+from rollcall.server.storage_schema import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION
+
+DATABASE_NAME = "rollcall.sqlite3"
+SQLITE_MINIMUM = (3, 24, 0)
+
+
+class StorageError(RuntimeError):
+    """Repository operation could not safely proceed."""
+
+
+def _private_directory(directory: Path) -> None:
+    try:
+        info = directory.lstat()
+    except OSError:
+        raise StorageError("Repository directory must already exist") from None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise StorageError("Repository directory must be private and owned by the service identity")
+
+
+def _private_file(path: Path) -> None:
+    _private_directory(path.parent)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise StorageError("Repository file is missing or inaccessible") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077):
+        raise StorageError("Repository file must be a private regular file owned by the service identity")
+
+
+def _connect(path: Path, busy_timeout: float, *, readonly: bool = False) -> sqlite3.Connection:
+    if sqlite3.sqlite_version_info < SQLITE_MINIMUM:
+        raise StorageError("The Python SQLite library must be version 3.24 or later")
+    _private_file(path)
+    mode = "ro" if readonly else "rw"
+    connection = sqlite3.connect(
+        path.as_uri() + "?mode=" + mode,
+        uri=True, timeout=busy_timeout, isolation_level=None,
+    )
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise StorageError("SQLite foreign-key enforcement is unavailable")
+        connection.execute("PRAGMA synchronous = FULL")
+        if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+            raise StorageError("Unexpected SQLite journal mode; maintenance review required")
+        if readonly:
+            connection.execute("PRAGMA query_only = ON")
+        return connection
+    except BaseException:
+        connection.close()
+        raise
+
+
+def _version(connection: sqlite3.Connection) -> Tuple[int, int]:
+    return (
+        connection.execute("PRAGMA application_id").fetchone()[0],
+        connection.execute("PRAGMA user_version").fetchone()[0],
+    )
+
+
+def _require_schema(connection: sqlite3.Connection) -> None:
+    if _version(connection) != (APPLICATION_ID, SCHEMA_VERSION):
+        raise StorageError("Repository application ID or schema version is not supported")
+
+
+@contextmanager
+def _transaction(connection: sqlite3.Connection, *, write: bool) -> Iterator[None]:
+    connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+    try:
+        yield
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """All migrations and the version update are one atomic transaction."""
+    with _transaction(connection, write=True):
+        application_id, version = _version(connection)
+        if version < 0 or version > SCHEMA_VERSION:
+            raise StorageError("Repository schema version is not supported")
+        if version == 0:
+            existing = connection.execute(
+                "SELECT 1 FROM sqlite_master LIMIT 1"
+            ).fetchone()
+            if application_id != 0 or existing is not None:
+                raise StorageError("Refusing to initialize an unrecognized existing database")
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+        elif application_id != APPLICATION_ID:
+            raise StorageError("Database does not belong to RollCall")
+        for next_version in range(version + 1, SCHEMA_VERSION + 1):
+            for statement in MIGRATIONS[next_version]:
+                connection.execute(statement)
+            connection.execute(f"PRAGMA user_version = {next_version}")
+        _require_schema(connection)
+
+
+def _positive_timeout(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError("Timeout must be finite and positive")
+    return float(value)
+
+
+def _copy_database(source: Path, target: Path, busy_timeout: float, timeout: float) -> None:
+    """Publish a checked SQLite backup atomically, without replacing any file."""
+    timeout = _positive_timeout(timeout)
+    _private_file(source)
+    _private_directory(target.parent)
+    if target.exists() or target.is_symlink():
+        raise StorageError("Backup/restore target must not already exist")
+    deadline = time.monotonic() + timeout
+
+    def ensure_time(*_args) -> None:
+        if time.monotonic() >= deadline:
+            raise StorageError("Database backup deadline exceeded")
+
+    def sqlite_progress() -> int:
+        return int(time.monotonic() >= deadline)
+
+    fd, temporary_name = tempfile.mkstemp(prefix=".rollcall-copy-", dir=target.parent)
+    os.close(fd)
+    temporary = Path(temporary_name)
+    try:
+        source_db = _connect(source, min(busy_timeout, timeout), readonly=True)
+        try:
+            _require_schema(source_db)
+            target_db = _connect(temporary, min(busy_timeout, timeout))
+            try:
+                source_db.backup(target_db, pages=128, progress=ensure_time, sleep=0.025)
+                ensure_time()
+                target_db.set_progress_handler(sqlite_progress, 1000)
+                _require_schema(target_db)
+                result = target_db.execute("PRAGMA quick_check").fetchall()
+                if len(result) != 1 or result[0][0] != "ok":
+                    raise StorageError("Copied database failed integrity check")
+                if target_db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise StorageError("Copied database failed foreign-key check")
+                ensure_time()
+            finally:
+                target_db.close()
+        finally:
+            source_db.close()
+        with temporary.open("rb") as file:
+            os.fsync(file.fileno())
+        ensure_time()
+        # REGRESSION GUARD: link fails rather than replacing a pre-existing target.
+        os.link(temporary, target, follow_symlinks=False)
+        temporary.unlink()
+        directory_fd = os.open(target.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+class Repository:
+    """Explicit storage lifecycle in an already-private, service-owned directory."""
+
+    def __init__(self, data_directory: Path = DATA_DIRECTORY, *, busy_timeout: float = 1.0):
+        self.path = Path(data_directory).absolute() / DATABASE_NAME
+        self.busy_timeout = _positive_timeout(busy_timeout)
+
+    def initialize(self) -> None:
+        _private_directory(self.path.parent)
+        try:
+            descriptor = os.open(
+                self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600,
+            )
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+        connection = _connect(self.path, self.busy_timeout)
+        try:
+            _migrate(connection)
+        finally:
+            connection.close()
+
+    @contextmanager
+    def transaction(self, *, write: bool = False) -> Iterator["RepositoryTransaction"]:
+        connection = _connect(self.path, self.busy_timeout, readonly=not write)
+        try:
+            with _transaction(connection, write=write):
+                _require_schema(connection)
+                yield RepositoryTransaction(connection)
+        finally:
+            connection.close()
+
+    def backup_to(self, destination: Path, *, timeout: float = 30.0) -> None:
+        _copy_database(self.path, Path(destination).absolute(), self.busy_timeout, timeout)
+
+    @classmethod
+    def restore_into_new_directory(
+        cls, backup_path: Path, data_directory: Path, *, timeout: float = 30.0,
+        busy_timeout: float = 1.0,
+    ) -> "Repository":
+        """Offline recovery only. Never replace existing live repository files."""
+        repository = cls(data_directory, busy_timeout=busy_timeout)
+        _copy_database(
+            Path(backup_path).absolute(), repository.path, repository.busy_timeout, timeout,
+        )
+        return repository
+
+
+def _key(key: SessionKey) -> Tuple[str, str, str]:
+    return key.host_id, key.boot_id, key.session_id
+
+
+_SESSION_FIELDS = (
+    "username", "uid", "last_verified_us", "received_us", "state_observed_us",
+    "transition_us", "started_us", "session_type", "login_service", "remote_host",
+    "remote_address", "terminal", "display", "os_state", "idle_hint", "idle_since_us",
+)
+
+
+def _session(row: sqlite3.Row) -> SessionRecord:
+    fields = {name: row[name] for name in _SESSION_FIELDS}
+    if fields["idle_hint"] is not None:
+        fields["idle_hint"] = bool(fields["idle_hint"])
+    return SessionRecord(SessionKey(row["host_id"], row["boot_id"], row["session_id"]), **fields)
+
+
+def _host(row: sqlite3.Row) -> HostRecord:
+    return HostRecord(
+        row["host_id"], row["derived_machine_id"], row["hostname"], row["fqdn"],
+        bool(row["enabled"]), row["current_boot_id"],
+    )
+
+
+class RepositoryTransaction:
+    """Internal transaction-scoped adapter; no request/authorization interface."""
+
+    def __init__(self, connection: sqlite3.Connection):
+        self._db = connection
+
+    @contextmanager
+    def _atomic_operation(self) -> Iterator[None]:
+        self._db.execute("SAVEPOINT rollcall_storage_operation")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK TO rollcall_storage_operation")
+            self._db.execute("RELEASE rollcall_storage_operation")
+            raise
+        else:
+            self._db.execute("RELEASE rollcall_storage_operation")
+
+    def create_host(self, derived_machine_id: str, *, hostname: Optional[str] = None,
+                    fqdn: Optional[str] = None) -> HostRecord:
+        """An authorized enrollment decision must precede this insertion."""
+        if not isinstance(derived_machine_id, str) or not derived_machine_id:
+            raise ValueError("Derived machine identifier is required")
+        host = HostRecord(str(uuid.uuid4()), derived_machine_id, hostname, fqdn)
+        self._db.execute(
+            "INSERT INTO hosts(host_id, derived_machine_id, hostname, fqdn) VALUES (?, ?, ?, ?)",
+            (host.host_id, derived_machine_id, hostname, fqdn),
+        )
+        return host
+
+    def host(self, host_id: str) -> Optional[HostRecord]:
+        row = self._db.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
+        return _host(row) if row is not None else None
+
+    def hosts_for_derived_machine(self, derived_machine_id: str) -> Iterator[HostRecord]:
+        rows = self._db.execute(
+            "SELECT * FROM hosts WHERE derived_machine_id = ? ORDER BY host_id",
+            (derived_machine_id,),
+        )
+        for row in rows:
+            yield _host(row)
+
+    def set_host_enabled(self, host_id: str, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise ValueError("Host enabled status must be boolean")
+        cursor = self._db.execute("UPDATE hosts SET enabled = ? WHERE host_id = ?", (enabled, host_id))
+        if cursor.rowcount != 1:
+            raise StorageError("Unknown host")
+
+    def update_host_attributes(self, host_id: str, *, hostname: Optional[str],
+                               fqdn: Optional[str], addresses: Iterable[Tuple[str, str]]) -> None:
+        """Replace only corroborating attributes, never the identity or sessions."""
+        with self._atomic_operation():
+            cursor = self._db.execute(
+                "UPDATE hosts SET hostname = ?, fqdn = ? WHERE host_id = ?", (hostname, fqdn, host_id),
+            )
+            if cursor.rowcount != 1:
+                raise StorageError("Unknown host")
+            self._db.execute("DELETE FROM host_addresses WHERE host_id = ?", (host_id,))
+            self._db.executemany(
+                """INSERT INTO host_addresses(host_id, kind, value) VALUES (?, ?, ?)
+                   ON CONFLICT(host_id, kind, value) DO NOTHING""",
+                ((host_id, kind, value) for kind, value in addresses),
+            )
+
+    def host_addresses(self, host_id: str) -> Iterator[Tuple[str, str]]:
+        for row in self._db.execute(
+            "SELECT kind, value FROM host_addresses WHERE host_id = ? ORDER BY kind, value", (host_id,),
+        ):
+            yield row["kind"], row["value"]
+
+    def bind_credential(self, host_id: str, credential_ref: str) -> None:
+        """Store an approved opaque credential reference; never authenticate with it here."""
+        self._db.execute(
+            "INSERT INTO credential_bindings(host_id, credential_ref) VALUES (?, ?)",
+            (host_id, credential_ref),
+        )
+
+    def credential_binding(self, credential_ref: str) -> Optional[Tuple[str, bool]]:
+        row = self._db.execute(
+            "SELECT host_id, enabled FROM credential_bindings WHERE credential_ref = ?", (credential_ref,),
+        ).fetchone()
+        return (row["host_id"], bool(row["enabled"])) if row is not None else None
+
+    def disable_credential(self, credential_ref: str) -> None:
+        cursor = self._db.execute(
+            "UPDATE credential_bindings SET enabled = 0 WHERE credential_ref = ?", (credential_ref,),
+        )
+        if cursor.rowcount != 1:
+            raise StorageError("Unknown credential reference")
+
+    def record_instance(self, host_id: str, boot_id: str, observed_us: int) -> None:
+        """An observed boot ID does not verify a reboot or change current boot."""
+        self._db.execute(
+            """INSERT INTO host_instances(host_id, boot_id, first_observed_us) VALUES (?, ?, ?)
+               ON CONFLICT(host_id, boot_id) DO NOTHING""",
+            (host_id, boot_id, observed_us),
+        )
+
+    def set_current_boot_after_verification(self, host_id: str, boot_id: str) -> None:
+        """Persist a verified decision from the reconciler; perform no deletion."""
+        cursor = self._db.execute(
+            "UPDATE hosts SET current_boot_id = ? WHERE host_id = ?", (boot_id, host_id),
+        )
+        if cursor.rowcount != 1:
+            raise StorageError("Unknown host")
+
+    def register_generation(self, host_id: str, boot_id: str, generation: int) -> None:
+        Position(generation, 0)
+        self._db.execute(
+            """INSERT INTO report_generations(host_id, boot_id, generation) VALUES (?, ?, ?)
+               ON CONFLICT(host_id, boot_id, generation) DO NOTHING""",
+            (host_id, boot_id, generation),
+        )
+
+    def session_order(self, key: SessionKey) -> Optional[SessionOrder]:
+        row = self._db.execute(
+            "SELECT * FROM session_order WHERE host_id=? AND boot_id=? AND session_id=?", _key(key),
+        ).fetchone()
+        return SessionOrder(Position(row["generation"], row["sequence"]), row["disposition"]) if row else None
+
+    def _persist_order(self, key: SessionKey, position: Position, disposition: str) -> None:
+        existing = self.session_order(key)
+        if existing is not None and (
+            position < existing.position or
+            (position == existing.position and disposition != existing.disposition)
+        ):
+            raise StorageError("Refusing to regress or contradict a persisted observation")
+        self._db.execute(
+            """INSERT INTO session_order VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(host_id, boot_id, session_id) DO UPDATE SET
+                 generation=excluded.generation, sequence=excluded.sequence, disposition=excluded.disposition""",
+            (*_key(key), position.generation, position.sequence, disposition),
+        )
+
+    def session(self, key: SessionKey) -> Optional[SessionRecord]:
+        row = self._db.execute(
+            "SELECT * FROM sessions WHERE host_id=? AND boot_id=? AND session_id=?", _key(key),
+        ).fetchone()
+        return _session(row) if row else None
+
+    def sessions(
+        self, *, host_id: Optional[str] = None, owner: Optional[Tuple[str, int]] = None,
+    ) -> Iterator[SessionRecord]:
+        """Stream an already-authorized inventory within the transaction."""
+        clauses, arguments = [], []
+        if host_id is not None:
+            clauses.append("host_id = ?")
+            arguments.append(host_id)
+        if owner is not None:
+            clauses.extend(("username = ?", "uid = ?"))
+            arguments.extend(owner)
+        query = "SELECT * FROM sessions"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY host_id, boot_id, session_id"
+        for row in self._db.execute(query, arguments):
+            yield _session(row)
+
+    def persist_reconciled_session(self, record: SessionRecord, position: Position) -> None:
+        """Persist an already-reconciled record; this does not accept raw reports."""
+        with self._atomic_operation():
+            previous = self.session(record.key)
+            if previous is not None and (previous.username, previous.uid) != (record.username, record.uid):
+                raise StorageError("Cannot silently reassign a known session owner")
+            self._persist_order(record.key, position, "present")
+            # Column names come exclusively from the internal constant, not inputs.
+            names = ", ".join(("host_id", "boot_id", "session_id", *_SESSION_FIELDS))
+            placeholders = ", ".join("?" for _ in range(3 + len(_SESSION_FIELDS)))
+            updates = ", ".join(f"{name}=excluded.{name}" for name in _SESSION_FIELDS)
+            self._db.execute(
+                f"INSERT INTO sessions({names}) VALUES ({placeholders}) "
+                f"ON CONFLICT(host_id, boot_id, session_id) DO UPDATE SET {updates}",
+                (*_key(record.key), *(getattr(record, name) for name in _SESSION_FIELDS)),
+            )
+
+    def persist_authoritative_absence(self, key: SessionKey, position: Position, *, disposition: str) -> None:
+        """Persist the reconciler's verified termination or complete-inventory absence."""
+        if disposition not in ("terminated", "inventory_absent"):
+            raise ValueError("An authoritative report absence disposition is required")
+        with self._atomic_operation():
+            self._persist_order(key, position, disposition)
+            self._db.execute("DELETE FROM sessions WHERE host_id=? AND boot_id=? AND session_id=?", _key(key))
+
+    def inventory_boundary(self, host_id: str, boot_id: str) -> Optional[Position]:
+        row = self._db.execute(
+            "SELECT generation, sequence FROM inventory_boundaries WHERE host_id=? AND boot_id=?",
+            (host_id, boot_id),
+        ).fetchone()
+        return Position(row["generation"], row["sequence"]) if row else None
+
+    def persist_complete_boundary(self, host_id: str, boot_id: str, position: Position) -> None:
+        """Store the selected authoritative complete-inventory boundary; never delete here."""
+        previous = self.inventory_boundary(host_id, boot_id)
+        if previous is not None and position < previous:
+            raise StorageError("Refusing to regress a complete inventory boundary")
+        self._db.execute(
+            """INSERT INTO inventory_boundaries VALUES (?, ?, ?, ?)
+               ON CONFLICT(host_id, boot_id) DO UPDATE SET
+                  generation=excluded.generation, sequence=excluded.sequence""",
+            (host_id, boot_id, position.generation, position.sequence),
+        )
+
+    def record_accepted_report(self, host_id: str, received_us: int, *, complete_inventory: bool = False) -> None:
+        if type(received_us) is not int or type(complete_inventory) is not bool:
+            raise ValueError("Report receipt must use integer microseconds and boolean completeness")
+        self._db.execute(
+            """INSERT INTO host_reporting VALUES (?, ?, ?)
+               ON CONFLICT(host_id) DO UPDATE SET
+                 last_report_us=MAX(last_report_us, excluded.last_report_us),
+                 last_complete_inventory_us=CASE
+                   WHEN excluded.last_complete_inventory_us IS NULL THEN last_complete_inventory_us
+                   WHEN last_complete_inventory_us IS NULL THEN excluded.last_complete_inventory_us
+                   ELSE MAX(last_complete_inventory_us, excluded.last_complete_inventory_us) END""",
+            (host_id, received_us, received_us if complete_inventory else None),
+        )
+
+    def host_reporting(self, host_id: str) -> Optional[HostReporting]:
+        row = self._db.execute("SELECT * FROM host_reporting WHERE host_id=?", (host_id,)).fetchone()
+        return HostReporting(row["last_report_us"], row["last_complete_inventory_us"]) if row else None
