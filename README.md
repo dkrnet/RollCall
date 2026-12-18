@@ -1,106 +1,98 @@
 # RollCall
 
-**RollCall** is a Python 3.9–3.12-based, distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
+**RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Initial design. No working session-management implementation has been committed. Do not rely on RollCall as an operational cybersecurity control until the implementation and its regression/integration tests are complete.
+> **Project status:** Initial design; no working application or RPMs exist yet. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
-- Track **operating-system-recognized sessions** across participating RHEL hosts, including console, SSH, GDM and XRDP sessions.
-- Report session establishment, termination, and state changes as individual events, and periodically report **complete host inventories**.
-- Treat an OS-reported **closing** session as existing until authoritative information establishes that it no longer exists.
-- Maintain **persistent central records**; a host becoming unreachable must not silently remove its sessions.
-- Prevent late or replayed events and snapshots from reversing newer session information.
-- Integrate host session lifecycle reporting and login display through a configurable PAM session module for console, SSH, GDM and XRDP.
-- Show users their network-wide sessions at login on a **best-effort, bounded-time** basis, without blocking successful authentication.
-- Enforce central authentication and role-based authorization for all reads and writes.
-- Avoid central SSH polling, unbounded cleanup jobs, and permanent per-host inventory databases.
+- Track operating-system-recognized console, SSH, GDM and XRDP sessions, including closing sessions.
+- Show users their individual network-wide sessions at login on a best-effort, bounded-time basis and on demand.
+- Maintain persistent central records, correctly reconcile delayed and missed reports, and retain last-known sessions when hosts are unreachable.
+- Enforce central authentication and role-based authorization for all protected operations.
+- Avoid central SSH polling, mandatory local persistent inventory, unbounded background work and automatic age-based removal.
 
-## Conceptual architecture
+## Architecture
 
 ```text
-RHEL host (Python reporting component)
-  ├─ OS session establishment / termination / state change ─┐
-  └─ periodic complete OS inventory ─────────────────────────┤
-                                                             ▼
-                                             Host-initiated authenticated report
-                                                             │
-                                                             ▼
-                                  Central RollCall (Python service + persistent repository)
-                                     ├─ Authenticate and authorize requester
-                                     ├─ Validate completeness and report ordering
-                                     ├─ Reconcile events and full inventories
-                                     └─ Retain last known session state
-                                                 │
-                                   ┌─────────────┴─────────────┐
-                                   ▼                           ▼
-                         Login-time notification       Authorized on-demand query
+Participating RHEL host
+  systemd-logind D-Bus + PAM lifecycle signals
+            |
+  rollcall-client.service (events + complete inventories)
+            |
+            |  authenticated host reports / read-only queries
+            |  versioned HTTPS REST / JSON
+            v
+  rollcall-server.service
+    authenticate, authorize, reconcile
+            |
+            v
+    SQLite (/var/lib/rollcall/)
+
+  rollcall CLI / PAM login display  --> trusted local host identity attestation
+  rollcall-admin (repository host)  --> protected local server interface
 ```
 
-The host operating system—not RollCall and not the end user—determines whether a session exists. A complete, successfully enumerated inventory is authoritative for the reporting host at its observation point. Incomplete or failed enumeration never represents an empty inventory.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart.
 
-A host does not have to retain its generated inventory after reporting. Centralized session records must survive restarts and remain until authoritative termination evidence, a suitably authorized administrative action, or a separately approved fallback policy permits removal.
+Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
-## Planned access roles
+Session records are removed only on verified termination, absence from a newer complete authoritative inventory, verified reboot (prior-boot sessions), or an authorized audited repository-local override. Administrative removal never terminates the actual OS session; a newer authoritative observation may restore a record. No age-based removal is supported in the initial release.
 
-| Role | Permission |
+## Authentication and access
+
+Hosts are explicitly enrolled by authorized administrators on the repository host (including via SSH or restricted sudo). Enrollment is scriptable for external provisioning systems, such as Kickstart or Ansible; RollCall does not implement those integrations. Enrolled hosts prove possession of trusted SSH host keys through application-scoped challenge-response over validated HTTPS; a dedicated application key is supported when needed. No domain membership is required.
+
+Read-only user queries and login displays use transparent trusted OS identity attestation from enrolled hosts. Users are identified by their exact OS-established username and numeric UID pair: matching pairs identify the same user even if independently managed, and a difference in either component identifies a separate user.
+
+| Role | Default group | Permission |
+| --- | --- | --- |
+| Anonymous | — | No protected access |
+| Standard | None | Read own sessions |
+| Auditor | `rollcall_auditors` | Read all sessions |
+| Session administrator | `rollcall_admins` | Read all; privileged session changes from the repository host only |
+| Enrollment administrator | `rollcall_enrollment` | Manage hosts and credentials from the repository host only; own-read by default |
+| Repository-local root | None | All administrative privileges through verified local credentials |
+| Reporter | Enrolled host credentials | Automated reports for its assigned host only |
+
+The central service checks repository-host NSS group membership and matching username/UID for elevated read access. Groups are configurable and privileges cumulative. Participating-host root receives no implicit network-wide elevation. All privileged human writes use a protected repository-local service interface, never remote HTTPS or direct SQLite access. Ordinary users need no repository OS account.
+
+A compromised privileged enrolled host can falsely attest user identities for read-only queries, including an identity with all-session read authorization. It cannot use attestation to authorize human writes. Enroll only hosts trusted within this model.
+
+## Session information and planned interfaces
+
+The OS determines whether a session exists. Each known record identifies the host, boot, session, owner, start time, service/type, remote origin, terminal/display, last-known OS state, idle information, state observation time and last verification where available. Unknown values remain unknown. Closing sessions remain visible; idle and verification freshness are separate from OS state.
+
+- Login: concise terminal or graphical notification after authentication/authorization, excluding the current login only when reliably identified. The default end-to-end PAM display deadline is two seconds; GUI dialogs are nonmodal by default and modality is configurable. Neither notification nor reporting prevents normal login/logout; logout never waits for the network.
+- Query: `rollcall list` (own by default), authorized `--all`, combinable `--user`, `--uid`, `--host`, plus `--verbose`, `--json`, `rollcall hosts`, `rollcall status`, help/version. Exact output and exit-code contracts remain to be designed.
+- Administration: repository-local `rollcall-admin` for authorized session removal and independent host-management operations. Bulk removal requires explicit confirmation and all overrides require a reason and audit trail.
+
+## Planned deployment
+
+One SPEC file, `packaging/rollcall.spec`, will build three RPMs in Phase 10:
+
+| Package | Contents |
 | --- | --- |
-| Anonymous | None |
-| Standard | Read own sessions only |
-| Auditor | Read all users' sessions |
-| Administrator | Read and modify any session record |
-| Reporter | Publish session changes and complete inventories for authorized host(s) only |
+| `rollcall-common` | Shared Python modules and protocol definitions |
+| `rollcall-server` | Central service, persistence and administrative CLI |
+| `rollcall-client` | Host reporting service, ordinary query CLI, PAM and graphical integration |
 
-The central component authenticates each request and determines authorization using administrator-configurable groups for human users. Host reporter authorization is scoped to trusted host identity. The precise authentication mechanism, transport and configured group names remain open design decisions.
-
-## Session information
-
-The central repository will capture sufficient data to identify a session uniquely across host restarts, including host identity, OS instance identity, session identity, user, login time, session type/origin (when available), last observed OS state, state-observation time, and last verification time.
-
-A session can be `closing` for an extended period and must still be shown. Staleness (how recently the host verified it) is distinct from OS state (what the OS last reported). No response should imply that missing reports prove termination.
+Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
 ## Requirements and project files
 
-- [development_roadmap.md](development_roadmap.md): initial release design decisions, implementation phases and acceptance gates.
-- [requirements.md](requirements.md): authoritative functional, security, and operational behavior.
+- [development_roadmap.md](development_roadmap.md): implementation phases, approved design, unresolved gates and acceptance criteria.
+- [requirements.md](requirements.md): authoritative functional, security and operational behavior.
 - [requirements-dev.md](requirements-dev.md): Python implementation and development constraints.
 - [regression_testing_requirements.md](regression_testing_requirements.md): mandatory regression-test coverage and isolation.
 - [AGENTS.md](AGENTS.md): rules for automated/AI-assisted changes.
 - [CONTRIBUTING.md](CONTRIBUTING.md): contribution workflow.
 - [SECURITY.md](SECURITY.md): vulnerability reporting and security deployment guidance.
 
-## Open decisions
+## Remaining design work
 
-The initial specification does not select the transport, service/API protocol, storage engine, OS enumeration adapter, authentication method, group names, inventory cadence, exact reporting UX, administrative removal workflow, or fallback deletion criteria. Implementers must record and obtain agreement on these choices rather than quietly assuming them.
+The architectural baseline is approved. Deployment Python availability and dependencies on both RHEL versions must be verified before Phase 1. Schema, precise report order/generation fencing and administrative ordering boundary, verified host-instance/conflict handling, authentication/signing and delegation mechanics, API/local interface contracts, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
 
 ## License
 
 See the existing [LICENSE](LICENSE) file. The license is unchanged.
-
-Central persistence uses SQLite under `/var/lib/rollcall/` by default. Application clients and host reporters access session information exclusively through the central service.
-
-Host identity is centrally assigned and associated with an application-specific machine identifier, authenticated reporting identity and observed hostname/network attributes. Session keys combine internal host ID, Linux boot ID and OS session ID. Domain membership is optional; ambiguous host identification never authorizes automatic session removal.
-
-Session discovery uses systemd-logind through D-Bus, supplemented by PAM lifecycle notifications. Reports distinguish individual sessions on the same host using available login time, service, remote origin, terminal/display, state and idle information.
-
-Host reporting, queries and administrative operations use a versioned HTTPS REST API with JSON and mandatory TLS validation.
-
-Hosts are explicitly enrolled by authorized administrators on the repository host and authenticate using SSH host keys over HTTPS challenge-response. Scriptable enrollment supports external provisioning automation without requiring domain membership.
-
-Read-only user queries and PAM login displays support transparent authentication through enrolled hosts' trusted OS user identity attestation, with central authorization.
-
-Privileged human session changes and host enrollment require authorized local execution on the repository host (including via SSH login). Remote host attestation permits read-only user queries, not privileged human writes.
-
-Users are identified across hosts by matching OS-established usernames and numeric UIDs, independent of domain membership.
-
-Configurable repository-host OS groups control elevated access: rollcall_auditors, rollcall_admins and rollcall_enrollment. Ordinary authenticated users need no special group.
-
-Repository-local root implicitly holds all administrative privileges; root on participating hosts receives no implicit network-wide elevation.
-
-Session records are removed only on verified authoritative absence/termination, verified reboot, or authorized audited administrative removal. No age-based automatic removal is supported in the initial release; administrative removal does not terminate OS sessions.
-
-Login display is best effort with a configurable two-second default end-to-end deadline. Reporting is asynchronous, and logout never waits for network communication.
-
-RollCall provides terminal and graphical login notifications, interactive session queries and JSON output. Graphical dialog modality is configurable and disabled by default; privileged administrative commands are separate.
-
-Deployment uses three RPM packages (rollcall-common, rollcall-server, rollcall-client) built from a single SPEC file. Server and client are independently installable with matching common dependencies. Packaging implementation is planned for Phase 10.
