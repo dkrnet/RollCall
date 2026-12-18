@@ -79,3 +79,15 @@ class SessionOrder:
 class HostReporting:
     last_report_us: int
     last_complete_inventory_us: Optional[int]
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    action: str
+    at_us: int
+    actor_username: Optional[str]
+    actor_uid: Optional[int]
+    reason: Optional[str]
+    keys: tuple[SessionKey, ...]
+    boot_id: Optional[str] = None
+    prior_boot_id: Optional[str] = None

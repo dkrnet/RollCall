@@ -14,7 +14,7 @@ from typing import Iterable, Iterator, Optional, Tuple
 
 from rollcall.common.config import DATA_DIRECTORY
 from rollcall.server.storage_models import (
-    HostRecord, HostReporting, Position, SessionKey, SessionOrder, SessionRecord,
+    AuditEntry, HostRecord, HostReporting, Position, SessionKey, SessionOrder, SessionRecord,
 )
 from rollcall.server.storage_schema import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION
 
@@ -145,13 +145,16 @@ def _copy_database(source: Path, target: Path, busy_timeout: float, timeout: flo
     try:
         source_db = _connect(source, min(busy_timeout, timeout), readonly=True)
         try:
-            _require_schema(source_db)
+            source_version = _version(source_db)
+            if source_version[0] != APPLICATION_ID or not 1 <= source_version[1] <= SCHEMA_VERSION:
+                raise StorageError("Backup source is not a supported RollCall database")
             target_db = _connect(temporary, min(busy_timeout, timeout))
             try:
                 source_db.backup(target_db, pages=128, progress=ensure_time, sleep=0.025)
                 ensure_time()
                 target_db.set_progress_handler(sqlite_progress, 1000)
-                _require_schema(target_db)
+                if _version(target_db) != source_version:
+                    raise StorageError("Copied database schema does not match source")
                 result = target_db.execute("PRAGMA quick_check").fetchall()
                 if len(result) != 1 or result[0][0] != "ok":
                     raise StorageError("Copied database failed integrity check")
@@ -472,3 +475,116 @@ class RepositoryTransaction:
     def host_reporting(self, host_id: str) -> Optional[HostReporting]:
         row = self._db.execute("SELECT * FROM host_reporting WHERE host_id=?", (host_id,)).fetchone()
         return HostReporting(row["last_report_us"], row["last_complete_inventory_us"]) if row else None
+
+    def instance_exists(self, host_id: str, boot_id: str) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM host_instances WHERE host_id=? AND boot_id=?",
+            (host_id, boot_id),
+        ).fetchone() is not None
+
+    def live_generation(self, host_id: str, boot_id: str) -> Optional[int]:
+        row = self._db.execute(
+            "SELECT generation FROM live_generations WHERE host_id=? AND boot_id=?",
+            (host_id, boot_id),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def fence_generation(self, host_id: str, boot_id: str) -> None:
+        """Fence the stream and discard only now-unusable replay receipts."""
+        with self._atomic_operation():
+            self._db.execute("DELETE FROM live_generations WHERE host_id=? AND boot_id=?",
+                             (host_id, boot_id))
+            self._db.execute("DELETE FROM report_receipts WHERE host_id=? AND boot_id=?",
+                             (host_id, boot_id))
+
+    def open_generation(self, host_id: str, boot_id: str) -> int:
+        """Allocate a fresh generation after the caller verifies its authority."""
+        host = self.host(host_id)
+        if host is None or not host.enabled or host.current_boot_id != boot_id:
+            raise StorageError("Cannot open a generation for an inactive operating instance")
+        with self._atomic_operation():
+            last = self._db.execute(
+                "SELECT MAX(generation) FROM report_generations WHERE host_id=? AND boot_id=?",
+                (host_id, boot_id),
+            ).fetchone()[0]
+            generation = 1 if last is None else last + 1
+            Position(generation, 0)
+            self.fence_generation(host_id, boot_id)
+            self.register_generation(host_id, boot_id, generation)
+            self._db.execute("INSERT INTO live_generations VALUES (?, ?, ?)",
+                             (host_id, boot_id, generation))
+        return generation
+
+    def report_digest(self, host_id: str, boot_id: str, position: Position) -> Optional[str]:
+        row = self._db.execute(
+            "SELECT digest FROM report_receipts WHERE host_id=? AND boot_id=? AND generation=? AND sequence=?",
+            (host_id, boot_id, position.generation, position.sequence),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def report_receipt_count(self, host_id: str, boot_id: str, generation: int) -> int:
+        return self._db.execute(
+            "SELECT COUNT(*) FROM report_receipts WHERE host_id=? AND boot_id=? AND generation=?",
+            (host_id, boot_id, generation),
+        ).fetchone()[0]
+
+    def persist_report_digest(self, host_id: str, boot_id: str, position: Position, digest: str) -> None:
+        if self.live_generation(host_id, boot_id) != position.generation:
+            raise StorageError("Cannot persist a receipt for a fenced generation")
+        self._db.execute("INSERT INTO report_receipts VALUES (?, ?, ?, ?, ?)",
+                         (host_id, boot_id, position.generation, position.sequence, digest))
+
+    def discard_after_fence(self, key: SessionKey) -> None:
+        """Inventory override/verified reboot, distinct from an OS termination marker."""
+        if self.live_generation(key.host_id, key.boot_id) is not None:
+            raise StorageError("Fence the affected generation before discarding a record")
+        self._db.execute("DELETE FROM sessions WHERE host_id=? AND boot_id=? AND session_id=?", _key(key))
+
+    def record_instance_report(self, host_id: str, boot_id: str, received_us: int,
+                               *, complete_inventory: bool = False) -> None:
+        """Keep current-boot reporting status distinct from host-wide historical receipt."""
+        self._db.execute(
+            """INSERT INTO instance_reporting VALUES (?, ?, ?, ?)
+               ON CONFLICT(host_id, boot_id) DO UPDATE SET
+                 last_report_us=MAX(last_report_us, excluded.last_report_us),
+                 last_complete_inventory_us=CASE
+                   WHEN excluded.last_complete_inventory_us IS NULL THEN last_complete_inventory_us
+                   WHEN last_complete_inventory_us IS NULL THEN excluded.last_complete_inventory_us
+                   ELSE MAX(last_complete_inventory_us, excluded.last_complete_inventory_us) END""",
+            (host_id, boot_id, received_us, received_us if complete_inventory else None),
+        )
+
+    def instance_reporting(self, host_id: str, boot_id: str) -> Optional[HostReporting]:
+        row = self._db.execute(
+            "SELECT * FROM instance_reporting WHERE host_id=? AND boot_id=?", (host_id, boot_id),
+        ).fetchone()
+        return HostReporting(row["last_report_us"], row["last_complete_inventory_us"]) if row else None
+
+    def audit_operation(self, host_id: str, action: str, at_us: int, keys: Iterable[SessionKey],
+                        *, actor: Optional[Tuple[str, int]] = None, reason: Optional[str] = None,
+                        boot_id: Optional[str] = None, prior_boot_id: Optional[str] = None) -> None:
+        with self._atomic_operation():
+            username, uid = actor if actor is not None else (None, None)
+            cursor = self._db.execute(
+                """INSERT INTO audit_operations(host_id, action, at_us, actor_username, actor_uid, reason,
+                                                  boot_id, prior_boot_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (host_id, action, at_us, username, uid, reason, boot_id, prior_boot_id),
+            )
+            for key in keys:
+                if key.host_id != host_id:
+                    raise StorageError("Audit scope does not match affected key")
+                self._db.execute("INSERT INTO audit_sessions VALUES (?, ?, ?)",
+                                 (cursor.lastrowid, key.boot_id, key.session_id))
+
+    def audit_entries(self, host_id: str) -> Iterator[AuditEntry]:
+        """Internal maintenance/test access; no user-facing audit query."""
+        for row in self._db.execute(
+            "SELECT * FROM audit_operations WHERE host_id=? ORDER BY operation_id", (host_id,),
+        ):
+            keys = tuple(SessionKey(host_id, item["boot_id"], item["session_id"])
+                         for item in self._db.execute(
+                             "SELECT boot_id, session_id FROM audit_sessions WHERE operation_id=? "
+                             "ORDER BY boot_id, session_id", (row["operation_id"],)))
+            yield AuditEntry(row["action"], row["at_us"], row["actor_username"],
+                             row["actor_uid"], row["reason"], keys, row["boot_id"], row["prior_boot_id"])
