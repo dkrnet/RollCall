@@ -14,7 +14,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-004** Session information shall represent the current/last-known operating-system view, not an immutable history. The current inventory need not retain records for verified terminated sessions.
 
-**FR-005** RollCall shall observe relevant console, SSH, and graphical sessions covered by the configured OS session source. A session's inclusion shall not depend on a user-created claim of login or logout.
+**FR-005** RollCall shall observe relevant console, SSH, GDM, and XRDP sessions covered by the configured OS session source. A session's inclusion shall not depend on a user-created claim of login or logout.
 
 **FR-006** Session **state** (OS-reported state) and **freshness** (time since accepted verification) shall be separate concepts; the system shall not label stale data as definitely current.
 
@@ -98,6 +98,14 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 6. Login reporting and interactive access
 
+**FR-PAM-001** Host-side session establishment and termination reporting and login-time session display shall be integrated through a PAM session module configurable in PAM service stacks for local console (login), SSH (sshd), GDM and XRDP (including xrdp-sesman where applicable).
+
+**FR-PAM-002** The module shall support PAM open_session and close_session processing. Login display shall occur only for an authenticated, authorized login, and shall disclose only information authorized for that user. Terminal and graphical login paths shall both provide user-visible session information when available; a successful write to stdout alone is not sufficient evidence of graphical delivery.
+
+**FR-PAM-003** PAM lifecycle notifications shall initiate host-side change reporting, but shall not override OS-authoritative session existence. A close_session callback alone shall not justify deletion while the OS still recognizes the session, including closing. Handle missing, duplicate, premature and out-of-order callbacks; periodic complete inventories and OS state observation shall reconcile discrepancies.
+
+**FR-PAM-004** PAM reporting and display shall be bounded, best-effort and nonblocking beyond configured deadlines. RollCall failures shall not prevent otherwise authorized login/logout. No unauthenticated disclosure or arbitrary user-supplied identity claims are permitted.
+
 **FR-060** Upon successful OS authentication and session authorization, RollCall shall attempt to display the user's known network-wide sessions.
 
 **FR-061** All reporting and login notification shall be **best-effort**. A RollCall or network failure shall not deny an otherwise successful login or materially delay login/logout.
@@ -124,7 +132,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 8. Outstanding decisions — not implementation authorizations
 
-**OPEN-001** OS session-enumeration mechanism and exact coverage of SSH/console/GDM.
+**OPEN-001** OS session-enumeration mechanism and exact coverage of SSH/console/GDM/XRDP.
 
 **OPEN-002** Central communication transport, authentication protocols, trust enrollment, and key rotation.
 
@@ -136,4 +144,4 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **OPEN-006** The authorized **fallback session removal** policy; no time-only deletion is implied.
 
-**OPEN-007** Login display and on-demand query format, diagnostics, and supported deployment lifecycle.
+**OPEN-007** PAM module implementation mechanism, terminal/graphical display delivery, login display and on-demand query format, diagnostics, and supported deployment lifecycle.
