@@ -153,3 +153,11 @@ This is the authoritative description of **required behavior**. Python-specific 
 **OPEN-006** The authorized **fallback session removal** policy; no time-only deletion is implied.
 
 **OPEN-007** PAM module implementation mechanism, terminal/graphical display delivery, login display and on-demand query format, diagnostics, and supported deployment lifecycle.
+
+## Host authentication and enrollment
+
+**FR-ENROLL-001** Only explicitly enrolled hosts may report. Enrollment, key replacement, revocation and identity conflict resolution shall be privileged local operations on the repository host, authorized through its existing OS authentication and authorization mechanisms. Domain membership is not required. Participating-host administrative privileges do not confer enrollment authority.
+
+**FR-ENROLL-002** Authenticate enrolled hosts by proof of possession of an approved SSH host private key, using application-scoped challenge-response over HTTPS. Public keys must be explicitly trusted by the enrolling administrator; unauthenticated key discovery alone is insufficient. Support a dedicated application key when suitable SSH host keys are unavailable.
+
+**FR-ENROLL-003** Provide scriptable local enrollment and host management commands with noninteractive operation, predictable exit codes and machine-readable results. External provisioning systems may invoke these commands; built-in automatic enrollment and provisioning integrations are outside initial release scope. Audit enrollment, rotation, revocation and conflict resolution. Disabling or unenrolling a host shall not itself remove its sessions.
