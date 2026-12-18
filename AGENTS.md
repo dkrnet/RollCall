@@ -96,3 +96,5 @@ Before writing runtime code, confirm and document deployment runtime availabilit
 PAM integration is mandatory for host session establishment/termination reporting and login display for console, SSH, GDM and XRDP. PAM callbacks are lifecycle signals, not independent proof of OS session termination. Keep Python application logic within the approved runtime baseline; resolve the PAM bridge explicitly before implementation. Test live PAM changes only in explicitly authorized isolated environments.
 
 Use SQLite for central persistence, with `/var/lib/rollcall/` as the configurable default data directory. All application database operations go through the central service; use isolated temporary databases in tests.
+
+Use centrally assigned host IDs, Linux boot IDs and OS session IDs as composite session keys. Do not require domain membership or treat hostname, IP, MAC or machine ID as authentication. Never remove sessions on ambiguous host identity or an unverified reboot; use application-specific machine-ID derivation.

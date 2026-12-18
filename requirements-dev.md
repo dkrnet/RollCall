@@ -77,3 +77,7 @@ Before writing the implementation, document agreed selections for deployment Pyt
 **DEV-PAM-001** Provide a PAM-loadable session integration for the supported service stacks, with reporting and display delegated to Python components compatible with the established runtime baseline. The exact PAM bridge (existing module versus minimal native shim) requires approval; do not assume PAM can load Python directly. Avoid unnecessary native application logic.
 
 **DEV-PAM-002** Define safe PAM stack placement, session identity correlation, privilege boundaries, trusted user delegation, bounded local IPC/helper execution, and graphical delivery timing. Treat PAM conversation support and actual visibility as service-dependent; verify GDM and XRDP behavior independently. Never expose credentials or trust unverified environment variables as identity. Do not modify production PAM stacks during development.
+
+## Host identification
+
+**DEV-HOST-001** Persist centrally assigned host IDs and their authenticated identity bindings separately from mutable observed attributes. Use an application-specific derivation of the Linux machine ID rather than transmitting the raw machine ID. Use Linux boot ID and OS session ID in the composite session key. Define safe enrollment, credential binding, clone/conflict detection and resolution, reinstall handling and boot verification before implementing reconciliation. IP/MAC observations are corroborating signals, not authentication or sufficient proof of a reboot. Do not assume domain membership or globally unique machine/boot IDs.

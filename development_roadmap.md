@@ -22,7 +22,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | User authentication | Kerberos/GSSAPI if enterprise infrastructure supports it; explicitly resolve login-time credential availability and trusted delegation | Phase 4 |
 | Host authentication | Kerberos host/service principals or mutual TLS; define enrollment, identity binding, revocation and rotation | Phase 4 |
 | Groups and identities | Central NSS/SSSD; configurable rc_auditors and rc_admins defaults; define precedence, local versus enterprise identities, root policy and lookup failures | Phase 4 |
-| Host and session keys | Authenticated stable host identity + verified boot ID + OS session ID; canonical user identity distinct from display username/UID | Phase 2 |
+| Host and session keys | **Approved:** centrally assigned internal host ID + Linux boot ID + OS session ID; application-specific machine-ID-derived identifier, authenticated reporting identity, hostname/FQDN and available IP/MAC attributes; no domain requirement; ambiguous identity never permits removal. Enrollment/conflict resolution and canonical user identity remain open | Phase 2 |
 | Ordering | Host-scoped ordered reporting generations/sequences, durable central ordering metadata, explicit restart/reboot fencing and snapshot observation boundary | Phase 3 |
 | Removal | Verified termination or absence from complete newer inventory; verified reboot reconciliation; attributed administrator override with reason/evidence; initially no age-only fallback | Phase 3 |
 | PAM integration | **Approved:** PAM session module for host lifecycle change reporting and login display in console, SSH, GDM and XRDP; bridge mechanism, stack placement, OS correlation and graphical delivery remain open | Phase 6/7/9 |
@@ -40,7 +40,9 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 
 ### Data and reconciliation design
 
-Proposed session fields: stable host identity, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, establishment time, OS state, state observation time and last verification time. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
+Proposed session fields: centrally assigned internal host ID, display hostname, boot ID, session ID, canonical owner identity, username, numeric UID, session type, originating service, remote origin, terminal, establishment time, OS state, state observation time and last verification time. Optional OS data must not be fabricated. Distinguish actual transition time from first observation, and OS state from freshness.
+
+Host identification must distinguish live renames and network changes from reboots and clones. Duplicate machine IDs or even duplicate boot IDs are possible; corroborate with authenticated identity and observed attributes, and retain existing sessions when identification is ambiguous. Do not transmit raw machine IDs.
 
 Define a precise report protocol covering complete versus incomplete enumeration, event/snapshot observation ordering, duplicate and replay handling, missed events, concurrent OS changes during enumeration, reporter restart within a boot, authenticated boot transitions and central restart. A stale snapshot must never erase a newer session; an old establishment must never resurrect a terminated session. Do not assume a single high-water mark can safely discard unrelated late events without a recovery strategy. Periodic complete inventories repair missed events. Persist enough ordering metadata to prevent resurrection even after deletion or restart, without requiring full historical session records.
 
