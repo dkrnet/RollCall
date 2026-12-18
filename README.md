@@ -94,3 +94,5 @@ Privileged human session changes and host enrollment require authorized local ex
 Users are identified across hosts by matching OS-established usernames and numeric UIDs, independent of domain membership.
 
 Configurable repository-host OS groups control elevated access: rollcall_auditors, rollcall_admins and rollcall_enrollment. Ordinary authenticated users need no special group.
+
+Repository-local root implicitly holds all administrative privileges; root on participating hosts receives no implicit network-wide elevation.
