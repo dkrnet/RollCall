@@ -74,7 +74,7 @@
 
 ## 5. Network protocol, authentication and role-based access
 
-**RT-API-001** Verify versioned JSON requests/responses for host reporting and read-only queries, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering. Verify no remote human mutation/enrollment endpoints grant write access.
+**RT-API-001** Verify versioned JSON requests/responses for host reporting and read-only queries, structured errors, schema validation, request limits, authorization, certificate and hostname validation, rejection of plaintext, bounded deadlines, and safe retry/idempotency behavior using isolated test services. Verify unavailable results are distinct from empty results and retries preserve report ordering. Verify no remote human mutation/enrollment endpoints grant write access. Phase 5 tests strict v1 schemas, real isolated TLS trust/hostname rejection, framed Unix transport, network/local route separation, kernel proxy peer identity, replay/duplicate report recovery, body bounds and slow responses. Actual RHEL Apache/mod_wsgi/socket activation/SELinux integration remains a Phase 10/11 gate.
 
 **RT-030** Verify anonymous access to all protected query and mutation endpoints is denied; unauthenticated authentication-exchange initiation shall not disclose session information or authorize changes.
 
@@ -142,7 +142,7 @@
 
 **RT-047** Verify success-empty and error-unavailable responses remain distinguishable to clients.
 
-**RT-TIME-001** Verify configurable defaults and elapsed-time bounds, including slow/trickling responses, authentication, IPC, retries, unavailable local service and repository, login success and no logout network wait. Verify immediate asynchronous reporting, single-flight reporting, bounded retry/backoff and pending resources, fresh inventory on recovery, and no deletion due to stale/prolonged closing thresholds. Use controlled clocks and isolated fault fixtures.
+**RT-TIME-001** Verify configurable defaults and elapsed-time bounds, including slow/trickling responses, authentication, IPC, retries, unavailable local service and repository, login success and no logout network wait. Verify immediate asynchronous reporting, single-flight reporting, bounded retry/backoff and pending resources, fresh inventory on recovery, and no deletion due to stale/prolonged closing thresholds. Use controlled clocks and isolated fault fixtures. Phase 5 verifies monotonic trickling frame cutoff, supervised HTTPS total deadline, finite worker saturation/independent local slots and bounded NSS failure. Verify actual vendor deployment, OS resource supervision, PAM deadline and reporter recovery in later phases.
 
 ## 8. PAM integration and user-facing presentation
 

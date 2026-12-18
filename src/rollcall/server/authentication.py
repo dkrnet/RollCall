@@ -5,20 +5,18 @@ Only this facade should be called by future request handlers; no handler should 
 reconciler authority contexts from untrusted fields or operate the storage adapter directly.
 """
 
-import ipaddress
 import math
-import re
 import secrets
 import threading
 import time
-from dataclasses import asdict, dataclass
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional
 
 from rollcall.common.auth_protocol import (
     AuthenticationError, Challenge, GENERATION_DIGEST, RequestClaim,
     fingerprint, hex_digest, identifier, payload_digest, uuid_id,
 )
 from rollcall.common.host_keys import CryptoPolicy, parse_public_key, verify_signature
+from rollcall.common.models import HostAttributes
 from rollcall.server.authorization import AttestedQuery, Authorizer, QuerySpec, authorized_sessions
 from rollcall.server.reconciliation import (
     Reconciler, RemovalScope, Report, ReporterScope, VerifiedInstance,
@@ -76,37 +74,6 @@ class ChallengeLedger:
             if entry is None or entry[1] <= self._clock():
                 raise AuthenticationError("Invalid or expired host proof")
             return entry[0], entry[2]
-
-
-@dataclass(frozen=True)
-class HostAttributes:
-    hostname: Optional[str] = None
-    fqdn: Optional[str] = None
-    addresses: Tuple[Tuple[str, str], ...] = ()
-
-    def __post_init__(self):
-        for value in (self.hostname, self.fqdn):
-            if value is not None:
-                identifier(value, maximum=256)
-        if type(self.addresses) is not tuple or len(self.addresses) > 128:
-            raise AuthenticationError("Invalid host address list")
-        for pair in self.addresses:
-            if type(pair) is not tuple or len(pair) != 2:
-                raise AuthenticationError("Invalid host address")
-            kind, address = pair
-            identifier(address, maximum=128)
-            try:
-                if kind == "ip":
-                    ipaddress.ip_address(address)
-                elif kind != "mac" or re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}", address) is None:
-                    raise ValueError
-            except ValueError:
-                raise AuthenticationError("Invalid host address") from None
-
-    def digest(self):
-        fields = asdict(self)
-        fields["addresses"] = sorted(set(self.addresses))
-        return payload_digest(fields)
 
 
 class CentralAuthority:
