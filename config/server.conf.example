@@ -1,0 +1,16 @@
+# RollCall development example; not a deployable service configuration.
+[server]
+data_directory = /var/lib/rollcall
+runtime_directory = /run/rollcall
+
+[groups]
+auditors = rollcall_auditors
+admins = rollcall_admins
+enrollment = rollcall_enrollment
+
+[timing]
+stale_host_seconds = 180
+prolonged_closing_seconds = 900
+
+[logging]
+level = INFO

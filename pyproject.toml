@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=80.9,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rollcall"
+dynamic = ["version"]
+description = "Distributed OS session tracking for Red Hat Enterprise Linux"
+readme = "README.md"
+requires-python = ">=3.9,<3.13"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+dependencies = []
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.4.2,<9"]
+
+[tool.setuptools.dynamic]
+version = {attr = "rollcall.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["rollcall*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+minversion = "8.4"
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'not host_integration'"
+markers = ["host_integration: separately authorized tests requiring a real RHEL host"]

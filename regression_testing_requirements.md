@@ -162,17 +162,17 @@
 
 ## 10. CI and acceptance
 
-**RT-060** The project shall provide a repeatable command for fast, unprivileged Python tests (planned: `python3 -m pytest -q`), documented once package/dependency choices are made.
+**RT-060** The project provides a repeatable command for fast, unprivileged Python tests (`python -m pytest -q` after installing the test extra in an isolated supported Python virtual environment), documented in README.md. Phase 1 tests verify package version, Python 3.9 syntax and source license headers, independent configuration defaults, overrides, invalid inputs, and explicit logging configuration. They do not establish that the corresponding runtime reporting, authorization or timing functionality is implemented.
 
 **RT-061** Tests shall run against Python 3.9, 3.10, 3.11 and 3.12 and, where feasible, RHEL 8/9 environments or suitable CI images. Validate the production runtime combinations specifically on RHEL 8.10 with Red Hat Python 3.12 and RHEL 9 with Red Hat Python 3.9; the source compatibility matrix is not a requirement to install every version on each RHEL release.
 
 **RT-062** All mandatory regression tests shall pass before merging implementation changes. No tests may be weakened merely to match a failing implementation.
 
-**RT-063** Separately marked privileged host integration tests may exercise real OS session sources and login integration in a controlled non-production environment; these shall never run implicitly in ordinary CI.
+**RT-063** Separately marked privileged host integration tests may exercise real OS session sources and login integration in a controlled non-production environment; these shall never run implicitly in ordinary CI. The host_integration marker is excluded by default from the pytest configuration; overriding it requires an explicitly authorized isolated environment.
 
 **RT-064** Every fixed security, ordering, or session-deletion defect shall add a regression case showing the failed scenario and corrected behavior.
 
-**RT-065** CI may initially be documentation-only while no executable code exists; add test jobs when code and dependencies are introduced. Do not claim passing tests that have not been run.
+**RT-065** CI uses the four-version Python matrix for ordinary test/build/import checks. Add isolated target-platform jobs when implementation and access permit. Do not claim passing tests that have not been run.
 
 ## 11. Functional requirements traceability
 

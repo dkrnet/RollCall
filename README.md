@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Initial design; no working application or RPMs exist yet. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation in progress; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -91,9 +91,26 @@ Server and client depend on the exact matching common version/release, not each 
 - [CONTRIBUTING.md](CONTRIBUTING.md): contribution workflow.
 - [SECURITY.md](SECURITY.md): vulnerability reporting and security deployment guidance.
 
+## Development foundation
+
+The current development package is split into `rollcall.common`, `rollcall.server` and `rollcall.client`. It has no third-party runtime dependencies or operational service/CLI entry points yet. The first version string, `0.1.0.dev0`, is a development placeholder, not an approved release version.
+
+Use a supported development interpreter (for example, `python3.12` below), never change the system Python default, and install development/test tools only in an isolated virtual environment:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install ".[test]"
+python -m pytest -q
+```
+
+The GitHub Actions workflow runs ordinary regression tests with each of Python 3.9, 3.10, 3.11 and 3.12. Tests marked `host_integration` are excluded by default; real host integration tests require a separately authorized, isolated RHEL environment.
+
+[Server](config/server.conf.example) and [client](config/client.conf.example) INI examples contain only approved defaults and are not runnable deployments. An explicit loader reads a trusted local file and validates settings without starting services, creating directories, or modifying PAM. Paths must be absolute, durations finite and positive (zero inventory jitter is allowed), jitter less than the interval, connection timeout no longer than the total report timeout, and initial retry no greater than the maximum. Unknown/duplicate settings and invalid values are rejected; configuration values are not included in validation errors. The client configuration fixes report concurrency to one; modal dialog configuration defaults to false. This is configuration only, not implemented reporting or graphical delivery. Later phases will add endpoint, credentials, storage schemas and permission checks, and enforce the timing settings in actual operations.
+
 ## Remaining design work
 
-The architectural baseline and distribution-specific Python runtime selections are approved. Red Hat's published availability and lifecycle policies establish the runtime targets; compatible dependencies must be verified before dependent implementation, and actual target-host validation follows during development. Schema, precise report order/generation fencing and administrative ordering boundary, verified host-instance/conflict handling, authentication/signing and delegation mechanics, API/local interface contracts, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
+The architectural baseline and distribution-specific Python runtime selections are approved and incorporated into the development foundation. Red Hat's published availability and lifecycle policies establish the runtime targets; compatible dependencies must be verified before dependent implementation, and actual target-host validation follows during development. Schema, precise report order/generation fencing and administrative ordering boundary, verified host-instance/conflict handling, authentication/signing and delegation mechanics, API/local interface contracts, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
 
 ## License
 

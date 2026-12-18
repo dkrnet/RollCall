@@ -24,13 +24,13 @@ Security issues should be reported privately as described in [SECURITY.md](SECUR
 
 ## Testing
 
-The planned default test runner is:
+The default test runner in the activated development virtual environment is:
 
 ```bash
-python3 -m pytest -q
+python -m pytest -q
 ```
 
-The project does not yet have runnable tests. Test commands will be finalized with the first implementation. The source and regression-test range is Python 3.9–3.12; deployment targets are Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9. Do not claim successful test execution unless it actually occurred.
+The source and regression-test range is Python 3.9–3.12; deployment targets are Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9. Follow the isolated development setup in README.md and run `python -m pytest -q` after installing the `test` extra. CI tests all four supported language versions. Tests marked `host_integration` are excluded by default and require explicit authorization and an isolated test host. Do not claim successful test execution unless it actually occurred.
 
 ## License
 
