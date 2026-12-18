@@ -15,7 +15,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | Decision | Proposed starting point | Gate |
 |---|---|---|
 | Python runtime and dependencies | **Approved:** Python 3.9–3.12 inclusive, aligned with Issues and ProvManager; verify deployment runtime availability, lifecycle and dependencies on both RHEL versions | Phase 1 |
-| OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
+| OS source and event detection | systemd-logind D-Bus; verify console, SSH, GDM, XRDP, closing and event coverage on both OS versions | Before committing architecture; phase 6 |
 | Central storage | SQLite with transactions, migrations, protected local storage and backups; validate concurrency and scale | Phase 2 |
 | Service and transport | Python central service, HTTPS REST, versioned schema | Phase 5; contract before phase 3 |
 | Host reporter | Python systemd-managed service, bounded single-flight reporting | Phase 7 |
@@ -25,7 +25,8 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 | Host and session keys | Authenticated stable host identity + verified boot ID + OS session ID; canonical user identity distinct from display username/UID | Phase 2 |
 | Ordering | Host-scoped ordered reporting generations/sequences, durable central ordering metadata, explicit restart/reboot fencing and snapshot observation boundary | Phase 3 |
 | Removal | Verified termination or absence from complete newer inventory; verified reboot reconciliation; attributed administrator override with reason/evidence; initially no age-only fallback | Phase 3 |
-| Login and query UX | PAM integration after successful authentication/session authorization; CLI with human and JSON output; verify graphical notification path | Phase 8/9 |
+| PAM integration | **Approved:** PAM session module for host lifecycle change reporting and login display in console, SSH, GDM and XRDP; bridge mechanism, stack placement, OS correlation and graphical delivery remain open | Phase 6/7/9 |
+| Login and query UX | CLI with human and JSON output; PAM terminal and graphical display after authentication/session authorization | Phase 8/9 |
 | Operational limits | Configurable deadlines, cadence, jitter, queue limits, stale and stuck labels | Phase 5/7/9 |
 | Packaging | Server/client RPMs, systemd, SELinux enforcing, dedicated service identity | Phase 10 |
 | Audit and deployment | Administrative/security audit retention, privacy, backup/restore, upgrade and rollback, supported scale and acceptance thresholds | Phase 10/11 |
@@ -34,7 +35,7 @@ Status: pending. Resolve the following before dependent implementation. Perform 
 
 - rollcalld: central authentication, authorization, validation, reconciliation, persistence and query service.
 - rollcall-report: local OS session discovery and host-initiated reporting.
-- rollcall-login: bounded best-effort login notification.
+- PAM session module (name TBD): lifecycle reporting and bounded best-effort login display; Python helpers may implement the underlying logic. Host reporter retains periodic inventory and OS state observation responsibilities.
 - rollcall: ordinary user, auditor and administrator CLI; permissions enforced centrally.
 
 ### Data and reconciliation design
@@ -82,10 +83,10 @@ Each phase is a focused development task with regression tests, a branch and pul
 | 4. Authentication and authorization | Pending | 1, identity gate; 2–3 for integration | Central identity adapters and policy enforcement, all human roles and host-scoped reporting; negative and cross-host tests pass |
 | 5. Central service | Pending | 3, 4, transport gate | Authenticated versioned API, input validation, deadlines, concurrency, diagnostics; simulated clients can report/query safely |
 | 6. Local OS session discovery | Pending | 1, OS source gate | Adapter and event observation; verify console, SSH, GDM, closing and failure semantics on RHEL 8/9 |
-| 7. Host reporting service | Pending | 5, 6 | Startup, individual changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
+| 7. Host reporting service | Pending | 5, 6 | Startup, PAM lifecycle notification intake, OS state changes, periodic full inventories, bounded retries and restart recovery; multi-host simulated outage tests pass |
 | 8. Command-line utility | Pending | 5, UX gate | Own/all queries, filters, host status, administrative removal, human/JSON output; authorization and unavailable/empty distinctions verified |
-| 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM and graphical/terminal reporting as applicable; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |
-| 10. Packaging and deployment | Pending | 7–9, deployment gate | RPMs, systemd, permissions, SELinux, install/upgrade/uninstall, backup/restore and rollback instructions; clean test installs on both platforms |
+| 9. Login integration | Pending | 7, 8, login identity/UX gate | PAM session module open/close lifecycle reporting and graphical/terminal display for console, SSH, GDM and XRDP; successful authentication unaffected by service failures or slow networks; failed authentication does not disclose data |
+| 10. Packaging and deployment | Pending | 7–9, deployment gate | RPMs, systemd, PAM service configuration and rollback, permissions, SELinux, install/upgrade/uninstall, backup/restore and rollback instructions; clean test installs on both platforms |
 | 11. System acceptance and initial release | Pending | 10 | Controlled multi-host RHEL 8/9 acceptance, complete regression suite, security review, documentation, release artifacts and approved version/tag |
 
 ## Phase execution workflow
@@ -102,7 +103,7 @@ Each phase is a focused development task with regression tests, a branch and pul
 ## Initial release acceptance checklist
 
 - [ ] All required functional and regression requirements implemented and traced to passing tests.
-- [ ] Actual RHEL 8 and 9 console, SSH and GDM coverage validated, including closing sessions.
+- [ ] Actual RHEL 8 and 9 console, SSH, GDM and XRDP coverage validated, including closing sessions.
 - [ ] Multiple users/hosts, all access roles, forged identities, cross-host reports and unauthorized queries tested.
 - [ ] Lost, duplicated, delayed, incomplete and reordered reports, reporter/central restart, host reboot and network interruption tested.
 - [ ] Persistent records and ordering survive restart; stale sessions remain visible; valid complete empty inventory reconciles correctly.
