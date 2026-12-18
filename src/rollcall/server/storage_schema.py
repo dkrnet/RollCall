@@ -2,7 +2,7 @@
 """Forward-only SQLite migrations, executed by the repository in a transaction."""
 
 APPLICATION_ID = int.from_bytes(b"RCLL", "big")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # SQL syntax is restricted to SQLite 3.24-compatible constructs.
 MIGRATIONS = {
@@ -84,6 +84,50 @@ MIGRATIONS = {
             last_report_us INTEGER NOT NULL CHECK(typeof(last_report_us) = 'integer'),
             last_complete_inventory_us INTEGER,
             CHECK(last_complete_inventory_us IS NULL OR last_complete_inventory_us <= last_report_us)
+        )""",
+    ),
+    2: (
+        """CREATE TABLE live_generations (
+            host_id TEXT NOT NULL, boot_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            PRIMARY KEY(host_id, boot_id),
+            FOREIGN KEY(host_id, boot_id, generation)
+                REFERENCES report_generations(host_id, boot_id, generation)
+        )""",
+        """CREATE TABLE report_receipts (
+            host_id TEXT NOT NULL, boot_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence > 0),
+            digest TEXT NOT NULL CHECK(length(digest) = 64),
+            PRIMARY KEY(host_id, boot_id, generation, sequence),
+            FOREIGN KEY(host_id, boot_id, generation)
+                REFERENCES report_generations(host_id, boot_id, generation)
+        )""",
+        """CREATE TABLE instance_reporting (
+            host_id TEXT NOT NULL, boot_id TEXT NOT NULL,
+            last_report_us INTEGER NOT NULL CHECK(typeof(last_report_us) = 'integer'),
+            last_complete_inventory_us INTEGER,
+            CHECK(last_complete_inventory_us IS NULL OR last_complete_inventory_us <= last_report_us),
+            PRIMARY KEY(host_id, boot_id),
+            FOREIGN KEY(host_id, boot_id) REFERENCES host_instances(host_id, boot_id)
+        )""",
+        """CREATE TABLE audit_operations (
+            operation_id INTEGER PRIMARY KEY,
+            host_id TEXT NOT NULL REFERENCES hosts(host_id),
+            action TEXT NOT NULL CHECK(action IN ('termination','inventory_absence','verified_boot','admin_override')),
+            at_us INTEGER NOT NULL CHECK(typeof(at_us) = 'integer'),
+            actor_username TEXT, actor_uid INTEGER, reason TEXT,
+            boot_id TEXT, prior_boot_id TEXT,
+            FOREIGN KEY(host_id, boot_id) REFERENCES host_instances(host_id, boot_id),
+            FOREIGN KEY(host_id, prior_boot_id) REFERENCES host_instances(host_id, boot_id),
+            CHECK((action = 'verified_boot' AND prior_boot_id IS NOT NULL AND boot_id IS NOT NULL)
+                  OR (action != 'verified_boot' AND prior_boot_id IS NULL)),
+            CHECK((action = 'admin_override' AND actor_username IS NOT NULL AND actor_uid IS NOT NULL
+                   AND reason IS NOT NULL) OR (action != 'admin_override' AND actor_username IS NULL
+                   AND actor_uid IS NULL AND reason IS NULL))
+        )""",
+        """CREATE TABLE audit_sessions (
+            operation_id INTEGER NOT NULL REFERENCES audit_operations(operation_id),
+            boot_id TEXT NOT NULL, session_id TEXT NOT NULL,
+            PRIMARY KEY(operation_id, boot_id, session_id)
         )""",
     ),
 }
