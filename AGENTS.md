@@ -116,3 +116,5 @@ Canonical user identity is the exact OS-established username and numeric UID pai
 Resolve elevated authorization only through repository-host NSS groups: configurable defaults rollcall_auditors, rollcall_admins and rollcall_enrollment. Require username/UID match, fail closed on elevated lookup failure, preserve authenticated own-read access, and enforce local-only privileged human writes.
 
 Implicit root administrative privileges apply only to kernel-verified repository-local UID 0 callers. Remote root attestations never confer implicit elevation or human write authority.
+
+No automatic age-based session removal in initial release. Administrative removal is repository-local, reasoned, audited and scoped to individual session, exact user/host or entire host; bulk operations require confirmation. Never terminate OS sessions. Newer authoritative observations may restore administratively removed records; older/replayed reports may not.
