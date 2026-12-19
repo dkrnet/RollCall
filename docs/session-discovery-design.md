@@ -1,7 +1,8 @@
 # Phase 6 — local OS session discovery and live-test procedure
 
-**Status:** implementation candidate; live RHEL 8.10 and RHEL 9 coverage has not
-been established. Phase 6 stays in progress pending the test matrix below.
+**Status:** Phase 6 standalone discovery implementation and required live
+session coverage validated on RHEL 8.10 and RHEL 9.8. The results and
+remaining opportunistic/host-reporting integration checks are recorded below.
 No central server, host enrollment, installed RPM, PAM change, login manager
 change, firewall change or persistent local inventory is needed to test this code.
 
@@ -266,13 +267,13 @@ coverage gaps, and sanitized observations (no real identities or addresses).
 
 | Case | RHEL 8.10 | RHEL 9 | Expected |
 |---|---|---|---|
-| Initial quiescent complete enumeration | Passed; owner compared list-sessions and show-session | Observed; exact local comparison pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
+| Initial quiescent complete enumeration | Passed; owner compared list-sessions and show-session | Passed; owner confirmed local loginctl comparison | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
 | Local console login/logout | Passed; concurrent different-user console sessions | Passed | Distinct row and establishment/verified absence |
-| SSH (noninteractive and terminal as configured) | Passed: interactive and noninteractive (owner confirmed) | Interactive passed; short-lived no-TTY captures observed, command confirmation pending | Appropriate service, origin/TTY where OS exposes them |
+| SSH (noninteractive and terminal as configured) | Passed: interactive and noninteractive (owner confirmed) | Passed: interactive and noninteractive (owner confirmed) | Appropriate service, origin/TTY where OS exposes them |
 | Concurrent SSH sessions, one user | Passed | Passed | Two distinct IDs, no aggregation |
 | SSH and graphical login for same user | Passed | Passed | Distinct sessions with correct type/service/TTY/display |
 | GDM (Wayland/X11 as configured), different users | Passed (Wayland; different users, lifecycle, switching) | Passed (Wayland; login/logout and different users) | Both OS-recognized sessions; no unsupported same-user concurrency required |
-| XRDP (per site's configuration), concurrent as supported | Passed (X11; different users, lifecycle and same-desktop reconnect confirmed) | Passed (X11; login/logout and different users); disconnect/reconnect confirmation pending | Correct session IDs, service/display and source fields |
+| XRDP (per site's configuration), concurrent as supported | Passed (X11; different users, lifecycle and same-desktop reconnect confirmed) | Passed (X11; different users, lifecycle and same-desktop reconnect confirmed) | Correct session IDs, service/display and source fields |
 | State/idle change | Passed | Passed | Signal hint if emitted; updated snapshot, no termination from idle/state |
 | Closing session (natural occurrence) | Passed | Passed | Remains visible until OS no longer recognizes it |
 | Rapid establishment/logout race | Passed: short-lived interactive and noninteractive SSH confirmed; safe GDM race recovery | Passed: short-lived SSH and safe incomplete GDM captures/recovery | Raced collection incomplete; later complete snapshot correct |
@@ -329,8 +330,8 @@ their rows, and the anonymized marker. Relevant findings:
   distinct IDs and username/UID pairs; both remained individually visible
   as the other session changed state or ended.
 - No-TTY short-lived SSH sessions passed through opening to verified
-  termination, without lingering rows. The output alone does not establish
-  whether these were noninteractive commands; owner confirmation is pending.
+  termination, without lingering rows. The owner subsequently confirmed
+  that noninteractive SSH was exercised on RHEL 9.
 - A GDM user session became online and idle, then active and no longer idle,
   retaining the same identity. The greeter also changed independently.
 - A pre-existing SSH session in closing remained present in every complete
@@ -348,14 +349,17 @@ their rows, and the anonymized marker. Relevant findings:
   Never mistake incomplete zero-row output for a true empty inventory.
 - XRDP coexistence and ordinary lifecycle were verified. Because unchanged
   disconnect/reconnect activity may emit no diagnostic records and logind
-  does not independently prove remote transport connectivity, confirm
-  locally whether reconnect restored the same existing desktop.
-- Exact raw identifier and property comparison to loginctl and the
-  reference Bash implementation, where available, remains a local check;
-  do not transmit those values.
+  does not independently prove remote transport connectivity, the owner
+  subsequently confirmed the XRDP disconnect/reconnect test restored the
+  same desktop.
+- The owner subsequently confirmed that the local RHEL 9 loginctl
+  comparison matched. This is an operator-reported comparison, not an
+  exhaustive independent automated assertion of all raw fields. Do not
+  transmit the raw values. No separate Bash-reference comparison result
+  was supplied.
 
-No raw logs or identities are retained here. The explicitly noted RHEL 9
-confirmations and opportunistic complete-empty test remain. The live
+No raw logs or identities are retained here. The opportunistic
+complete-empty test remains. The live
 evidence supports the Phase 6 RHEL 9 core discovery and safe recovery
 requirements but does not establish PAM behavior, reporter delivery, or
 actual deployment readiness.
@@ -438,10 +442,32 @@ the default timeout; extend the diagnostic timeout only as a controlled
 comparison if failures recur. Do not interpret this as authorization to
 relax product reporting deadlines.
 
-The core RHEL 8 live discovery coverage is now demonstrated. Keep Phase 6
-open pending the remaining RHEL 9 local confirmations, applicable checks,
-and assessment of the intermittent deadline behavior under activity.
-No raw logs or real session identifiers are retained in this repository.
+### Phase 6 exit assessment
+
+Required live discovery coverage is established on both approved targets:
+console, interactive/noninteractive SSH, GDM, XRDP, supported concurrency,
+state/idle changes, closing retention, and safe recovery after incomplete
+captures. The owner confirmed local loginctl agreement and same-desktop
+XRDP reconnect on both hosts. No OS coverage gap was identified. A
+separate Bash-reference comparison was not reported; keep it available
+as a supplementary local check where practical.
+
+Close the standalone discovery gate and retain the default five-second
+capture/wait bound. Two follow-ups remain explicitly tracked:
+- A complete zero-session inventory was not available on either live host;
+  the deterministic regression verifies it. Exercise it on a suitable
+  host when practical without changing normal login service behavior.
+- The initial five RHEL 8 deadlines during activity were recovered safely,
+  none appeared in the nine console records or 334 quiet follow-up
+  records, and their underlying cause is unknown. Observe and investigate
+  recurrence during Phase 7 host-reporting integration under session
+  activity; ensure bounded recovery and no false absence. This is not
+  evidence of zero failures under load, and does not change reporting or
+  timeout requirements.
+
+Phase 7 reporter delivery/reconciliation, Phase 9 PAM, and Phase 10/11
+deployment/production validation remain separate gates. No raw logs or
+real session identifiers are retained in this repository.
 
 ## Automated evidence and remaining work
 
@@ -455,6 +481,6 @@ failed vs successful empty inventory, event candidates, source restart/ID
 conflict, worker deadline, automatic anonymization of both diagnostic modes, stable
 watch/event aliases, preserved raw internal observations, and bounded alias
 exhaustion without raw fallback. CI must run all supported
-Python versions. Live RHEL package/ABI/signal/property/coverage tests and
-Phase 7 integration remain open; do not mark Phase 6 complete or proceed
-past its dependency gate until the required target-host results are available.
+Python versions. Required standalone live discovery coverage on both
+targets is now recorded above; continue the explicitly tracked optional
+and integration checks during subsequent phases.

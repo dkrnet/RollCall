@@ -1,6 +1,6 @@
 # RollCall Functional Requirements
 
-**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core and central transport are merged; local discovery is under review. The end-to-end operational service is not yet implemented.
+**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core and central transport are merged; local discovery implementation and required live coverage on both targets are validated. The end-to-end operational service is not yet implemented.
 
 This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. The roadmap assigns outstanding implementation decisions to gates. Requirement IDs are stable across this reorganization.
 
@@ -174,7 +174,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 9. Design decision register (remaining implementation gates and resolved items)
 
-**OPEN-001** **Selected; implementation under review and live validation outstanding (Phase 6/9).** Phase 6 implements [local discovery](docs/session-discovery-design.md) using the existing vendor sd-bus library, typed read-only logind collection, explicit completeness and signal hints. Validate enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9 with the non-invasive diagnostic; resolve coverage gaps before progressing to dependent reporting and release. PAM validation remains Phase 9.
+**OPEN-001** **Selected; standalone discovery implemented and live validated (Phase 6); reporting and PAM integration outstanding (Phases 7/9).** Phase 6 implements [local discovery](docs/session-discovery-design.md) using the existing vendor sd-bus library, typed read-only logind collection, explicit completeness and signal hints. Required SSH/console/GDM/XRDP enumeration and event coverage was demonstrated on RHEL 8.10 and RHEL 9.8, with owner-confirmed loginctl comparison. Resolve any newly identified coverage gaps before release. Intermittent RHEL 8 discovery deadlines under activity remain a reporting-integration follow-up; opportunistic live complete-empty observation remains open. PAM validation remains Phase 9.
 
 **OPEN-002** **Architecture selected; integration outstanding (Phases 7–11).** HTTPS REST/JSON with TLS validation, SSH-host-key challenge-response, local enrollment and trusted read-only user attestation are approved. Phase 4 [defines](docs/authentication-design.md) domain-separated single-use host signatures, vendor-packaged cryptography, bounded expiring challenges without bearer tokens, local trusted key management and read-only attestation/query binding. Phase 5 defines the versioned [HTTPS and local API](docs/transport-design.md), approved vendor Apache/mod_wsgi, bounded transports and separate proxy/local IPC. Privileged signer delegation, actual TLS deployment, socket permissions and real platform verification remain Phase 7/9/10/11 gates.
 
