@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Readable presentation of already-anonymized discovery diagnostics."""
+"""Readable presentation of projected discovery diagnostics."""
 
 
 def _cell(value):
-    return "-" if value is None else str(value)
+    if value is None:
+        return "-"
+    # Raw local diagnostics may include unexpected OS strings. Escape
+    # non-ASCII/nonprinting characters rather than emit terminal controls
+    # or invisible direction/formatting characters.
+    return "".join(ch if " " <= ch <= "~" else ascii(ch)[1:-1] for ch in str(value))
 
 
 def _yes_no(value):
@@ -34,16 +39,17 @@ def _session_cells(row):
 
 
 def render_table(data):
-    """Render only the privacy-projected diagnostic; never take raw OS rows.
+    """Render the explicit diagnostic projection; never take raw OS rows.
 
-    The concise view intentionally omits exact per-field verification aliases
-    and leader aliases; the usual JSON output has the full diagnostic schema.
-    No escape sequences, screen clearing, localization, or terminal dependency.
+    The concise view intentionally omits verification times and leaders;
+    root-only local comparison can display the selected raw OS values.
+    No terminal control sequences, clearing, or terminal dependency.
     """
-    if data.get("anonymized") is not True:
-        raise ValueError("Table rendering requires anonymized diagnostic data")
+    if type(data.get("anonymized")) is not bool:
+        raise ValueError("Table rendering requires an explicit privacy marker")
+    privacy = "Anonymized" if data["anonymized"] else "UNREDACTED (sensitive; keep local)"
     if not data["complete"]:
-        lines = ["Anonymized | INCOMPLETE (" + data["failure"] + ")"]
+        lines = [privacy + " | INCOMPLETE (" + _cell(data["failure"]) + ")"]
         if "observed_count" in data:
             count = data["observed_count"]
             lines[0] += f" | {count} row{'s' if count != 1 else ''} observed (not an authoritative inventory)"
@@ -51,16 +57,16 @@ def render_table(data):
             return lines[0] + " | No inventory available"
     else:
         count = data["observed_count"]
-        lines = [f"Anonymized | Complete | {count} session{'s' if count != 1 else ''}"]
+        lines = [f"{privacy} | Complete | {count} session{'s' if count != 1 else ''}"]
 
     counts = data["event_counts"]
     if data["changes_reliable"]:
-        summary = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items()))
+        summary = ", ".join(f"{count} {_cell(kind)}" for kind, count in sorted(counts.items()))
         lines.append("Events: " + (summary or "none"))
     else:
         lines.append("Events: not comparable (initial, incomplete or resynchronizing capture)")
     if data["signal_hints"] or data["signal_triggered"]:
-        lines.append("Signals: " + (", ".join(data["signal_hints"]) or "triggered"))
+        lines.append("Signals: " + (", ".join(_cell(hint) for hint in data["signal_hints"]) or "triggered"))
 
     if "sessions" in data:
         rows = [_session_cells(row) for row in data["sessions"]]
@@ -82,12 +88,12 @@ def render_table(data):
         lines.append("No rows available; absence is not verified.")
 
     for event in data.get("events", []):
-        detail = f"{event['kind']}: {event['session_id']}"
+        detail = f"{_cell(event['kind'])}: {_cell(event['session_id'])}"
         if event["verified_absence"]:
             detail += " (verified absence)"
         elif event["observation"] is not None:
             state = event["observation"]["os_state"]
             if state is not None:
-                detail += f" ({state})"
+                detail += f" ({_cell(state)})"
         lines.append(detail)
     return "\n".join(lines)

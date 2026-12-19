@@ -191,20 +191,34 @@ captures because a changing OS inventory need not retain identical row
 positions. Additional service, type, state, class, display, origin and
 idle columns follow the standard five, plus
 an explicit completeness indicator, signals, and event/verified-absence
-summary. A dash means a value is unavailable. Origin shows an anonymized
-address/host if available, otherwise a local/remote indicator if known.
-The table deliberately omits timestamp and process-ID aliases; use the
-default JSON format for the complete diagnostic schema. No terminal
-clearing or cursor controls are used, so the table can also be redirected
-to a file. A failed zero-row capture is never displayed as an empty
-success. Root remains required for individual details. All identifiers
-remain anonymized; do not expect placeholders to literally match
-loginctl's raw identifiers. Compare session counts, user/UID groupings,
-service/class/terminal/display presence, and observed actions locally.
-The table alone cannot prove exact raw identifier equality.
+summary. A dash means a value is unavailable. Origin shows an address/host
+if available (anonymized by default), otherwise a local/remote indicator
+if known. The table deliberately omits timestamps and process IDs; use
+the default JSON format for the complete diagnostic schema. Nonprinting
+and non-ASCII characters are escaped for safe terminal display. No
+terminal clearing or cursor controls are used. A failed zero-row capture
+is never displayed as an empty success. Root remains required for
+individual details.
+
+For exact local comparison, an authorized root operator may explicitly
+disable anonymization in either format. For example:
+
+```bash
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --table --no-anonymize --watch 300 --changes-only
+```
+
+This prints the original OS session ID, numeric UID, username, seat,
+TTY, and other table values. Compare against `loginctl list-sessions`
+and, where necessary, `loginctl show-session SESSION_ID` locally. The
+explicit switch is root-only even in aggregate mode. It warns once to
+stderr, labels every table capture UNREDACTED, and sets anonymized=false
+in JSON. Do not redirect or transfer unredacted output for sharing; omit
+`--no-anonymize` in a separate invocation to collect the anonymized
+diagnostic. No persistent configuration changes or credentials/source
+epochs are exposed.
 
 Detailed output replaces the aggregate categories with individual sessions
-and event candidates, automatically anonymized. Identifiers (including names,
+and event candidates, automatically anonymized by default. Identifiers (including names,
 UIDs, session IDs, remote hostnames, IPv4/IPv6 addresses, terminals, displays,
 seats, process IDs and absolute timestamps) are replaced with typed string
 placeholders such as user-001, uid-001, session-001, host-001, ipv4-001,
@@ -220,10 +234,11 @@ or durations. Placeholders are not real OS IDs or report-schema values.
 
 The mappings are held only in process memory, are never printed, and are
 bounded; on exhaustion the diagnostic returns a safe
-diagnostic_privacy_limit failure and exits 2. There is no raw-output flag.
-The internal discovery worker's private pipe and programmatic model retain
+diagnostic_privacy_limit failure and exits 2; no automatic fallback to
+unredacted output. Only an explicit local root invocation with
+`--no-anonymize` selects the alternate projection. The internal discovery worker's private pipe and programmatic model retain
 exact OS values for authoritative reporting; do not run that worker directly
-for shareable diagnostics. Broker/machine/boot IDs are not printed. The output
+for shareable diagnostics. Broker/machine/boot IDs are not printed. Even the anonymized output
 still reveals counts, session categories, and relationships, and is not a
 guarantee against inference; follow the site's security and air-gap export
 policy. Do not upload raw live inventories, loginctl output or privileged

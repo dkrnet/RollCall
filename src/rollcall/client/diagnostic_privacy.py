@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Anonymize the standalone discovery diagnostic, not authoritative reports."""
+"""Privacy projections for standalone discovery diagnostics, not authoritative reports."""
 import ipaddress
 
 # Preserve only known diagnostic categories; arbitrary OS strings can contain
@@ -30,6 +30,8 @@ class DiagnosticAliases:
     Never persist mappings or expose the originals. Explicit projection keeps
     newly added model fields private until deliberately classified here.
     """
+
+    anonymized = True
 
     def __init__(self, limit=_MAX_ALIASES):
         self._groups = {}
@@ -106,3 +108,19 @@ class DiagnosticAliases:
             "observation": None if event.observation is None else self.observation(event.observation),
             "verified_absence": event.verified_absence,
         }
+
+
+class LocalDiagnosticValues(DiagnosticAliases):
+    """Explicitly requested, root-authorized local comparison of OS values.
+
+    Reuse the allowlisted field projection, never serialize the whole
+    authoritative inventory (in particular its source epoch).
+    """
+
+    anonymized = False
+
+    def alias(self, category, value):
+        return value
+
+    def origin(self, value):
+        return value

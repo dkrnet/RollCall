@@ -166,7 +166,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-073** Newer accepted state shall not be overwritten by older reports after delays, restarts, retries, or reconnects.
 
-**FR-074** Operational health shall distinguish hosts with zero sessions from hosts that are not reporting. Diagnostic information should include latest report/inventory, validation failures, and reconciliation outcomes without exposing unnecessary personal data. Standalone local session-discovery test output shall automatically anonymize identifiable information for troubleshooting without changing authoritative reports or authorized session listings.
+**FR-074** Operational health shall distinguish hosts with zero sessions from hosts that are not reporting. Diagnostic information should include latest report/inventory, validation failures, and reconciliation outcomes without exposing unnecessary personal data. Standalone local session-discovery test output shall automatically anonymize identifiable information by default for troubleshooting without changing authoritative reports or authorized session listings. An explicit root-only local diagnostic option may disable anonymization for on-host comparison, with a clear sensitive-output warning; never use it for exported diagnostics.
 
 **FR-TIME-001** Login display is best effort with a configurable end-to-end deadline defaulting to 2 seconds. Login/logout must succeed independently of RollCall availability. Logout shall not wait for network communication. If session information is unavailable, provide a brief login notification where feasible within the deadline. Reporting shall be asynchronous. Staleness and prolonged closing thresholds are informational only and shall never cause removal.
 

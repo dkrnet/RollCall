@@ -7,7 +7,7 @@ import os
 import socket
 import subprocess
 import unittest
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from dataclasses import asdict, replace
 from unittest.mock import patch
 
@@ -527,6 +527,97 @@ class DiagnosticPrivacyTests(unittest.TestCase):
                 discovery.main(["--details", "--table"])
             self.assertEqual(error.exception.code, 2)
             discover_mock.assert_not_called()
+
+    def raw_cli(self, inventory, *args):
+        with patch.object(discovery, "discover", return_value=inventory), patch.object(
+                discovery.os, "geteuid", return_value=0), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = discovery.main(["--no-anonymize", *args])
+        self.assertIn("WARNING: unredacted diagnostic", err.getvalue())
+        return code, out.getvalue()
+
+    def test_raw_opt_out_is_root_only_in_all_formats(self):
+        for args in ([], ["--table"], ["--details"], ["--details", "--table", "--watch", "1"]):
+            with self.subTest(args=args), patch.object(discovery.os, "geteuid", return_value=1000), patch.object(
+                    discovery, "discover") as discover_mock, patch("sys.stderr", new=io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as error:
+                    discovery.main(["--no-anonymize", *args])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("--no-anonymize requires local root", err.getvalue())
+                discover_mock.assert_not_called()
+
+    def test_raw_json_values_are_exact_and_default_still_anonymized(self):
+        inventory = self.fixture()
+        original = asdict(inventory)
+        code, output = self.raw_cli(inventory, "--details")
+        data = json.loads(output)
+        self.assertEqual(code, 0)
+        self.assertIs(data["anonymized"], False)
+        self.assertEqual(data["sessions"], list(original["sessions"]))
+        self.assertIsInstance(data["sessions"][0]["observation"]["uid"], int)
+        self.assertNotIn(EPOCH[0], output)
+        self.assertNotIn(EPOCH[1], output)
+        self.assertEqual(asdict(inventory), original)
+        code, summary = self.raw_cli(inventory)
+        self.assertEqual(code, 0)
+        self.assertIs(json.loads(summary)["anonymized"], False)
+        self.assertIn("private-service", summary)
+        self.assertNotIn("private-user", summary)
+        code, default = self.cli(inventory, "--details")
+        self.assertEqual(code, 0)
+        self.assertIs(default["anonymized"], True)
+        self.assert_private(default)
+
+    def test_raw_table_matches_local_columns_and_escapes_controls(self):
+        inventory = self.fixture()
+        first = inventory.sessions[0]
+        transformed = replace(first, observation=replace(first.observation,
+                              username="fixture\u202euser", os_state="state\u009b29m"))
+        inventory = replace(inventory, sessions=(transformed, *inventory.sessions[1:]))
+        code, output = self.raw_cli(inventory, "--details", "--table")
+        self.assertEqual(code, 0)
+        self.assertIn("UNREDACTED (sensitive; keep local) | Complete | 3 sessions", output)
+        self.assertEqual(output.splitlines()[2].split()[:5], ["SESSION", "UID", "USER", "SEAT", "TTY"])
+        self.assertIn("private-session-a", output)
+        self.assertIn("57891", output)
+        self.assertIn("192.0.2.89", output)
+        self.assertIn("2001:db8::89", output)
+        self.assertIn("private-seat", output)
+        self.assertIn("private-tty", output)
+        self.assertIn("private-display", output)
+        self.assertIn("fixture\\u202euser", output)
+        self.assertIn("state\\x9b29m", output)
+        self.assertNotIn("\u202e", output)
+        self.assertNotIn("\u009b", output)
+        self.assertNotIn(EPOCH[0], output)
+        self.assertNotIn("1234567890123456", output)
+        code, failed = self.raw_cli(Inventory(False, failure="deadline"), "--table")
+        self.assertEqual(code, 2)
+        self.assertIn("UNREDACTED (sensitive; keep local) | INCOMPLETE (deadline)", failed)
+        self.assertNotIn("No sessions.", failed)
+
+    def test_raw_watch_events_retain_actual_ids(self):
+        before = self.fixture()
+        after = replace(before, sessions=before.sessions[1:], triggered=True,
+                        signals=("session_removed",))
+        captures = (before, before, after)
+        now = [0.0]
+        calls = []
+
+        def discover_once(**kwargs):
+            index = len(calls)
+            calls.append(kwargs)
+            now[0] = 10.0 if index == len(captures) - 1 else now[0] + 0.5
+            return captures[index]
+
+        with patch.object(discovery, "discover", side_effect=discover_once), patch.object(
+                discovery.os, "geteuid", return_value=0), patch.object(discovery.time, "monotonic", side_effect=lambda: now[0]), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(discovery.main(["--details", "--table", "--no-anonymize",
+                                             "--watch", "10", "--changes-only"]), 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(out.getvalue().count("UNREDACTED"), 2)
+        self.assertIn("terminated: private-session-a (verified absence)", out.getvalue())
+        self.assertIn("Signals: session_removed", out.getvalue())
+        self.assertEqual(err.getvalue().count("WARNING"), 1)
 
     def test_alias_exhaustion_stops_without_raw_fallback(self):
         with patch.object(discovery, "DiagnosticAliases", return_value=DiagnosticAliases(limit=1)):
