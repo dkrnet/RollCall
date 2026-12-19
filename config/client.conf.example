@@ -1,8 +1,14 @@
 # RollCall development example; not a deployable service configuration.
 [client]
 runtime_directory = /run/rollcall
+# Set all three after repository-local enrollment (no automatic enrollment).
+# repository_origin = https://repository.example.test
+# host_id = 00000000-0000-4000-8000-000000000001
+# key_path = /etc/ssh/ssh_host_rsa_key
+# ca_file = /etc/pki/tls/certs/rollcall-ca.pem
 
 [reporting]
+discovery_timeout_seconds = 5
 inventory_interval_seconds = 60
 inventory_jitter_seconds = 10
 connection_timeout_seconds = 2

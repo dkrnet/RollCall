@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter implementation candidate; no production deployment, PAM integration or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -36,11 +36,35 @@ Participating RHEL host
   rollcall-admin (repository host)  --> protected local server interface
 ```
 
-Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Required live session-discovery coverage has been demonstrated on both targets, with opportunistic complete-empty and intermittent RHEL 8 deadline follow-up tracked for later integration. Privileged client/PAM integration, installed Apache/systemd configuration and packaging remain later phases.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Required live session-discovery coverage has been demonstrated on both targets, with opportunistic complete-empty and intermittent RHEL 8 deadline follow-up tracked for later integration. Phase 7 [host reporting design](docs/host-reporting-design.md) integrates local discovery with signed HTTPS generation/report delivery, bounded retries, periodic complete inventories, and local lifecycle hints. PAM integration, installed Apache/systemd configuration and packaging remain later phases.
 
 Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
 Session records are removed only on verified termination, absence from a newer complete authoritative inventory, verified reboot (prior-boot sessions), or an authorized audited repository-local override. Administrative removal never terminates the actual OS session; a newer authoritative observation may restore a record. No age-based removal is supported in the initial release.
+
+## Host reporter development service
+
+The Phase 7 foreground reporter is intended for an explicitly enrolled host
+and an already configured isolated repository HTTPS endpoint. It does not
+automatically enroll, configure Apache/PAM, install service units or open
+firewall ports. To prepare for later live integration, use a reviewed root-owned
+checkout or installed package, set the repository HTTPS origin, assigned host
+UUID, private key path and optional CA in a protected root-owned
+`/etc/rollcall/client.conf` (see `config/client.conf.example`), and provision
+the root-owned `/run/rollcall` runtime directory. Use system CA trust or a
+protected explicit CA file. From a trusted Python installation:
+
+```bash
+# RHEL 8.10; on RHEL 9 use /usr/bin/python3.9
+sudo /usr/bin/python3.12 -m rollcall.client.reporter --config /etc/rollcall/client.conf
+```
+
+The reporter holds an exclusive local runtime lock, logs only fixed operational
+categories and has no persistent local session database. Root may signal its
+main PID with SIGUSR1 to request an immediate OS re-observation; the signal
+does not assert any login or logout. Do not change PAM stacks for this test.
+See the design for recovery rules and live integration limitations.
+The systemd unit/interpreter installation and PAM sender are later phases.
 
 ## Authentication and access
 
