@@ -90,6 +90,8 @@ watch duration to skip unchanged successful snapshots while retaining the
 initial inventory, events, signal hints, failures and recovery. Use
 `--details --table --watch 120 --changes-only` for a readable, aligned
 session listing and event summary when comparing with loginctl locally.
+Its first five columns match `loginctl list-sessions` (SESSION, UID,
+USER, SEAT, TTY), and rows retain the native logind enumeration order.
 JSON remains the default for diagnostic logs. The table is anonymous too;
 compare counts, relationships and session properties without exporting the
 real OS identifiers. No service or PAM configuration is modified. See the [full diagnostic instructions and required RHEL test

@@ -182,8 +182,14 @@ checkout (use /usr/bin/python3.9 on RHEL 9):
 PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --table --watch 300 --changes-only
 ```
 
-This prints an aligned, plain-text table of session, username, UID, seat,
-TTY, service, type, state, class, display, origin and idle status, plus
+This prints an aligned, plain-text table with the same leading columns
+as `loginctl list-sessions` on the systemd 239 and 252 baselines:
+SESSION, UID, USER, SEAT, TTY. The first two columns are right-aligned.
+Rows retain the native ListSessions enumeration order; a change of list
+order alone is not a membership change or session event. Compare nearby
+captures because a changing OS inventory need not retain identical row
+positions. Additional service, type, state, class, display, origin and
+idle columns follow the standard five, plus
 an explicit completeness indicator, signals, and event/verified-absence
 summary. A dash means a value is unavailable. Origin shows an anonymized
 address/host if available, otherwise a local/remote indicator if known.

@@ -10,13 +10,14 @@ def _yes_no(value):
     return "-" if value is None else ("yes" if value else "no")
 
 
-def _columns(headers, rows):
+def _columns(headers, rows, *, right_align=()):
     rows = [tuple(_cell(value) for value in row) for row in rows]
     widths = [max(len(header), max((len(row[index]) for row in rows), default=0))
               for index, header in enumerate(headers)]
 
     def line(row):
-        return "  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip()
+        return "  ".join(value.rjust(width) if index in right_align else value.ljust(width)
+                         for index, (value, width) in enumerate(zip(row, widths))).rstrip()
 
     return [line(headers), *(line(row) for row in rows)]
 
@@ -26,7 +27,7 @@ def _session_cells(row):
     origin = obs["remote_address"] or obs["remote_host"]
     if origin is None:
         origin = {True: "remote", False: "local", None: None}[row["remote"]]
-    return (obs["session_id"], obs["username"], obs["uid"], row["seat"],
+    return (obs["session_id"], obs["uid"], obs["username"], row["seat"],
             obs["terminal"], obs["login_service"], obs["session_type"],
             obs["os_state"], row["session_class"], obs["display"], origin,
             _yes_no(obs["idle_hint"]))
@@ -63,14 +64,18 @@ def render_table(data):
 
     if "sessions" in data:
         rows = [_session_cells(row) for row in data["sessions"]]
-        headers = ("SESSION", "USER", "UID", "SEAT", "TTY", "SERVICE", "TYPE",
+        # First five columns match loginctl list-sessions on the RHEL
+        # 8/9 systemd baselines; RollCall-specific fields follow them.
+        headers = ("SESSION", "UID", "USER", "SEAT", "TTY", "SERVICE", "TYPE",
                    "STATE", "CLASS", "DISPLAY", "ORIGIN", "IDLE")
+        right_align = (0, 1)
     else:
         rows = [(row["service"], row["type"], row["state"], row["class"], row["count"])
                 for row in data["categories"]]
         headers = ("SERVICE", "TYPE", "STATE", "CLASS", "COUNT")
+        right_align = ()
     if rows:
-        lines.extend(_columns(headers, rows))
+        lines.extend(_columns(headers, rows, right_align=right_align))
     elif data["complete"]:
         lines.append("No sessions.")
     else:
