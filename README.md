@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 local discovery under review; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -36,7 +36,7 @@ Participating RHEL host
   rollcall-admin (repository host)  --> protected local server interface
 ```
 
-Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Target-host coverage is still unverified. Privileged client/PAM integration, installed Apache/systemd configuration and packaging remain later phases.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Required live session-discovery coverage has been demonstrated on both targets, with opportunistic complete-empty and intermittent RHEL 8 deadline follow-up tracked for later integration. Privileged client/PAM integration, installed Apache/systemd configuration and packaging remain later phases.
 
 Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
@@ -100,7 +100,7 @@ output for sharing, subject to local export policy. No service or PAM
 configuration is modified. See the [full diagnostic instructions and required RHEL test
 checklist](docs/session-discovery-design.md). Counts and recognized session
 categories remain visible; share only as permitted by local security policy.
-Phase 6 is not complete until both targets have been tested.
+Both targets have now been tested; see the documented live results and follow-ups.
 
 ## Planned deployment
 
