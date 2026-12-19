@@ -114,6 +114,19 @@ class CollectionTests(unittest.TestCase):
                         inventory.observations, complete=True)
         report.validate(10000)
 
+    def test_collection_preserves_native_list_order_without_order_race(self):
+        # Deliberately not lexical order; a different listing order on
+        # recheck is not a session membership change.
+        rows = (listed("20"), listed("3", "alice", 1001), listed("1"))
+        inventory = capture(FakeBus(rows, second=tuple(reversed(rows))))
+        self.assertTrue(inventory.complete)
+        self.assertEqual([o.session_id for o in inventory.observations],
+                         [row.session_id for row in rows])
+        reordered = capture(FakeBus(tuple(reversed(rows))))
+        delta = changes_between(inventory, reordered)
+        self.assertTrue(delta.reliable)
+        self.assertEqual(delta.events, ())
+
     def test_unknown_properties_remain_unknown_not_invented(self):
         row = listed("7")
         source = {"Id": "7", "Name": "dave", "User": (1000, "/user/fixture")}
@@ -430,14 +443,15 @@ class DiagnosticPrivacyTests(unittest.TestCase):
         lines = output.splitlines()
         self.assertEqual(lines[0], "Anonymized | Complete | 3 sessions")
         self.assertEqual(lines[1], "Events: not comparable (initial, incomplete or resynchronizing capture)")
-        self.assertEqual(lines[2].split(), ["SESSION", "USER", "UID", "SEAT", "TTY",
+        self.assertEqual(lines[2].split(), ["SESSION", "UID", "USER", "SEAT", "TTY",
                                              "SERVICE", "TYPE", "STATE", "CLASS", "DISPLAY",
                                              "ORIGIN", "IDLE"])
         a, b, c = [line.split() for line in lines[3:]]
-        self.assertEqual(a[1], b[1])
-        self.assertNotEqual(a[2], b[2])
-        self.assertEqual(a[2], c[2])
-        self.assertNotEqual(a[1], c[1])
+        self.assertEqual(a[2], b[2])
+        self.assertNotEqual(a[1], b[1])
+        self.assertEqual(a[1], c[1])
+        self.assertNotEqual(a[2], c[2])
+        self.assertTrue(lines[2].startswith("    SESSION      UID  USER"))
         self.assertEqual(a[10], "ipv4-001")
         self.assertEqual(b[10], "ipv6-001")
         self.assertEqual(c[10], "host-001")

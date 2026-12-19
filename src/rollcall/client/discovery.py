@@ -172,9 +172,11 @@ def collect(bus, deadline, *, wait=0, clock=lambda: time.time_ns() // 1000):
         source_count = bus.source_changes
         epoch = bus.epoch()
         first = _list_map(bus.list_sessions(epoch[1]))
-        for session_id in sorted(first):
+        # Retain ListSessions enumeration order (as loginctl does) to
+        # simplify side-by-side diagnostics. Membership comparison is
+        # order-independent, and event candidates remain ID-correlated.
+        for row in first.values():
             deadline.remaining()
-            row = first[session_id]
             try:
                 properties = bus.properties(epoch[1], row.path)
                 sessions.append(normalize(row, properties, clock()))
