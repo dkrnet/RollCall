@@ -222,18 +222,18 @@ coverage gaps, and sanitized observations (no real identities or addresses).
 
 | Case | RHEL 8.10 | RHEL 9 | Expected |
 |---|---|---|---|
-| Initial quiescent complete enumeration | Pending | Pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
-| Local console login/logout | Pending | Pending | Distinct row and establishment/verified absence |
-| SSH (noninteractive and terminal as configured) | Pending | Pending | Appropriate service, origin/TTY where OS exposes them |
-| Concurrent SSH sessions, one user | Pending | Pending | Two distinct IDs, no aggregation |
-| SSH and graphical login for same user | Pending | Pending | Distinct sessions with correct type/service/TTY/display |
-| GDM (Wayland/X11 as configured), different users | Pending | Pending | Both OS-recognized sessions; no unsupported same-user concurrency required |
-| XRDP (per site's configuration), concurrent as supported | Pending | Pending | Correct session IDs, service/display and source fields |
-| State/idle change | Pending | Pending | Signal hint if emitted; updated snapshot, no termination from idle/state |
-| Closing session (natural occurrence) | Pending | Pending | Remains visible until OS no longer recognizes it |
-| Rapid establishment/logout race | Pending | Pending | Raced collection incomplete; later complete snapshot correct |
-| Successful empty inventory when available | Pending | Pending | complete=true and zero rows (some hosts always have sessions; observe if possible without disrupting test host) |
-| Observe missed signal or start watcher after login | Pending | Pending | Periodic collection recovers OS-recognized records |
+| Initial quiescent complete enumeration | Pending | Observed; exact local comparison pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
+| Local console login/logout | Pending | Passed | Distinct row and establishment/verified absence |
+| SSH (noninteractive and terminal as configured) | Pending | Interactive passed; short-lived no-TTY captures observed, command confirmation pending | Appropriate service, origin/TTY where OS exposes them |
+| Concurrent SSH sessions, one user | Pending | Passed | Two distinct IDs, no aggregation |
+| SSH and graphical login for same user | Pending | Passed | Distinct sessions with correct type/service/TTY/display |
+| GDM (Wayland/X11 as configured), different users | Pending | Passed (Wayland; login/logout and different users) | Both OS-recognized sessions; no unsupported same-user concurrency required |
+| XRDP (per site's configuration), concurrent as supported | Pending | Passed (X11; login/logout and different users); disconnect/reconnect confirmation pending | Correct session IDs, service/display and source fields |
+| State/idle change | Pending | Passed | Signal hint if emitted; updated snapshot, no termination from idle/state |
+| Closing session (natural occurrence) | Pending | Passed | Remains visible until OS no longer recognizes it |
+| Rapid establishment/logout race | Pending | Passed: short-lived SSH and safe incomplete GDM captures/recovery | Raced collection incomplete; later complete snapshot correct |
+| Successful empty inventory when available | Pending | Not observed (greeter/closing sessions remain) | complete=true and zero rows (some hosts always have sessions; observe if possible without disrupting test host) |
+| Observe missed signal or start watcher after login | Pending | Passed (initial inventory and polling without signal hints) | Periodic collection recovers OS-recognized records |
 
 A failed/partial enumeration and source restart are exercised in isolated
 regressions; do not intentionally disable a live logind or D-Bus service to
@@ -265,15 +265,57 @@ login/logout. Both single captures were complete. In the watch run:
   and available origin/display fields. The greeter is distinguishable by
   session class and service; it is not an authenticated interactive user.
 
-This is preliminary positive evidence for RHEL 9 basic enumeration,
-SSH and console lifecycle events, same-user concurrency, mixed graphical
-and SSH sessions and state/attribute changes. It does not establish raw
-field equality against loginctl, GDM concurrency across different users,
-XRDP lifecycle/concurrency, natural closing, or all other matrix cases.
-The exact RHEL minor release and package versions were not supplied.
-RHEL 8.10 results remain pending. The trailing deadline could be related
-to the shortened final observation budget; repeat the test to verify.
-Keep the Phase 6 exit gate open.
+### Follow-up live results — RHEL 9.8
+
+Owner-provided environment information:
+
+- Red Hat Enterprise Linux 9.8 (Plow), x86_64.
+- `systemd-252-67.el9_8.6.x86_64` and `systemd-libs-252-67.el9_8.6.x86_64`.
+- `python3-3.9.25-7.el9_8.6.x86_64`, providing /usr/bin/python3.9.
+
+The anonymized changes-only watch output contained 38 emitted records (36
+complete, two incomplete); these are printed records, not the total number
+of captures. It contained nine establishment candidates, 21 change
+candidates, and ten termination candidates, all ten with verified absence.
+All printed inventories had distinct session IDs, counts consistent with
+their rows, and the anonymized marker. Relevant findings:
+
+- Both GDM Wayland and XRDP X11 user sessions were established and terminated
+  reliably. In each mechanism two different users' sessions coexisted with
+  distinct IDs and username/UID pairs; both remained individually visible
+  as the other session changed state or ended.
+- No-TTY short-lived SSH sessions passed through opening to verified
+  termination, without lingering rows. The output alone does not establish
+  whether these were noninteractive commands; owner confirmation is pending.
+- A GDM user session became online and idle, then active and no longer idle,
+  retaining the same identity. The greeter also changed independently.
+- A pre-existing SSH session in closing remained present in every complete
+  printed inventory, correctly distinct from a same-account active SSH
+  session. Other GDM and XRDP sessions entered closing and were retained
+  until verified absence. The persistent closing-state case was therefore
+  observed without intentionally disrupting cleanup.
+- Two membership/property-race captures during GDM transitions returned
+  incomplete/inconsistent with zero rows and no events; the next complete
+  captures re-established the inventory with changes_reliable=false and
+  no false terminations. No deadline failures appeared in the printed run.
+- There was no complete empty capture. A greeter and the persistent
+  closing session prevented the zero-session check in this run; when a
+  normal test host permits it, observe a complete zero-row inventory.
+  Never mistake incomplete zero-row output for a true empty inventory.
+- XRDP coexistence and ordinary lifecycle were verified. Because unchanged
+  disconnect/reconnect activity may emit no diagnostic records and logind
+  does not independently prove remote transport connectivity, confirm
+  locally whether reconnect restored the same existing desktop.
+- Exact raw identifier and property comparison to loginctl and the
+  reference Bash implementation, where available, remains a local check;
+  do not transmit those values.
+
+No raw logs or identities are retained here. Live RHEL 8.10 validation
+remains pending, as do the explicitly noted RHEL 9 confirmations and the
+opportunistic complete-empty test. The live evidence supports the Phase 6
+RHEL 9 core discovery and safe recovery requirements but does not establish
+PAM behavior, reporter delivery, or actual deployment readiness. Keep the
+Phase 6 exit gate open until the remaining applicable validation is done.
 
 ## Automated evidence and remaining work
 
