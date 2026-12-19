@@ -224,14 +224,14 @@ coverage gaps, and sanitized observations (no real identities or addresses).
 |---|---|---|---|
 | Initial quiescent complete enumeration | Observed; exact local comparison pending | Observed; exact local comparison pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
 | Local console login/logout | Not observed; still needed | Passed | Distinct row and establishment/verified absence |
-| SSH (noninteractive and terminal as configured) | Interactive passed; no-TTY short-lived session observed, command confirmation pending | Interactive passed; short-lived no-TTY captures observed, command confirmation pending | Appropriate service, origin/TTY where OS exposes them |
+| SSH (noninteractive and terminal as configured) | Passed: interactive and noninteractive (owner confirmed) | Interactive passed; short-lived no-TTY captures observed, command confirmation pending | Appropriate service, origin/TTY where OS exposes them |
 | Concurrent SSH sessions, one user | Passed | Passed | Two distinct IDs, no aggregation |
 | SSH and graphical login for same user | Passed | Passed | Distinct sessions with correct type/service/TTY/display |
 | GDM (Wayland/X11 as configured), different users | Passed (Wayland; different users, lifecycle, switching) | Passed (Wayland; login/logout and different users) | Both OS-recognized sessions; no unsupported same-user concurrency required |
-| XRDP (per site's configuration), concurrent as supported | Passed (X11; different users and lifecycle); disconnect/reconnect confirmation pending | Passed (X11; login/logout and different users); disconnect/reconnect confirmation pending | Correct session IDs, service/display and source fields |
+| XRDP (per site's configuration), concurrent as supported | Passed (X11; different users, lifecycle and same-desktop reconnect confirmed) | Passed (X11; login/logout and different users); disconnect/reconnect confirmation pending | Correct session IDs, service/display and source fields |
 | State/idle change | Passed | Passed | Signal hint if emitted; updated snapshot, no termination from idle/state |
 | Closing session (natural occurrence) | Passed | Passed | Remains visible until OS no longer recognizes it |
-| Rapid establishment/logout race | Short-lived SSH and safe GDM race recovery observed; rapid command series confirmation pending | Passed: short-lived SSH and safe incomplete GDM captures/recovery | Raced collection incomplete; later complete snapshot correct |
+| Rapid establishment/logout race | Passed: short-lived interactive and noninteractive SSH confirmed; safe GDM race recovery | Passed: short-lived SSH and safe incomplete GDM captures/recovery | Raced collection incomplete; later complete snapshot correct |
 | Successful empty inventory when available | Not observed (greeter/closing sessions remain) | Not observed (greeter/closing sessions remain) | complete=true and zero rows (some hosts always have sessions; observe if possible without disrupting test host) |
 | Observe missed signal or start watcher after login | Passed (initial inventory and changes without signal hints) | Passed (initial inventory and polling without signal hints) | Periodic collection recovers OS-recognized records |
 
@@ -331,8 +331,9 @@ and every record was marked anonymized. Observations:
 - Multiple same-account SSH sessions and a distinct second-account SSH
   session were correctly represented; the latter established, acquired a
   terminal, and terminated. A short-lived opening SSH session without a
-  terminal also established and terminated. Confirmation of the
-  noninteractive command and rapid command series is pending.
+  terminal also established and terminated. The owner confirmed performing
+  at least one quickly exited interactive SSH session and a noninteractive
+  SSH session. Both modes and brief session lifecycles are covered.
 - Two GDM/Wayland sessions for different users coexisted, with distinct
   username/UID pairs and terminal aliases. GDM user sessions transitioned between
   active, online and closing, with independent idle-hint changes; a closing user session
@@ -343,8 +344,8 @@ and every record was marked anonymized. Observations:
   aliases. XRDP opening, active, closing and verified termination were
   observed, including short-lived additional XRDP sessions. Existing SSH
   sessions and a closing GDM session remained distinct. The retained XRDP
-  session persisted in complete snapshots; confirmation that reconnect
-  restored the existing desktop remains a local check.
+  session persisted in complete snapshots. The owner confirmed that XRDP
+  disconnect and reconnect restored the same desktop.
 - All ten incomplete captures contained no events, with
   changes_reliable=false. Each failure sequence was followed by a complete
   resynchronization. The five deadline failures occurred within the
