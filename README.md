@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter implementation candidate; no production deployment, PAM integration or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter merged; Phase 8 ordinary and administrative CLI implementation candidate; no production deployment, PAM integration or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -36,7 +36,7 @@ Participating RHEL host
   rollcall-admin (repository host)  --> protected local server interface
 ```
 
-Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Required live session-discovery coverage has been demonstrated on both targets, with opportunistic complete-empty and intermittent RHEL 8 deadline follow-up tracked for later integration. Phase 7 [host reporting design](docs/host-reporting-design.md) integrates local discovery with signed HTTPS generation/report delivery, bounded retries, periodic complete inventories, and local lifecycle hints. PAM integration, installed Apache/systemd configuration and packaging remain later phases.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Required live session-discovery coverage has been demonstrated on both targets, with opportunistic complete-empty and intermittent RHEL 8 deadline follow-up tracked for later integration. Phase 7 [host reporting design](docs/host-reporting-design.md) integrates local discovery with signed HTTPS generation/report delivery, bounded retries, periodic complete inventories, and local lifecycle hints. Phase 8 [CLI design](docs/cli-design.md) adds a restricted peer-authenticated host query helper, ordinary read CLI and protected repository-local administration. PAM integration, installed Apache/systemd configuration and packaging remain later phases.
 
 Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
@@ -65,6 +65,58 @@ main PID with SIGUSR1 to request an immediate OS re-observation; the signal
 does not assert any login or logout. Do not change PAM stacks for this test.
 See the design for recovery rules and live integration limitations.
 The systemd unit/interpreter installation and PAM sender are later phases.
+
+## Command-line use (Phase 8)
+
+The development wheel provides `rollcall` and `rollcall-admin`; the same
+commands can be invoked using the selected interpreter with
+`-m rollcall.client.cli` and `-m rollcall.server.admin_cli`.
+The ordinary CLI connects to the reporter's root-created query socket;
+no ordinary user reads the SSH private key. The admin CLI connects to the
+repository-local protected admin socket, not to HTTPS.
+
+```bash
+rollcall list
+rollcall list --host workstation --verbose
+rollcall list --all --user dave --uid 1000 --json
+rollcall hosts --all --verbose
+rollcall status --all
+# On the repository host only (using an authorized local identity):
+rollcall-admin hosts --all --json
+rollcall-admin enrollment-status --host HOST_UUID --json
+```
+
+Own sessions are the default. All-session reads and writes are authorized
+centrally. Host filtering accepts exact UUID, hostname or FQDN; only UUIDs
+are accepted for mutations. The status distinguishes recent, stale, unknown,
+incomplete, held and disabled hosts; zero known sessions on an unreported
+host is not verified empty. JSON contains authorized actual values, not the
+anonymized standalone discovery diagnostic. Do not export raw CLI inventories.
+
+To prepare a test host, as local root run `rollcall enrollment-info` and
+securely transfer the resulting derived machine identifier, independently
+verified SSH **public** key and optional attributes to an enrollment
+administrator on the repository host (never transfer the private key).
+For example, on that repository host:
+
+```bash
+rollcall-admin enroll --machine-derivative DERIVED_SHA256 \
+  --public-key /trusted/path/host.pub --hostname workstation \
+  --reason "verified isolated test host" --json
+```
+
+Use the returned assigned host UUID in the client's protected configuration.
+Use `rollcall-admin --help`, and subcommand `--help` for rotation, revocation,
+enable/disable, independently verified boot approval and reasoned inventory
+removal. Bulk removal additionally requires `--confirm`; it never terminates
+OS sessions. A failed or lost mutation response may be uncertain: verify
+repository state before retrying.
+
+These commands require a configured isolated repository service and trusted
+TLS/IPC paths. The actual systemd, Apache, SELinux and RPM setup is Phase 10;
+see [transport design](docs/transport-design.md) and
+[CLI design](docs/cli-design.md). Do not modify production PAM or firewall
+configuration to test these commands.
 
 ## Authentication and access
 

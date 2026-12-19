@@ -108,7 +108,7 @@ def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, que
     result = []
     size = 1024  # success envelope and list delimiters
     for record in tx.sessions(host_id=query.host_id, owner=owner,
-                              username=query.username, numeric_uid=query.uid):
+                              username=query.username, numeric_uid=query.uid, host_name=query.host_name):
         size += len(encode(asdict(record))) + 1
         if len(result) >= MAX_SESSIONS or size > MAX_BODY:
             raise LimitExceeded("Query result exceeds wire limits; narrow filters")

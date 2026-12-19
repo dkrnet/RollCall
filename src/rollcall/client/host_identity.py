@@ -22,10 +22,15 @@ class HostIdentity:
     @classmethod
     def local(cls, host_id, *, machine_path=Path("/etc/machine-id"),
               boot_path=Path("/proc/sys/kernel/random/boot_id")):
-        def read(path):
-            with path.open("r", encoding="ascii") as source:
-                return source.read(64).strip()
-        return cls(uuid_id(host_id), uuid_id(read(boot_path)), machine_derivative(read(machine_path)))
+        boot, derivative = local_identifiers(machine_path=machine_path, boot_path=boot_path)
+        return cls(uuid_id(host_id), boot, derivative)
+
+
+def local_identifiers(*, machine_path=Path("/etc/machine-id"), boot_path=Path("/proc/sys/kernel/random/boot_id")):
+    def read(path):
+        with path.open("r", encoding="ascii") as source:
+            return source.read(64).strip()
+    return uuid_id(read(boot_path)), machine_derivative(read(machine_path))
 
 
 def _addresses(raw):

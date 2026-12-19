@@ -17,7 +17,9 @@ from rollcall.common.auth_protocol import (
 )
 from rollcall.common.host_keys import CryptoPolicy, parse_public_key, verify_signature
 from rollcall.common.models import HostAttributes
-from rollcall.server.authorization import AttestedQuery, Authorizer, QuerySpec, authorized_sessions
+from rollcall.server.authorization import AttestedQuery, Authorizer, QuerySpec
+from rollcall.server.query_view import authorized_view
+from rollcall.server.config import ServerConfig
 from rollcall.server.reconciliation import (
     Reconciler, RemovalScope, Report, ReporterScope, VerifiedInstance,
 )
@@ -241,7 +243,8 @@ class CentralAuthority:
             allowed, _ = self._instance(tx, host, claim, at_us)
             if allowed:
                 permissions = self.authorizer.attested_read(query.identity)
-                result = authorized_sessions(tx, permissions, query.query)
+                result = authorized_view(tx, permissions, query.query, now=at_us,
+                                         stale_seconds=getattr(self.authorizer, "config", ServerConfig()).stale_host_seconds)
         if result is None:
             raise AuthenticationError("Operating instance requires independent verification")
         return result
@@ -262,10 +265,11 @@ class CentralAuthority:
         if not accepted:
             raise AuthenticationError("Operating instance requires independent verification")
 
-    def local_query(self, connection, query: QuerySpec):
+    def local_query(self, connection, query: QuerySpec, *, at_us=None):
         permissions = self.authorizer.local(connection)
         with self.repository.transaction() as tx:
-            return authorized_sessions(tx, permissions, query)
+            return authorized_view(tx, permissions, query, now=at_us if at_us is not None else time.time_ns() // 1000,
+                                   stale_seconds=getattr(self.authorizer, "config", ServerConfig()).stale_host_seconds)
 
     def local_remove(self, connection, scope: RemovalScope, *, reason: str, at_us: int, confirm_bulk=False):
         _time_us(at_us)
