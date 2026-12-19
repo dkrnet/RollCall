@@ -44,6 +44,8 @@ Session records are removed only on verified termination, absence from a newer c
 
 ## Host reporter development service
 
+For a source-based RHEL 8.10/9 isolated deployment and end-to-end test checklist before RPM packaging, see [manual test deployment](docs/manual-test-deployment.md).
+
 The Phase 7 foreground reporter is intended for an explicitly enrolled host
 and an already configured isolated repository HTTPS endpoint. It does not
 automatically enroll, configure Apache/PAM, install service units or open
