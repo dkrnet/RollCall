@@ -87,8 +87,12 @@ A local root operator using a reviewed root-owned checkout may add
 `--details` for individual sessions and changes with consistent per-run
 placeholders (including in watch mode). Add `--changes-only` to a positive
 watch duration to skip unchanged successful snapshots while retaining the
-initial inventory, events, signal hints, failures and recovery. No service or PAM configuration is
-modified. See the [full diagnostic instructions and required RHEL test
+initial inventory, events, signal hints, failures and recovery. Use
+`--details --table --watch 120 --changes-only` for a readable, aligned
+session listing and event summary when comparing with loginctl locally.
+JSON remains the default for diagnostic logs. The table is anonymous too;
+compare counts, relationships and session properties without exporting the
+real OS identifiers. No service or PAM configuration is modified. See the [full diagnostic instructions and required RHEL test
 checklist](docs/session-discovery-design.md). Counts and recognized session
 categories remain visible; share only as permitted by local security policy.
 Phase 6 is not complete until both targets have been tested.

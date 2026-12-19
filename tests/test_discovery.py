@@ -416,6 +416,104 @@ class DiagnosticPrivacyTests(unittest.TestCase):
             self.assertEqual(discovery.main(["--watch", "6"]), 0)
         self.assertEqual(calls, [{"timeout": 5, "wait": 0}, {"timeout": 2, "wait": 0}])
 
+    def table_cli(self, inventory, *args):
+        with patch.object(discovery, "discover", return_value=inventory), patch.object(
+                discovery.os, "geteuid", return_value=0), redirect_stdout(io.StringIO()) as out:
+            code = discovery.main(["--table", *args])
+        return code, out.getvalue()
+
+    def test_table_details_readable_and_anonymized(self):
+        inventory = self.fixture()
+        code, output = self.table_cli(inventory, "--details")
+        self.assertEqual(code, 0)
+        self.assert_private(output)
+        lines = output.splitlines()
+        self.assertEqual(lines[0], "Anonymized | Complete | 3 sessions")
+        self.assertEqual(lines[1], "Events: not comparable (initial, incomplete or resynchronizing capture)")
+        self.assertEqual(lines[2].split(), ["SESSION", "USER", "UID", "SEAT", "TTY",
+                                             "SERVICE", "TYPE", "STATE", "CLASS", "DISPLAY",
+                                             "ORIGIN", "IDLE"])
+        a, b, c = [line.split() for line in lines[3:]]
+        self.assertEqual(a[1], b[1])
+        self.assertNotEqual(a[2], b[2])
+        self.assertEqual(a[2], c[2])
+        self.assertNotEqual(a[1], c[1])
+        self.assertEqual(a[10], "ipv4-001")
+        self.assertEqual(b[10], "ipv6-001")
+        self.assertEqual(c[10], "host-001")
+        self.assertEqual(b[5:9], ["sshd", "tty", "closing", "user"])
+        self.assertEqual(a[11], "no")
+        self.assertEqual(c[11], "-")
+        self.assertNotIn("time-", output)
+        self.assertNotIn("pid-", output)
+
+    def test_table_summary_and_empty_incomplete_distinction(self):
+        code, output = self.table_cli(self.fixture())
+        self.assertEqual(code, 0)
+        self.assert_private(output)
+        self.assertNotIn("session-001", output)
+        self.assertIn("SERVICE", output)
+        self.assertIn("COUNT", output)
+        self.assertTrue(any(line.split() == ["sshd", "tty", "closing", "user", "1"]
+                            for line in output.splitlines()))
+        code, empty = self.table_cli(Inventory(True, epoch=EPOCH), "--details")
+        self.assertEqual(code, 0)
+        self.assertIn("Complete | 0 sessions", empty)
+        self.assertIn("No sessions.", empty)
+        code, failed = self.table_cli(Inventory(False, failure="deadline"), "--details")
+        self.assertEqual(code, 2)
+        self.assertIn("INCOMPLETE (deadline)", failed)
+        self.assertIn("absence is not verified", failed)
+        self.assertNotIn("No sessions.", failed)
+        partial = Inventory(False, self.fixture().sessions[:1], "property_failure", EPOCH)
+        code, partial_text = self.table_cli(partial, "--details")
+        self.assertEqual(code, 2)
+        self.assertIn("1 row observed (not an authoritative inventory)", partial_text)
+        self.assertIn("session-001", partial_text)
+        self.assert_private(partial_text)
+
+    def test_table_watch_retains_signals_and_verified_event_aliases(self):
+        before = self.fixture()
+        after = replace(before, sessions=before.sessions[1:], triggered=True,
+                        signals=("session_removed",))
+        captures = (before, before, after, Inventory(False, failure="inconsistent"), after)
+        now = [0.0]
+        calls = []
+
+        def discover_once(**kwargs):
+            capture_index = len(calls)
+            calls.append(kwargs)
+            now[0] = 20.0 if capture_index == len(captures) - 1 else now[0] + 0.5
+            return captures[capture_index]
+
+        with patch.object(discovery, "discover", side_effect=discover_once), patch.object(
+                discovery.os, "geteuid", return_value=0), patch.object(
+                discovery.time, "monotonic", side_effect=lambda: now[0]), patch.object(
+                discovery.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)
+                ), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(discovery.main(["--details", "--watch", "20", "--changes-only", "--table"]), 2)
+        output = out.getvalue()
+        self.assert_private(output)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(output.count("Anonymized |"), 4)
+        self.assertIn("Events: 1 terminated", output)
+        self.assertIn("Signals: session_removed", output)
+        self.assertIn("terminated: session-001 (verified absence)", output)
+        self.assertIn("INCOMPLETE (inconsistent)", output)
+        self.assertEqual(output.count("Events: not comparable"), 3)
+
+    def test_table_alias_exhaustion_safe_and_root_gate(self):
+        with patch.object(discovery, "DiagnosticAliases", return_value=DiagnosticAliases(limit=1)):
+            code, output = self.table_cli(self.fixture(), "--details")
+        self.assertEqual(code, 2)
+        self.assertEqual(output.strip(), "Anonymized | INCOMPLETE (diagnostic_privacy_limit) | No inventory available")
+        with patch.object(discovery.os, "geteuid", return_value=1000), patch.object(
+                discovery, "discover") as discover_mock, patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                discovery.main(["--details", "--table"])
+            self.assertEqual(error.exception.code, 2)
+            discover_mock.assert_not_called()
+
     def test_alias_exhaustion_stops_without_raw_fallback(self):
         with patch.object(discovery, "DiagnosticAliases", return_value=DiagnosticAliases(limit=1)):
             code, output = self.cli(self.fixture(), "--details")
