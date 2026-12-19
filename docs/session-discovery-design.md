@@ -266,8 +266,8 @@ coverage gaps, and sanitized observations (no real identities or addresses).
 
 | Case | RHEL 8.10 | RHEL 9 | Expected |
 |---|---|---|---|
-| Initial quiescent complete enumeration | Observed; exact local comparison pending | Observed; exact local comparison pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
-| Local console login/logout | Not observed; still needed | Passed | Distinct row and establishment/verified absence |
+| Initial quiescent complete enumeration | Passed; owner compared list-sessions and show-session | Observed; exact local comparison pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
+| Local console login/logout | Passed; concurrent different-user console sessions | Passed | Distinct row and establishment/verified absence |
 | SSH (noninteractive and terminal as configured) | Passed: interactive and noninteractive (owner confirmed) | Interactive passed; short-lived no-TTY captures observed, command confirmation pending | Appropriate service, origin/TTY where OS exposes them |
 | Concurrent SSH sessions, one user | Passed | Passed | Two distinct IDs, no aggregation |
 | SSH and graphical login for same user | Passed | Passed | Distinct sessions with correct type/service/TTY/display |
@@ -360,11 +360,11 @@ evidence supports the Phase 6 RHEL 9 core discovery and safe recovery
 requirements but does not establish PAM behavior, reporter delivery, or
 actual deployment readiness.
 
-### Initial live results — RHEL 8 test host
+### Initial live results — RHEL 8.10
 
 The owner provided an anonymized watch output from the newly provisioned
-RHEL 8 test host. The exact installed release and RPM versions remain to
-be supplied. The output contained 56 emitted records, 46 complete and ten
+RHEL 8 test host. Installed release and RPM versions are recorded in the
+follow-up below. The initial output contained 56 emitted records, 46 complete and ten
 incomplete (five inconsistent, five deadline). These are emitted changes-only
 records, not a denominator for the overall capture failure rate. Ten
 establishment candidates, 20 change candidates, and seven termination
@@ -393,23 +393,55 @@ and every record was marked anonymized. Observations:
 - All ten incomplete captures contained no events, with
   changes_reliable=false. Each failure sequence was followed by a complete
   resynchronization. The five deadline failures occurred within the
-  emitted run, not solely at its end; determine whether they recur in a
-  short quiet watch using the default timeout and whether a longer
-  diagnostic timeout changes the result. Do not interpret longer
-  diagnostic deadlines as approval to relax product reporting deadlines.
-  The five inconsistent captures occurred around GDM transitions and
-  recovered without false terminations. No apparent correctness defect
-  was demonstrated, but RHEL 8 discovery timing needs investigation.
-- No local text-console login service was observed. Validate that
-  separately, and supply release and package versions. No successful
-  zero-row inventory was observed (zero rows occurred only on incomplete
-  captures); this remains opportunistic. Compare identifiers, properties
-  and session membership locally against loginctl and the existing Bash
-  reference where available, sharing only pass/fail or permitted sanitized
-  discrepancies.
+  emitted run, not solely at its end. The five inconsistent captures
+  occurred around GDM transitions and recovered without false terminations.
+  The follow-up quiet timeout test below did not reproduce the deadlines.
+- No successful zero-row inventory was observed (zero rows occurred
+  only on incomplete captures); this remains opportunistic.
 
-Keep the Phase 6 exit gate open pending remaining applicable observations,
-local confirmations, and the RHEL 8 deadline follow-up.
+### Follow-up live results — RHEL 8.10
+
+Owner-provided environment information:
+
+- Red Hat Enterprise Linux 8.10 (Ootpa), x86_64.
+- `systemd-239-82.el8_10.19.x86_64` and `systemd-libs-239-82.el8_10.19.x86_64`.
+- `gdm-40.0-28.el8_10.x86_64`, `xrdp-0.10.6.1-3.el8.x86_64`.
+- `python3.12-3.12.15-2.el8_10.x86_64`.
+
+Console follow-up: all nine emitted anonymized records were complete.
+Two distinct local tty sessions (service login) were established, including
+two different users concurrently. Four state/attribute changes were
+observed, and both sessions terminated with verified absence. The ongoing
+SSH login, GDM greeter and persistent closing GDM user session remained
+distinct; a shared terminal did not conflate the closing and console
+sessions. The owner reported that, to the best of their manual comparison,
+RollCall matches loginctl list-sessions and show-session; no discrepancies
+were reported. This closes the RHEL 8 local comparison check, without
+asserting exhaustive automated equality of every raw field.
+
+Quiet timeout follow-up (each output includes every printed capture;
+tests were requested under comparable, idle conditions):
+
+| Diagnostic timeout | Complete captures | Incomplete captures | Deadline failures |
+|---|---:|---:|---:|
+| 5 seconds (default) | 149 | 0 | 0 |
+| 15 seconds | 185 | 0 | 0 |
+
+All 334 captures had five distinct sessions, including a closing session
+retained throughout, with no session events or signal hints. The previous
+five deadlines during the mixed-session watch were not reproduced in
+quiet operation, and both bounds worked. This does not identify the
+original cause or demonstrate that a longer timeout would help. Keep the
+five-second default unchanged. If further investigation is needed,
+compare a short watch with ordinary GDM/XRDP lifecycle transitions under
+the default timeout; extend the diagnostic timeout only as a controlled
+comparison if failures recur. Do not interpret this as authorization to
+relax product reporting deadlines.
+
+The core RHEL 8 live discovery coverage is now demonstrated. Keep Phase 6
+open pending the remaining RHEL 9 local confirmations, applicable checks,
+and assessment of the intermittent deadline behavior under activity.
+No raw logs or real session identifiers are retained in this repository.
 
 ## Automated evidence and remaining work
 
