@@ -1,0 +1,733 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Temporary, interactive source deployment. Not an RPM installer.
+set -Eeuo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+unset PYTHONPATH PYTHONHOME
+STATE=/var/lib/rollcall-test-install
+OPT=/opt/rollcall-test
+ETC=/etc/rollcall-test
+RUN=/run/rollcall-test
+DATA=/var/lib/rollcall-test
+UNITS=/etc/systemd/system
+CA=$ETC/ca.pem
+CRT=/etc/pki/tls/certs/rollcall-test.crt
+TLSKEY=/etc/pki/tls/private/rollcall-test.key
+APACHE=/etc/httpd/conf/rollcall-test.conf
+SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+GROUPS_TEST=(rollcall-test-svc rollcall-test-proxy rollcall-test-local rollcall-test-auditors rollcall-test-admins rollcall-test-enrollment)
+USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
+UNIT_NAMES=(rollcall-test-client.service rollcall-test-httpd.service rollcall-test-proxy.socket rollcall-test-admin.socket rollcall-test-server.service)
+FCONTEXTS=('/opt/rollcall-test(/.*)?' '/var/run/rollcall-test-httpd(/.*)?' '/var/run/rollcall-test/https-proxy\.sock')
+FTYPES=(httpd_sys_content_t httpd_var_run_t httpd_var_run_t)
+LOGS=(/var/log/httpd/rollcall-test-error.log /var/log/httpd/rollcall-test-access.log)
+PATHS=("$OPT" "$ETC" "$RUN" "$DATA" /run/rollcall-test-httpd /etc/tmpfiles.d/rollcall-test.conf "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
+for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+Usage: sudo bash scripts/install-test.sh [--uninstall]
+  Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
+  Choose repository server, client, or both. A client may pause for enrollment;
+  run the same command again after repository-local enrollment.
+  --uninstall stops/removes only this installer's test deployment, preserving
+  its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
+  No PAM, SSH, firewall, or SELinux enforcement changes.
+HELP
+}
+ask() {
+    local label=$1 default=${2-}
+    printf '%s%s: ' "$label" "${default:+ [$default]}" >&2
+    IFS= read -r REPLY || die "Input ended; rerun to resume."
+    REPLY=${REPLY:-$default}
+}
+confirm() { ask "$1 (type yes)" no; [[ $REPLY == yes ]]; }
+exists() { [[ -e $1 || -L $1 ]]; }
+absent() { ! exists "$1" || die "Existing path not owned by this installer: $1"; }
+root_dir() {
+    [[ -d $1 && ! -L $1 && $(stat -c '%u' "$1") == 0 ]] || die "Unsafe root directory: $1"
+    local mode
+    mode=$(stat -c '%a' "$1")
+    (( (8#$mode & 0022) == 0 )) || die "Writable root directory: $1"
+}
+private_file() {
+    [[ -f $1 && ! -L $1 && $(stat -c '%u' "$1") == 0 ]] || die "Expected root-owned regular file: $1"
+    local mode
+    mode=$(stat -c '%a' "$1")
+    (( (8#$mode & 0077) == 0 )) || die "File must be private: $1"
+}
+# Write a single file atomically, or accept an identical file from a prior run.
+# Do not overwrite edits, symlinks, or unknown configuration.
+write_file() {
+    local target=$1 mode=$2 owner=${3:-root:root} temp
+    temp=$(mktemp "$(dirname "$target")/.rollcall-test.XXXXXX")
+    cat > "$temp"
+    chmod "$mode" "$temp"
+    chown "$owner" "$temp"
+    if exists "$target"; then
+        if [[ -f $target && ! -L $target ]] && cmp -s "$temp" "$target"; then
+            rm -f "$temp"
+            [[ $(stat -c '%U:%G %a' "$target") == "$owner ${mode#0}" ]] || die "Unexpected ownership/mode: $target"
+        else
+            rm -f "$temp"
+            die "Existing file differs; not overwriting: $target"
+        fi
+    else
+        mv -T "$temp" "$target"
+    fi
+}
+saved() { private_file "$STATE/$1"; cat "$STATE/$1"; }
+save() { printf '%s\n' "$2" | write_file "$STATE/$1" 0600; }
+server_role() { [[ $ROLE == server || $ROLE == both ]]; }
+client_role() { [[ $ROLE == client || $ROLE == both ]]; }
+role_valid() { [[ $1 == server || $1 == client || $1 == both ]]; }
+dns_valid() {
+    [[ ${#1} -le 253 && $1 =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ && ! $1 =~ ^[0-9.]+$ ]]
+}
+ip_valid() {
+    local a b c d
+    [[ $1 =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+    IFS=. read -r a b c d <<< "$1"
+    (( a > 0 && a < 224 && b < 256 && c < 256 && d < 256 ))
+}
+uuid_valid() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
+read_choice() {
+    local key=$1 prompt=$2 default=${3-}
+    if exists "$STATE/$key"; then REPLY=$(saved "$key"); else ask "$prompt" "$default"; fi
+}
+check_marker() {
+    root_dir "$STATE"
+    [[ $(stat -c '%a' "$STATE") == 700 && $(saved format) == rollcall-test-installer-v1 ]] ||
+        die "Unrecognized installer state. No changes made."
+}
+# Context rules are created only after checking exact local customizations.
+# A recorded rule is never replaced; uninstall removes only recorded rules.
+context_line() { semanage fcontext -l -C | RC_FCONTEXT="$1" awk '$1 == ENVIRON["RC_FCONTEXT"] {print $NF}'; }
+ensure_context() {
+    local i=$1 p=${FCONTEXTS[$1]} t=${FTYPES[$1]} current
+    current=$(context_line "$p")
+    if exists "$STATE/context-$i"; then
+        [[ $(saved "context-$i") == "$p" && $current == *":$t:"* ]] ||
+            die "Recorded SELinux context changed: $p"
+    else
+        [[ -z $current ]] || die "Pre-existing SELinux custom context: $p"
+        semanage fcontext -a -t "$t" "$p"
+        save "context-$i" "$p"
+    fi
+}
+uninstall() {
+    exists "$STATE" || die "No installer-owned deployment found; nothing removed."
+    check_marker
+    confirm "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
+    local archive unit i name record value path dest
+    if exists "$STATE/role"; then ROLE=$(saved role); role_valid "$ROLE" || die "Invalid saved role."; else ROLE=client; fi
+    if ! server_role; then
+        UNIT_NAMES=(rollcall-test-client.service)
+        PATHS=("$OPT" "$ETC" "$RUN" /etc/tmpfiles.d/rollcall-test.conf "$UNITS/rollcall-test-client.service")
+    elif ! client_role; then
+        UNIT_NAMES=(rollcall-test-httpd.service rollcall-test-proxy.socket rollcall-test-admin.socket rollcall-test-server.service)
+        PATHS=("$OPT" "$ETC" "$RUN" "$DATA" /run/rollcall-test-httpd /etc/tmpfiles.d/rollcall-test.conf "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
+        for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
+    fi
+    if exists "$STATE/archive"; then
+        archive=$(saved archive)
+        [[ $archive =~ ^/root/rollcall-test-uninstalled\.[a-zA-Z0-9]+$ ]] || die "Invalid archive state"
+        root_dir "$archive"
+    else
+        archive=$(mktemp -d /root/rollcall-test-uninstalled.XXXXXXXX)
+        save archive "$archive"
+    fi
+    # A failed stop must never lead to removal of live data. Only units with
+    # installer-owned unit files are eligible; no default services are touched.
+    systemctl daemon-reload
+    for unit in "${UNIT_NAMES[@]}"; do
+        if exists "$UNITS/$unit"; then
+            [[ -f $UNITS/$unit && ! -L $UNITS/$unit && $(stat -c %u "$UNITS/$unit") == 0 ]] || die "Unexpected unit: $unit"
+            systemctl stop "$unit"
+            # Static central/HTTP units have no [Install] section.
+            case "$unit" in *.socket|rollcall-test-client.service) systemctl disable "$unit";; esac
+            if systemctl is-active --quiet "$unit"; then die "Unit still running: $unit"; fi
+        fi
+    done
+    if client_role; then systemctl stop rollcall-test-zero-check.timer rollcall-test-zero-check.service 2>/dev/null || :; fi
+    for i in "${!FCONTEXTS[@]}"; do
+        if exists "$STATE/context-$i"; then
+            [[ $(saved "context-$i") == "${FCONTEXTS[$i]}" ]] || die "Invalid SELinux record"
+            record=$(context_line "${FCONTEXTS[$i]}")
+            if [[ -n $record ]]; then
+                [[ $record == *":${FTYPES[$i]}:"* ]] || die "SELinux rule changed; not removing"
+                semanage fcontext -d "${FCONTEXTS[$i]}"
+            fi
+        fi
+    done
+    # Move, rather than delete, everything reserved at installation. The
+    # outer archive is root-only, including service-owned DB and private keys.
+    for path in "${PATHS[@]}"; do
+        if exists "$path"; then
+            [[ ! -L $path ]] || die "Unexpected symlink: $path"
+            dest="$archive$path"
+            absent "$dest"
+            mkdir -p "$(dirname "$dest")"
+            mv -T "$path" "$dest"
+        fi
+    done
+    systemctl daemon-reload
+    # Only identities created and recorded by this installer are removed.
+    for name in "${USERS_TEST[@]}"; do
+        if exists "$STATE/user-$name" && getent passwd "$name" >/dev/null; then
+            value=$(saved "user-$name")
+            [[ $(id -u "$name") == "$value" ]] || die "Service account UID changed: $name"
+            userdel "$name"
+        fi
+    done
+    for name in "${GROUPS_TEST[@]}"; do
+        if exists "$STATE/group-$name" && getent group "$name" >/dev/null; then
+            value=$(saved "group-$name")
+            [[ $(getent group "$name" | cut -d: -f3) == "$value" ]] || die "Test group GID changed: $name"
+            groupdel "$name"
+        fi
+    done
+    mv -T "$STATE" "$archive/installer-state"
+    printf 'Uninstalled RollCall test deployment. Retained private archive: %s\nAll RPMs and site settings retained. Undo any manually added firewall rules separately.\n' "$archive"
+}
+select_os() {
+    # /etc/os-release is OS-owned, not user-supplied data.
+    . /etc/os-release
+    [[ $ID == rhel ]] || die "Only RHEL is supported by this test installer."
+    case "$VERSION_ID" in
+        8.10) PY=/usr/bin/python3.12; PY_RPM=python3.12; CRYPTO=python3.12-cryptography; WSGI=python3.12-mod_wsgi ;;
+        9|9.*) PY=/usr/bin/python3.9; PY_RPM=python3; CRYPTO=python3-cryptography; WSGI=python3-mod_wsgi ;;
+        *) die "Unsupported release; use RHEL 8.10 or 9." ;;
+    esac
+}
+preflight() {
+    [[ $(getenforce) == Enforcing ]] || die "SELinux must be Enforcing."
+    [[ -d $SOURCE/src/rollcall && ! -L $SOURCE/src ]] || die "Run from the reviewed RollCall source archive."
+    [[ -z $(find "$SOURCE/src" ! -type d ! -type f -print -quit) ]] || die "Source contains a symlink or special file."
+    if ! exists "$STATE"; then
+        local unit path
+        for path in "${PATHS[@]}"; do absent "$path"; done
+        for unit in "${UNIT_NAMES[@]}"; do
+            absent "/usr/lib/systemd/system/$unit"
+            absent "/run/systemd/system/$unit"
+            if systemctl is-active --quiet "$unit"; then die "Existing active unit: $unit"; fi
+        done
+        local name
+        for name in "${GROUPS_TEST[@]}"; do
+            if getent group "$name" >/dev/null; then die "Existing group: $name"; fi
+        done
+        for name in "${USERS_TEST[@]}"; do
+            if getent passwd "$name" >/dev/null; then die "Existing user: $name"; fi
+        done
+        confirm "Install on this disposable test host using reserved rollcall-test paths?" || exit 0
+        install -d -m 0700 -o root -g root "$STATE"
+        save format rollcall-test-installer-v1
+    else
+        check_marker
+        ! exists "$STATE/archive" || die "Uninstall is in progress; resume --uninstall first."
+    fi
+    read_choice role 'Role (server/client/both)' client
+    role_valid "$REPLY" || die "Choose server, client or both."
+    ROLE=$REPLY; save role "$ROLE"
+    read_choice dns 'Repository DNS name (lowercase FQDN)' ''
+    dns_valid "$REPLY" || die "Invalid DNS name."
+    REPO_DNS=$REPLY; save dns "$REPO_DNS"; ORIGIN="https://$REPO_DNS"
+    read_choice ip 'Repository IPv4 address' ''
+    ip_valid "$REPLY" || die "Invalid IPv4 address."
+    REPO_IP=$REPLY; save ip "$REPO_IP"
+    [[ $(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) == "$REPO_IP" ]] ||
+        die "Repository DNS must resolve to the selected single IPv4 address."
+    if server_role; then
+        ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
+            die "Repository IP is not assigned locally."
+        ! systemctl is-active --quiet httpd.service || die "Existing default Apache service; not touching it."
+        if ! systemctl is-active --quiet rollcall-test-httpd.service; then
+            [[ -z $(ss -H -ltn 'sport = :443') ]] || die "TCP 443 already in use."
+        fi
+        local existing
+        while IFS= read -r existing; do
+            [[ -z $existing || $existing == "$WSGI" ]] || die "Conflicting installed mod_wsgi: $existing"
+        done < <(rpm -qa --qf '%{NAME}\n' | grep -E '(^|-)mod_wsgi$' || :)
+    fi
+}
+packages() {
+    local pkgs=("$PY_RPM" "$CRYPTO" systemd-libs iproute openssl curl openssh-clients policycoreutils-python-utils)
+    if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit); fi
+    local missing=() pkg
+    for pkg in "${pkgs[@]}"; do rpm -q "$pkg" >/dev/null || missing+=("$pkg"); done
+    if (( ${#missing[@]} )); then
+        printf 'Missing RPMs: %s\n' "${missing[*]}"
+        dnf repolist --enabled
+        ask "Approved local BaseOS repository ID"; local base=$REPLY
+        ask "Approved local AppStream repository ID"; local app=$REPLY
+        [[ $base =~ ^[A-Za-z0-9_.:-]+$ && $app =~ ^[A-Za-z0-9_.:-]+$ ]] || die "Invalid repository IDs."
+        confirm "Install missing vendor RPMs from these repositories (never removed by uninstall)?" || die "Install required RPMs and rerun."
+        dnf --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
+    fi
+    "$PY" -c 'import cryptography, sqlite3, ssl, ctypes; ctypes.CDLL("libsystemd.so.0"); assert sqlite3.sqlite_version_info >= (3,24,0)'
+}
+common_files() {
+    local dir
+    for dir in "$OPT" "$OPT/bin" "$ETC"; do
+        if ! exists "$dir"; then install -d -m 0755 -o root -g root "$dir"; fi
+        root_dir "$dir"
+    done
+    local hash stage
+    # Hash the reviewed Python source (not generated caches); pin the source
+    # on resume, and copy only .py files to the protected installation.
+    hash=$(cd "$SOURCE" && find src -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+    save source-hash "$hash"
+    if ! exists "$OPT/src"; then
+        stage=$(mktemp -d "$OPT/.source.XXXXXXXX")
+        ( cd "$SOURCE" && find src -type f -name '*.py' -print0 | xargs -0 -r cp --parents -t "$stage" )
+        chown -R root:root "$stage/src"
+        find "$stage/src" -type d -exec chmod 0755 {} +
+        find "$stage/src" -type f -exec chmod 0644 {} +
+        mv -T "$stage/src" "$OPT/src"
+        rmdir "$stage"
+    fi
+    root_dir "$OPT/src"
+    [[ $(cd "$OPT" && find src -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1) == "$hash" ]] ||
+        die "Installed source differs; do not overwrite. Uninstall first."
+    write_file /opt/rollcall-test/bin/rollcall 0755 root:root <<WRAPPER
+#!/bin/sh
+cd /opt/rollcall-test || exit 1
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.client.cli --socket /run/rollcall-test/query.sock "\$@"
+WRAPPER
+    write_file /opt/rollcall-test/bin/rollcall-admin 0755 root:root <<WRAPPER
+#!/bin/sh
+cd /opt/rollcall-test || exit 1
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.server.admin_cli --socket /run/rollcall-test/admin.sock "\$@"
+WRAPPER
+    write_file /etc/tmpfiles.d/rollcall-test.conf 0644 root:root <<'CONF'
+d /run/rollcall-test 0755 root root -
+CONF
+    systemd-tmpfiles --create /etc/tmpfiles.d/rollcall-test.conf
+    root_dir "$RUN"
+}
+server_identities() {
+    local name gid
+    for name in "${GROUPS_TEST[@]}"; do
+        if exists "$STATE/group-$name"; then
+            [[ $(getent group "$name" | cut -d: -f3) == "$(saved "group-$name")" ]] || die "Group changed: $name"
+        else
+            ! getent group "$name" >/dev/null || die "Unrecorded group: $name"
+            groupadd -r "$name"
+            save "group-$name" "$(getent group "$name" | cut -d: -f3)"
+        fi
+    done
+    for name in "${USERS_TEST[@]}"; do
+        if exists "$STATE/user-$name"; then
+            [[ $(id -u "$name") == "$(saved "user-$name")" ]] || die "User changed: $name"
+        else
+            ! getent passwd "$name" >/dev/null || die "Unrecorded user: $name"
+            useradd -r -g "$name" -M -s /sbin/nologin "$name"
+            save "user-$name" "$(id -u "$name")"
+        fi
+    done
+    [[ $(id -Gn rollcall-test-proxy) == rollcall-test-proxy ]] || die "Proxy has unexpected supplementary roles."
+    PROXY_UID=$(id -u rollcall-test-proxy)
+    if ! exists "$DATA"; then install -d -m 0700 -o rollcall-test-svc -g rollcall-test-svc "$DATA"; fi
+    [[ -d $DATA && ! -L $DATA && $(stat -c '%U:%G %a' "$DATA") == 'rollcall-test-svc:rollcall-test-svc 700' ]] ||
+        die "Unexpected repository directory permissions."
+}
+server_files() {
+    write_file /etc/rollcall-test/server.conf 0640 root:rollcall-test-svc <<'CONF'
+[server]
+data_directory = /var/lib/rollcall-test
+runtime_directory = /run/rollcall-test
+[groups]
+auditors = rollcall-test-auditors
+admins = rollcall-test-admins
+enrollment = rollcall-test-enrollment
+[timing]
+stale_host_seconds = 180
+prolonged_closing_seconds = 900
+[transport]
+request_timeout_seconds = 5
+nss_timeout_seconds = 1
+remote_workers = 8
+local_workers = 2
+[logging]
+level = INFO
+CONF
+    write_file /etc/systemd/system/rollcall-test-proxy.socket 0644 root:root <<'UNIT'
+[Unit]
+Description=RollCall test private HTTPS proxy socket
+After=systemd-tmpfiles-setup.service
+[Socket]
+ListenStream=/run/rollcall-test/https-proxy.sock
+FileDescriptorName=proxy
+Service=rollcall-test-server.service
+Accept=no
+SocketUser=root
+SocketGroup=rollcall-test-proxy
+SocketMode=0660
+Backlog=16
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+UNIT
+    write_file /etc/systemd/system/rollcall-test-admin.socket 0644 root:root <<'UNIT'
+[Unit]
+Description=RollCall test protected repository-local administration socket
+After=systemd-tmpfiles-setup.service
+[Socket]
+ListenStream=/run/rollcall-test/admin.sock
+FileDescriptorName=local
+Service=rollcall-test-server.service
+Accept=no
+SocketUser=root
+SocketGroup=rollcall-test-local
+SocketMode=0660
+Backlog=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+UNIT
+    write_file /etc/systemd/system/rollcall-test-server.service 0644 root:root <<UNIT
+[Unit]
+Description=RollCall test central authority
+Requires=rollcall-test-proxy.socket rollcall-test-admin.socket
+After=rollcall-test-proxy.socket rollcall-test-admin.socket
+[Service]
+Type=simple
+User=rollcall-test-svc
+Group=rollcall-test-svc
+Sockets=rollcall-test-proxy.socket rollcall-test-admin.socket
+WorkingDirectory=/opt/rollcall-test
+Environment=PYTHONPATH=/opt/rollcall-test/src
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=$PY -m rollcall.server.service --config /etc/rollcall-test/server.conf --audience $ORIGIN --proxy-uid $PROXY_UID
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+TasksMax=64
+UNIT
+    local dir
+    for dir in "$OPT/wsgi" "$OPT/empty-www"; do
+        if ! exists "$dir"; then install -d -m 0755 -o root -g root "$dir"; fi
+        root_dir "$dir"
+    done
+    write_file /opt/rollcall-test/wsgi/rollcall.wsgi 0644 <<'PYTHON'
+from rollcall.server.wsgi import create_application
+application = create_application("/run/rollcall-test/https-proxy.sock", listener_uid=0)
+PYTHON
+    write_file /etc/httpd/conf/rollcall-test.conf 0644 <<CONF
+ServerRoot "/etc/httpd"
+IncludeOptional conf.modules.d/*.conf
+Listen $REPO_IP:443 https
+ServerName $REPO_DNS
+User apache
+Group apache
+PidFile /run/rollcall-test-httpd/httpd.pid
+DefaultRuntimeDir /run/rollcall-test-httpd
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+TimeOut 10
+KeepAlive Off
+RequestReadTimeout header=5-10,MinRate=500 body=5-10,MinRate=500
+LimitRequestBody 8388608
+LimitRequestFields 32
+LimitRequestFieldSize 8192
+LimitRequestLine 2048
+
+<IfModule mpm_event_module>
+    ServerLimit 2
+    StartServers 1
+    ThreadsPerChild 8
+    MinSpareThreads 4
+    MaxSpareThreads 16
+    MaxRequestWorkers 16
+</IfModule>
+<IfModule mpm_worker_module>
+    ServerLimit 2
+    StartServers 1
+    ThreadsPerChild 8
+    MinSpareThreads 4
+    MaxSpareThreads 16
+    MaxRequestWorkers 16
+</IfModule>
+<IfModule mpm_prefork_module>
+    ServerLimit 16
+    MaxRequestWorkers 16
+</IfModule>
+
+ErrorLog /var/log/httpd/rollcall-test-error.log
+LogLevel warn
+LogFormat "%m %>s" rollcall_test
+CustomLog /var/log/httpd/rollcall-test-access.log rollcall_test
+<Directory />
+    AllowOverride None
+    Require all denied
+</Directory>
+DocumentRoot "/opt/rollcall-test/empty-www"
+WSGIRestrictEmbedded On
+WSGISocketPrefix /run/rollcall-test-httpd/wsgi
+<VirtualHost $REPO_IP:443>
+    ServerName $REPO_DNS
+    SSLEngine on
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite PROFILE=SYSTEM
+    SSLHonorCipherOrder on
+    SSLCertificateFile /etc/pki/tls/certs/rollcall-test.crt
+    SSLCertificateKeyFile /etc/pki/tls/private/rollcall-test.key
+    WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy processes=1 threads=8 python-path=/opt/rollcall-test/src listen-backlog=16 connect-timeout=2 socket-timeout=5 queue-timeout=5 request-timeout=10
+    WSGIProcessGroup rollcall-test
+    WSGIApplicationGroup %{GLOBAL}
+    WSGIScriptAlias / /opt/rollcall-test/wsgi/rollcall.wsgi
+    <Directory "/opt/rollcall-test/wsgi">
+        Options -Indexes
+        AllowOverride None
+        Require all granted
+    </Directory>
+</VirtualHost>
+CONF
+    write_file /etc/systemd/system/rollcall-test-httpd.service 0644 <<'UNIT'
+[Unit]
+Description=RollCall isolated Apache HTTPS test endpoint
+Requires=rollcall-test-server.service
+After=network-online.target rollcall-test-server.service
+Wants=network-online.target
+[Service]
+Type=simple
+RuntimeDirectory=rollcall-test-httpd
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-test-httpd
+ExecStartPre=/usr/sbin/restorecon /run/rollcall-test/https-proxy.sock
+ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+TasksMax=128
+UNIT
+}
+# Use a root-private staging directory, never regenerate a completed CA on
+# resume. Site-provided material is copied, not moved or replaced.
+server_pki() {
+    local stage="$STATE/pki" choice
+    if ! exists "$stage"; then
+        read_choice pki-mode 'TLS: generate short-lived test CA or use site certificate? (test/site)' test
+        [[ $REPLY == test || $REPLY == site ]] || die "Choose test or site."
+        choice=$REPLY; save pki-mode "$choice"
+        local temp
+        temp=$(mktemp -d "$STATE/.pki.XXXXXXXX")
+        if [[ $choice == test ]]; then
+            (
+                cd "$temp"
+                openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 30 \
+                    -subj '/CN=RollCall isolated test CA' \
+                    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+                    -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.pem
+                openssl req -new -newkey rsa:3072 -nodes -sha256 -subj "/CN=$REPO_DNS" -keyout server.key -out server.csr
+                printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$REPO_DNS" > server.ext
+                openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 14 -sha256 -extfile server.ext -out server.crt
+            )
+        else
+            ask "Path to site server certificate and chain"; local cert=$REPLY
+            ask "Path to site unencrypted server private key"; local key=$REPLY
+            ask "Path to trusted site CA bundle"; local ca=$REPLY
+            private_file "$key"
+            install -m 0600 -- "$cert" "$temp/server.crt"
+            install -m 0600 -- "$key" "$temp/server.key"
+            install -m 0600 -- "$ca" "$temp/ca.pem"
+        fi
+        openssl verify -CAfile "$temp/ca.pem" -untrusted "$temp/server.crt" -purpose sslserver -verify_hostname "$REPO_DNS" "$temp/server.crt"
+        [[ $(openssl x509 -in "$temp/server.crt" -pubkey -noout) == "$(openssl pkey -in "$temp/server.key" -passin pass: -pubout)" ]] ||
+            die "Certificate and private key do not match."
+        mv -T "$temp" "$stage"
+    fi
+    root_dir "$stage"
+    private_file "$stage/server.key"
+    write_file "$CRT" 0644 < "$stage/server.crt"
+    write_file "$TLSKEY" 0600 < "$stage/server.key"
+    write_file "$CA" 0644 < "$stage/ca.pem"
+    printf 'Transfer only public CA file %s via trusted channel; SHA-256:\n' "$CA"
+    sha256sum "$CA"
+}
+smoke() {
+    local code response
+    response=$(mktemp "$STATE/.probe.XXXXXXXX")
+    code=$(curl --noproxy '*' --silent --show-error --max-time 10 --cacert "$CA" --resolve "$REPO_DNS:443:$REPO_IP" \
+        -o "$response" -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$ORIGIN/v1/challenges") ||
+        die "TLS/connection check failed. Verify certificate, network and firewall."
+    [[ $code == 400 ]] || die "HTTPS challenge expected 400, got $code. Check journal and SELinux AVCs; do not relax enforcement."
+    "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"ok":False,"error":{"code":"invalid_request"}}' "$response" ||
+        die "Unexpected challenge response; not a validated RollCall result."
+    rm -f "$response"
+    printf 'HTTPS/authority smoke test passed.\n'
+}
+start_server() {
+    server_identities
+    server_pki
+    server_files
+    local i
+    for i in "${!FCONTEXTS[@]}"; do ensure_context "$i"; done
+    restorecon -R "$OPT"
+    restorecon -v "$ETC/server.conf" "$CA" "$CRT" "$TLSKEY" "$APACHE" "$UNITS"/rollcall-test-{proxy.socket,admin.socket,server.service,httpd.service}
+    systemd-analyze verify "$UNITS"/rollcall-test-{proxy.socket,admin.socket,server.service,httpd.service}
+    systemctl daemon-reload
+    systemctl start rollcall-test-proxy.socket rollcall-test-admin.socket rollcall-test-server.service
+    restorecon -v "$RUN/https-proxy.sock"
+    # Test access through the authority, not SQLite.
+    if runuser -u rollcall-test-proxy -- test -w "$RUN/admin.sock"; then die "Proxy can access admin socket."; fi
+    if runuser -u rollcall-test-proxy -- test -r "$DATA/rollcall.sqlite3"; then die "Proxy can read repository database."; fi
+    "$OPT/bin/rollcall-admin" hosts --all
+    systemctl start rollcall-test-httpd.service
+    smoke
+    printf 'Repository ready. No firewall rules added. Enroll clients locally using rollcall-admin.\n'
+}
+client_ca() {
+    if server_role; then return; fi
+    local source fingerprint actual
+    if ! exists "$CA"; then
+        ask "Path to independently transferred public CA PEM"; source=$REPLY
+        ask "Trusted SHA-256 of the CA file (64 hex digits)"; fingerprint=${REPLY,,}
+        [[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || die "Invalid CA fingerprint."
+        actual=$(sha256sum -- "$source" | cut -d' ' -f1)
+        [[ $actual == "$fingerprint" ]] || die "CA file hash mismatch."
+        openssl x509 -in "$source" -noout
+        save ca-hash "$fingerprint"
+        write_file "$CA" 0644 < "$source"
+    fi
+    [[ $(sha256sum "$CA" | cut -d' ' -f1) == "$(saved ca-hash)" ]] || die "CA has changed."
+}
+client_prepare() {
+    client_ca
+    smoke
+    local key kind
+    read_choice key-choice 'Use existing SSH host key or dedicated test key? (ssh/dedicated)' ssh
+    [[ $REPLY == ssh || $REPLY == dedicated ]] || die "Choose ssh or dedicated."
+    local choice=$REPLY
+    if [[ $choice == ssh ]]; then
+        read_choice key-path 'SSH host private key path' /etc/ssh/ssh_host_rsa_key
+        KEY=$REPLY
+        [[ $KEY =~ ^/etc/ssh/ssh_host_[A-Za-z0-9_-]+_key$ ]] || die "Use a standard SSH host private key path, or choose dedicated."
+        printf 'Existing key must be root-owned and not group/other accessible. If unsuitable, rerun and choose dedicated; no SSH permissions will be changed.\n'
+        private_file "$KEY"
+        kind=ssh_host
+    else
+        KEY=$ETC/host-key
+        if ! exists "$KEY"; then
+            absent "$KEY.pub"
+            ssh-keygen -q -t rsa -b 3072 -N '' -f "$KEY"
+        fi
+        private_file "$KEY"
+        kind=dedicated
+    fi
+    # Derive the public key from the actual private key, never export private material.
+    ssh-keygen -y -P '' -f "$KEY" | write_file "$STATE/enrollment.pub" 0600
+    save key-choice "$choice"
+    save key-path "$KEY"
+    # Refresh the diagnostic on resume (boot/network attributes may change);
+    # bind the derived machine ID and key to the first preparation.
+    local info derivative
+    info=$(mktemp "$STATE/.enrollment.XXXXXXXX")
+    "$OPT/bin/rollcall" enrollment-info > "$info"
+    derivative=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["derived_machine_id"])' "$info")
+    [[ $derivative =~ ^[0-9a-f]{64}$ ]] || die "Unexpected derived machine ID."
+    save machine-derivative "$derivative"
+    if exists "$STATE/enrollment.json"; then private_file "$STATE/enrollment.json"; fi
+    mv -T "$info" "$STATE/enrollment.json"
+    printf 'Derived machine ID for enrollment: %s\n' "$derivative"
+    printf 'Enrollment information (private): %s/enrollment.json\nVerified public key: %s/enrollment.pub\nKey kind: %s\n' "$STATE" "$STATE" "$kind"
+    ssh-keygen -lf "$STATE/enrollment.pub"
+    printf 'On repository, run rollcall-admin enroll with independently verified derived machine ID and PUBLIC key.\n'
+    read_choice host-id 'Assigned host UUID (leave empty to pause until enrollment)' ''
+    if [[ -z $REPLY ]]; then
+        printf 'Client prepared; no reporter started. Rerun this installer after enrollment.\n'
+        CLIENT_PAUSED=1
+        return 0
+    fi
+    uuid_valid "$REPLY" || die "Invalid host UUID."
+    HOST_ID=$REPLY; save host-id "$HOST_ID"
+}
+client_files() {
+    write_file /etc/rollcall-test/client.conf 0600 <<CONF
+[client]
+runtime_directory = /run/rollcall-test
+repository_origin = $ORIGIN
+host_id = $HOST_ID
+key_path = $KEY
+ca_file = /etc/rollcall-test/ca.pem
+[reporting]
+discovery_timeout_seconds = 5
+inventory_interval_seconds = 60
+inventory_jitter_seconds = 10
+connection_timeout_seconds = 2
+report_timeout_seconds = 5
+initial_retry_seconds = 5
+maximum_retry_seconds = 60
+[login]
+display_deadline_seconds = 2
+dialog_modal = false
+[logging]
+level = INFO
+CONF
+    write_file /etc/systemd/system/rollcall-test-client.service 0644 <<UNIT
+[Unit]
+Description=RollCall test host reporter and read-only query helper
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service systemd-logind.service
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/rollcall-test
+Environment=PYTHONPATH=/opt/rollcall-test/src
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=$PY -m rollcall.client.reporter --config /etc/rollcall-test/client.conf
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+TasksMax=32
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+start_client() {
+    # An enrollment pause is an intentional, successful partial deployment.
+    CLIENT_PAUSED=0
+    client_prepare
+    if (( CLIENT_PAUSED )); then return 0; fi
+    client_files
+    restorecon -v "$ETC/client.conf" "$CA" "$UNITS/rollcall-test-client.service"
+    systemd-analyze verify "$UNITS/rollcall-test-client.service"
+    systemctl daemon-reload
+    systemctl start rollcall-test-client.service
+    systemctl is-active --quiet rollcall-test-client.service || die "Reporter not active."
+    printf 'Reporter started (not enabled). Confirm a complete inventory at repository with rollcall-admin hosts --all --verbose.\n'
+}
+main() {
+    case "${1-}" in -h|--help) usage; return;; ''|--uninstall) ;; *) usage >&2; exit 2;; esac
+    [[ $# -le 1 ]] || die "Unexpected arguments."
+    [[ $EUID == 0 ]] || die "Run as root on an isolated test system."
+    [[ -t 0 ]] || die "Interactive terminal required."
+    # Serialize install, resume and uninstall using a root-controlled lock.
+    if exists /run/rollcall-test-install.lock; then private_file /run/rollcall-test-install.lock; fi
+    exec 9>>/run/rollcall-test-install.lock
+    flock -n 9 || die "Another installer is running."
+    if [[ ${1-} == --uninstall ]]; then uninstall; return; fi
+    select_os
+    preflight
+    packages
+    common_files
+    if server_role; then start_server; fi
+    if client_role; then start_client; fi
+    printf 'See docs/manual-test-deployment.md for enrollment, tests and troubleshooting.\n'
+}
+# Sourceable only for unprivileged tests of pure validation functions.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    trap 'printf "Installer stopped at line %s. Correct the failure and rerun, or use --uninstall. No security bypass is attempted.\n" "$LINENO" >&2' ERR
+    main "$@"
+fi

@@ -9,6 +9,125 @@ Do not use an existing production Apache server, repository database, or host
 credentials belonging to another machine. Phase 10 must still deliver and
 validate the supported RPMs, units, Apache and SELinux policy.
 
+## Quick start (recommended: interactive installer)
+
+The temporary [install-test.sh](../scripts/install-test.sh) automates the
+manual setup in §§2–5 on both supported RHEL releases. Use it on fresh,
+disposable test hosts before proceeding to the end-to-end tests in §6.
+It is not the future RPM installer.
+
+1. On the connected checkout, archive the reviewed revision and record its
+   checksum:
+
+   ```bash
+   git archive --format=tar.gz --prefix=rollcall-test/ -o rollcall-test.tar.gz HEAD
+   sha256sum rollcall-test.tar.gz > rollcall-test.tar.gz.sha256
+   ```
+
+   Transfer both files through the approved air-gap procedure. Verify the
+   checksum against an independently trusted value, then extract into an
+   empty staging directory (not `/opt/rollcall-test`). Review the script
+   before executing it as root.
+
+   ```bash
+   sha256sum -c rollcall-test.tar.gz.sha256
+   tar -xzf rollcall-test.tar.gz
+   cd rollcall-test
+   sudo bash scripts/install-test.sh
+   ```
+
+2. On the repository host, choose **server** (or **both** to report its
+   own sessions). Enter the repository's DNS name and IPv4 address; the
+   script requires the name to resolve consistently. If required vendor
+   RPMs are missing, it asks for approved local BaseOS and AppStream
+   repository IDs and confirmation before installing them. It asks
+   whether to create a disposable test CA or use an existing site
+   certificate/key/CA. It then creates the isolated services, labels and
+   configuration and validates the local HTTPS/authority connection.
+
+   In enforcing mode, an SELinux Unix stream permission denial may
+   still block the HTTPS check (see §4.3). Stop and inspect that denial;
+   the script never installs a broad policy, changes enforcement or
+   modifies firewall rules. If necessary, arrange a site-approved
+   network ACL as described in §4.4. Do not bypass TLS verification.
+
+3. Transfer just the repository's public
+   `/etc/rollcall-test/ca.pem` and its separately verified SHA-256 to
+   each client. On each client run the same installer, choose **client**,
+   specify the same DNS/IP, give the public CA path and trusted hash,
+   then choose an existing SSH host key or a dedicated test key. The
+   script displays the derived machine ID and the fingerprint of the
+   verified public key, and stores enrollment information under
+   `/var/lib/rollcall-test-install/`. Press Enter at the host UUID
+   prompt to pause without starting the reporter. If an existing SSH host
+   key has group/other access or is not compatible with RollCall, choose a
+   dedicated test key instead; never change the existing key permissions.
+
+4. Independently verify the client identity and transfer **only** its
+   public `enrollment.pub` file to the repository. On the repository
+   itself, run (replace the placeholders with the verified values;
+   use `dedicated` instead of `ssh_host` if selected):
+
+   ```bash
+   sudo /opt/rollcall-test/bin/rollcall-admin enroll \
+     --machine-derivative DERIVED_MACHINE_ID \
+     --public-key /path/to/verified-client.pub --kind ssh_host \
+     --hostname CLIENT_NAME --reason 'verified isolated test client' --json
+   ```
+
+   The result contains the assigned `host_id` (UUID). Enrollment is not
+   an installer operation, even when server and client share a host.
+   Verify the result before proceeding; do not retry an uncertain
+   enrollment blindly (see §5.2).
+
+5. Rerun `sudo bash scripts/install-test.sh` on the client (or the
+   combined host) from the same reviewed archive. The saved choices
+   are reused. Enter the assigned UUID to start the reporter.
+   On the repository check:
+
+   ```bash
+   sudo /opt/rollcall-test/bin/rollcall-admin hosts --all --verbose
+   sudo /opt/rollcall-test/bin/rollcall-admin list --all --verbose
+   ```
+
+   Proceed to §6 after a successful complete inventory is acknowledged.
+   The services are started but not enabled for automatic boot startup;
+   follow the explicit reboot test instructions when needed.
+
+### Resume and uninstall
+
+Rerunning the installer with the **same source and role** resumes completed
+steps, reuses the test CA and configuration, and refuses to overwrite
+differing files. If it finds pre-existing test paths, accounts or service
+names before creating its ownership marker, it stops rather than adopting
+an earlier installation. A failed or interrupted identity/SELinux creation
+whose ownership cannot be confirmed also stops for manual review. Do not
+delete the marker to bypass such a guard.
+
+When done, first stop/uninstall clients, then the repository (or a combined
+host in one operation). Run from the original extracted source:
+
+```bash
+sudo bash scripts/install-test.sh --uninstall
+```
+
+**No RPMs are uninstalled** — neither pre-existing packages nor packages
+installed by this test utility. Uninstall stops the installer-owned test
+services, archives test files, database, configuration, keys and logs in
+a root-only `/root/rollcall-test-uninstalled.*` directory, and removes
+only the recorded test identities and narrow SELinux customizations. It
+does not remove site SSH keys, site certificates at their original paths,
+system Apache configuration, existing users/groups, or site packages.
+Manually added firewall rules and any external site policy changes must
+be reverted separately. Keep the private archive or dispose of it through
+the site's approved procedure. A manually deployed installation without
+the installer's marker must use §8 instead.
+
+The remaining manual steps are retained for detailed troubleshooting or
+for an administrator who wants to configure the test environment by hand.
+**Do not run both installation methods on the same host.** The end-to-end
+tests use the same service names and paths with either method.
+
 ## 1. Test layout and conventions
 
 One repository server and two clients are ideal; two machines suffice by also
@@ -873,7 +992,7 @@ current system policy, SELinux AVCs and matching audience; no timeout
 increase as first remedy.
 
 Start commands are runtime only. Do not enable automatic startup on a
-normal host. Reboot test §6.6 contains the explicit test-only enable/disable
+normal host. Reboot test §6.7 contains the explicit test-only enable/disable
 steps. **No PAM stack modifications or login notification tests yet.**
 The reporter observes existing OS sessions asynchronously.
 
