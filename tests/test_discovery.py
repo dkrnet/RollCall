@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 from unittest.mock import patch
 
 from rollcall.client import discovery
+from rollcall.client.diagnostic_privacy import DiagnosticAliases
 from rollcall.client.discovery import (
     Inventory, Changes, changes_between, collect, discover, normalize,
 )
@@ -205,6 +206,158 @@ class CollectionTests(unittest.TestCase):
         with patch.object(discovery, "discover", return_value=Inventory(False, failure="unavailable")), redirect_stdout(io.StringIO()) as stdout:
             self.assertEqual(discovery.main([]), 2)
             self.assertFalse(json.loads(stdout.getvalue())["complete"])
+
+
+class DiagnosticPrivacyTests(unittest.TestCase):
+    def fixture(self):
+        # Same name, different UID; different name, same UID. Never collapse
+        # either distinction. IDs, addresses and all custom strings are synthetic.
+        rows = (listed("private-session-a", "private-user-a", 57891, "private-seat"),
+                listed("private-session-b", "private-user-a", 57892),
+                listed("private-session-c", "private-user-b", 57891))
+        props = {
+            rows[0].path: properties(rows[0], RemoteHost="192.0.2.89",
+                                     TTY="private-tty", Display="private-display",
+                                     Leader=984321, Timestamp=1234567890123456,
+                                     IdleSinceHint=1234567890123457,
+                                     Service="private-service", Type="private-type",
+                                     State="private-state", Class="private-class"),
+            rows[1].path: properties(rows[1], RemoteHost="2001:db8::89",
+                                     State="closing"),
+            rows[2].path: properties(rows[2], RemoteHost="private-host.example.test",
+                                     IdleHint=None, Leader=0),
+        }
+        return capture(FakeBus(rows, props=props))
+
+    def cli(self, inventory, *args):
+        with patch.object(discovery, "discover", return_value=inventory), patch.object(
+                discovery.os, "geteuid", return_value=0), redirect_stdout(io.StringIO()) as out:
+            code = discovery.main(list(args))
+        return code, json.loads(out.getvalue())
+
+    def assert_private(self, output):
+        encoded = json.dumps(output)
+        for forbidden in ("private-", "192.0.2.89", "2001:db8::89", "57891", "57892",
+                          "984321", "1234567890123456", "1234567890123457",
+                          "pts/1", EPOCH[0], EPOCH[1]):
+            self.assertNotIn(forbidden, encoded)
+
+    def test_details_anonymize_every_identity_and_preserve_relationships(self):
+        inventory = self.fixture()
+        raw = asdict(inventory)
+        code, output = self.cli(inventory, "--details")
+        self.assertEqual(code, 0)
+        self.assertTrue(output["anonymized"])
+        self.assert_private(output)
+        rows = output["sessions"]
+        a, b, c = (row["observation"] for row in rows)
+        self.assertEqual(set(a), set(raw["sessions"][0]["observation"]))
+        self.assertEqual(set(rows[0]), set(raw["sessions"][0]))
+        self.assertEqual(a["username"], b["username"])
+        self.assertNotEqual(a["username"], c["username"])
+        self.assertEqual(a["uid"], c["uid"])
+        self.assertNotEqual(a["uid"], b["uid"])
+        self.assertEqual(len({x["session_id"] for x in (a, b, c)}), 3)
+        self.assertEqual(a["remote_host"], a["remote_address"])
+        self.assertTrue(a["remote_address"].startswith("ipv4-"))
+        self.assertEqual(b["remote_host"], b["remote_address"])
+        self.assertTrue(b["remote_address"].startswith("ipv6-"))
+        self.assertTrue(c["remote_host"].startswith("host-"))
+        self.assertIsNone(c["remote_address"])
+        self.assertEqual(a["last_verified_us"], a["state_observed_us"])
+        self.assertEqual(a["last_verified_us"], b["last_verified_us"])
+        self.assertNotEqual(a["started_us"], a["idle_since_us"])
+        self.assertIsNone(a["transition_us"])
+        self.assertFalse(a["idle_hint"])
+        self.assertIsNone(c["idle_hint"])
+        self.assertIsNone(c["idle_since_us"])
+        self.assertIsNone(rows[2]["leader"])
+        self.assertTrue(rows[0]["remote"])
+        self.assertEqual(b["os_state"], "closing")
+        self.assertEqual(b["login_service"], "sshd")
+        self.assertEqual(b["session_type"], "tty")
+        self.assertEqual(rows[1]["session_class"], "user")
+        for value, prefix in ((a["username"], "user-"), (a["uid"], "uid-"),
+                              (a["session_id"], "session-"), (a["terminal"], "tty-"),
+                              (a["display"], "display-"), (a["started_us"], "time-"),
+                              (rows[0]["seat"], "seat-"), (rows[0]["leader"], "pid-"),
+                              (a["login_service"], "service-"), (a["session_type"], "type-"),
+                              (a["os_state"], "state-"), (rows[0]["session_class"], "class-")):
+            self.assertTrue(value.startswith(prefix))
+        # Anonymization never mutates the authoritative capture.
+        self.assertEqual(asdict(inventory), raw)
+
+    def test_aggregate_masks_custom_labels_and_preserves_counts(self):
+        code, output = self.cli(self.fixture())
+        self.assertEqual(code, 0)
+        self.assert_private(output)
+        self.assertEqual(output["observed_count"], 3)
+        self.assertEqual(sum(row["count"] for row in output["categories"]), 3)
+        self.assertIn({"service": "sshd", "type": "tty", "state": "closing",
+                       "class": "user", "count": 1}, output["categories"])
+        self.assertIn({"service": "service-001", "type": "type-001",
+                       "state": "state-001", "class": "class-001", "count": 1},
+                      output["categories"])
+
+    def test_watch_events_use_same_aliases_and_new_run_resets(self):
+        before = self.fixture()
+        a, b, c = before.sessions
+        changed = replace(a, observation=replace(a.observation, os_state="closing"))
+        new = replace(c, observation=replace(c.observation, session_id="private-session-new"))
+        after = replace(before, sessions=(changed, c, new))
+        now = [0.0]
+
+        def clock():
+            return now[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def discover_once(**kwargs):
+            now[0] += 0.5
+            return before if now[0] <= 0.5 else after
+
+        with patch.object(discovery, "discover", side_effect=discover_once), patch.object(
+                discovery.os, "geteuid", return_value=0), patch.object(
+                discovery.time, "monotonic", side_effect=clock), patch.object(
+                discovery.time, "sleep", side_effect=sleep), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(discovery.main(["--details", "--watch", "1"]), 0)
+        initial, subsequent = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assert_private(initial)
+        self.assert_private(subsequent)
+        ids = [row["observation"]["session_id"] for row in initial["sessions"]]
+        events = {event["kind"]: event for event in subsequent["events"]}
+        self.assertTrue(subsequent["changes_reliable"])
+        self.assertEqual(events["changed"]["session_id"], ids[0])
+        self.assertEqual(events["changed"]["observation"], subsequent["sessions"][0]["observation"])
+        self.assertEqual(events["terminated"]["session_id"], ids[1])
+        self.assertIsNone(events["terminated"]["observation"])
+        self.assertTrue(events["terminated"]["verified_absence"])
+        self.assertEqual(events["established"]["observation"], subsequent["sessions"][2]["observation"])
+        self.assertNotIn(events["established"]["session_id"], ids)
+        self.assertEqual(events["established"]["observation"]["username"],
+                         initial["sessions"][2]["observation"]["username"])
+        # New command has independent aliases, not a persistent fingerprint.
+        _, alone = self.cli(replace(before, sessions=(c,)), "--details")
+        self.assertEqual(alone["sessions"][0]["observation"]["session_id"], ids[0])
+        self.assertNotEqual(alone["sessions"][0]["observation"]["username"],
+                            initial["sessions"][2]["observation"]["username"])
+
+    def test_alias_exhaustion_stops_without_raw_fallback(self):
+        with patch.object(discovery, "DiagnosticAliases", return_value=DiagnosticAliases(limit=1)):
+            code, output = self.cli(self.fixture(), "--details")
+        self.assertEqual(code, 2)
+        self.assertEqual(output, {"anonymized": True, "complete": False,
+                                  "failure": "diagnostic_privacy_limit"})
+
+    def test_details_still_require_root(self):
+        with patch.object(discovery.os, "geteuid", return_value=1000), patch.object(
+                discovery, "discover") as discover_mock:
+            with patch("sys.stderr", new=io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    discovery.main(["--details"])
+            self.assertEqual(error.exception.code, 2)
+            discover_mock.assert_not_called()
 
 
 class NativeMessageTests(unittest.TestCase):

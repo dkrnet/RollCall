@@ -118,7 +118,7 @@
 
 **RT-054** Verify malformed report inputs, excessive payloads, injection strings, malicious state values and untrusted IDs are rejected without code execution, query injection or partial mutation.
 
-**RT-055** Verify protected logs and response messages redact credentials and unnecessary sensitive details.
+**RT-055** Verify protected logs and response messages redact credentials and unnecessary sensitive details. Verify the standalone discovery diagnostic automatically anonymizes usernames, UIDs, session identifiers, IPv4/IPv6 addresses, hostnames, terminals, displays, seats, leaders, timestamps and unknown category strings; preserve recognized categories, unknown/null semantics, separate username/UID relationships, event correlation across a watch invocation, and reset aliases on a new invocation. Verify alias exhaustion fails closed without printing raw data, detailed output remains root-only, and internal authoritative observations are unchanged.
 
 **RT-REMOVE-001** Verify verified termination, newer complete inventory absence, verified reboot and authorized administrative removal; retain records on incomplete inventory, unverified logout, closing, age, unreachable/silent hosts, revoked enrollment and identity conflict. Verify no age-based deletion configuration in initial release.
 
