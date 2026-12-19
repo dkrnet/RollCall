@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Local read-only logind collection, supervised worker and diagnostic CLI.
 
-For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details] [--changes-only] [--table]
+For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details] [--changes-only] [--table] [--no-anonymize]
 No repository connection, PAM change, login manipulation or persistent inventory.
 """
 import argparse
@@ -18,7 +18,7 @@ from dataclasses import dataclass, fields
 from typing import Optional, Tuple
 
 from rollcall.client.diagnostic_format import render_table
-from rollcall.client.diagnostic_privacy import DiagnosticAliases, PrivacyLimit
+from rollcall.client.diagnostic_privacy import DiagnosticAliases, LocalDiagnosticValues, PrivacyLimit
 from rollcall.client.sd_bus import BusError, ListedSession, LogindBus, MAX_SESSIONS
 from rollcall.common import wire
 from rollcall.common.models import SessionObservation
@@ -172,9 +172,11 @@ def collect(bus, deadline, *, wait=0, clock=lambda: time.time_ns() // 1000):
         source_count = bus.source_changes
         epoch = bus.epoch()
         first = _list_map(bus.list_sessions(epoch[1]))
-        for session_id in sorted(first):
+        # Retain ListSessions enumeration order (as loginctl does) to
+        # simplify side-by-side diagnostics. Membership comparison is
+        # order-independent, and event candidates remain ID-correlated.
+        for row in first.values():
             deadline.remaining()
-            row = first[session_id]
             try:
                 properties = bus.properties(epoch[1], row.path)
                 sessions.append(normalize(row, properties, clock()))
@@ -290,7 +292,7 @@ def discover(*, timeout=5, wait=0):
 
 def _diagnostic(inventory, changes, *, details, aliases):
     result = {
-        "anonymized": True, "complete": inventory.complete, "failure": inventory.failure,
+        "anonymized": aliases.anonymized, "complete": inventory.complete, "failure": inventory.failure,
         "observed_count": len(inventory.sessions), "signal_triggered": inventory.triggered,
         "signal_hints": list(inventory.signals),
         "changes_reliable": changes.reliable,
@@ -300,7 +302,7 @@ def _diagnostic(inventory, changes, *, details, aliases):
         result["sessions"] = [aliases.session(row) for row in inventory.sessions]
         result["events"] = [aliases.event(event) for event in changes.events]
     else:
-        # Only safe category names or placeholders are included in the summary.
+        # Category values use the same selected privacy projection as details.
         by_category = Counter(aliases.categories(row) for row in inventory.sessions)
         result["categories"] = [{"service": service, "type": kind, "state": state,
                                  "class": session_class, "count": count}
@@ -326,11 +328,13 @@ def _watch_changed(previous, current, changes):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only local logind diagnostic (no services or PAM changes)")
-    parser.add_argument("--details", action="store_true", help="include anonymized individual session and event details (root only)")
+    parser.add_argument("--details", action="store_true", help="include individual session and event details (root only; anonymized by default)")
     parser.add_argument("--watch", metavar="SECONDS", type=float, default=0,
                         help="finite observation window (0 for one capture, max 3600)")
     parser.add_argument("--table", action="store_true",
-                        help="print a human-readable anonymized table instead of JSON")
+                        help="print a human-readable table instead of JSON")
+    parser.add_argument("--no-anonymize", action="store_true",
+                        help="show actual sensitive OS values for local comparison (root only; do not share)")
     parser.add_argument("--changes-only", action="store_true",
                         help="with --watch, omit unchanged successful captures (keep events, signals and failures)")
     parser.add_argument("--interval", metavar="SECONDS", type=float, default=2,
@@ -338,6 +342,8 @@ def main(argv=None):
     parser.add_argument("--timeout", metavar="SECONDS", type=float, default=5,
                         help="overall deadline per collection/wait, default 5 (max 60)")
     options = parser.parse_args(argv)
+    if options.no_anonymize and os.geteuid() != 0:
+        parser.error("--no-anonymize requires local root")
     if options.details and os.geteuid() != 0:
         parser.error("--details requires local root")
     if (not math.isfinite(options.watch) or not 0 <= options.watch <= MAX_WATCH
@@ -351,7 +357,12 @@ def main(argv=None):
             _capture_timeout(options.timeout, options.interval)
     except ValueError:
         parser.error("invalid timeout (watch interval must leave collection time)")
-    aliases = DiagnosticAliases()
+    if options.no_anonymize:
+        print("WARNING: unredacted diagnostic contains sensitive local OS values; keep it local.",
+              file=sys.stderr, flush=True)
+        aliases = LocalDiagnosticValues()
+    else:
+        aliases = DiagnosticAliases()
     previous = None
     failed = False
     end = time.monotonic() + options.watch
