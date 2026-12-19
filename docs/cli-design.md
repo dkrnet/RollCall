@@ -1,0 +1,103 @@
+# Phase 8 — command-line utilities and authorized reporting status
+
+Reuse Python 3.9–3.12 standard-library argparse, Linux Unix stream
+SO_PEERCRED, protected sockets, SQLite, and the existing approved vendor
+PyCA/HTTPS adapters. No new required RPM, framework, or privileged daemon.
+The CLI and helper are compatible with the approved RHEL 8.10/Python 3.12
+and RHEL 9/Python 3.9 targets; installed systemd/SELinux integration is a
+separate gate.
+
+## Interfaces and trust
+
+The existing root reporter owns /run/rollcall/query.sock (or configured
+runtime directory), separate from the repository admin and proxy sockets.
+It accepts exactly one version-1 query frame per connection, at most 4096
+bytes; no claimed identity, caller-selected operation/proof/host, or mutation.
+The socket is root-created in a root-protected directory and mode 0666:
+permission to connect is not authorization. The helper obtains the connecting
+kernel UID, resolves the exact local NSS username/UID in a bounded one-second
+child, and signs only an AttestedQuery bound to the enrolled host and that
+identity, using the existing validated HTTPS client. Two independent bounded
+read workers, finite backlog four, no executor queue. Reads never delay the
+single-flight report loop, and do not share its sequence numbers. The entire
+accepted read uses the configured report deadline (default five seconds),
+including framing, NSS, proof, network, and response; client has its own
+five-second deadline. Failure is explicit; no cached session data. A compromised
+privileged enrolled host can falsely attest identities for centrally authorized
+reads, never human writes. PAM identity intake remains Phase 9; do not trust
+PAM environment variables or substitute arbitrary user identity via this socket.
+
+rollcall-admin uses only the root-created repository-local admin.sock via the
+existing bounded local protocol. The central service alone checks kernel peer
+roles and mediates every mutation; no direct DB access, no remote admin route.
+A local admin CLI read uses the same central role check; repository-local
+root may use --all even when its NSS account cannot be resolved. No write
+is automatically retried after an uncertain response.
+
+## Syntax and output
+
+* rollcall list [--all] [--user NAME] [--uid UID] [--host UUID-or-exact-name]
+  [--verbose] [--json] (default command: list)
+* rollcall hosts|status [--all] [--host UUID-or-exact-name] [--verbose] [--json]
+* rollcall enrollment-info (root-only; outputs local derivative/boot and
+  available attributes, never raw machine ID or private key). This is intended
+  for trusted administrators preparing independently verified public keys.
+* Both CLIs support --socket PATH (absolute, root-owned socket and root-protected
+  ancestors without symlinks), --timeout SECONDS (bounded
+  to 60), --help, --version. Global options precede the command.
+* rollcall-admin list|hosts|status have the same read flags, plus enroll,
+  rotate, revoke, enable, disable, approve-instance, enrollment-status and
+  remove. See their --help. Enroll/rotate read one bounded public-key file,
+  never a private key. Exact host UUIDs are mandatory for writes. Bulk removal
+  requires an explicit scope (--all-host or --user + --uid) and explicit --confirm
+  in interactive and scripted use; there is no blocking confirmation prompt.
+  Individual removal requires --boot and --session. Every write requires
+  --reason. Boot approval requires --prior-boot or --no-prior-boot and explicit
+  --confirm-independent-verification (operator/provisioning must actually
+  verify continuity). No OS termination or enrollment automation.
+* Success exit 0; invalid CLI arguments exit 2; authentication/authorization
+  denied exit 3; unavailable, timeout or uncertain remote result exit 4;
+  rejected request exit 5. JSON success and error carry version 1 and
+  explicit ok/result or ok/error; errors are not empty inventories. Mutation
+  response loss is explicitly uncertain; verify state before retrying.
+* Human-readable output uses a compact table on wide terminals and wrapped
+  labeled rows on narrow ones. No ANSI/color; escape control/non-ASCII
+  characters in human-readable fields. --verbose shows full composite key,
+  host name, timestamps, remote/terminal/display, state, idle and freshness;
+  JSON always contains authorized details, not anonymized diagnostics.
+  Stable order: host UUID, boot UUID, session ID; hosts by UUID.
+  Actual hostnames are display/selection attributes, not identifiers.
+  Exact hostname/FQDN filter may match multiple hosts; write scopes use UUIDs.
+
+## Central projection and coverage
+
+Extend existing signed QuerySpec with an optional view (list/hosts/status)
+and exact host_name; legacy four-field session-only queries and their digest
+remain accepted. Both additions are bound to the signed read digest.
+Existing legacy response stays sessions-only. Extended response contains
+as_of_us (repository clock), scope, coverage, hosts and sessions (list only).
+Central role checks and exact username/UID scope precede filters. Only
+all-read-authorized --all queries may disclose every enrolled host, including
+zero-session, disabled, unreported or stale hosts; own queries expose host
+details only for hosts with matching own sessions, never unrelated hosts or
+other users' counts. Own coverage is explicitly limited, even when empty.
+Host counts are matched authorized sessions, not necessarily total sessions.
+
+For current-boot reporting, show latest accepted report and complete inventory
+receipt. A host is disabled, held, unknown (no current report), incomplete
+(no complete snapshot in its live generation), stale (receipt or complete
+inventory older than configured threshold, or clock anomaly), or recent.
+A recent zero count means zero known matching sessions after recent complete
+inventory; never infer zero from failure or silence. Coverage is recent only
+for an all-host, unfiltered, all-read query with at least one enrolled host
+and all hosts recent; otherwise limited or incomplete. All results are
+last-known, not guaranteed current. Session freshness uses central receipt
+time, recent OS verification (clock anomalies are unverified) and host coverage; separately expose OS observed/verified timestamps
+and idle hint/idle-since. Do not deduce disconnect/termination from idle or
+freshness, or manufacture closing-transition time. Max 10,000 sessions/hosts
+and existing 8 MiB response budget; no silent truncation.
+
+Phase 8 acceptance: deterministic parser, presentation and authorization tests,
+including real signed isolated API and local peer tests, no PAM changes.
+Phase 7 RHEL activity/deadline follow-up and end-to-end installed vendor TLS,
+service, SELinux and CLI tests remain live integration gates.

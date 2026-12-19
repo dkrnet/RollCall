@@ -302,6 +302,20 @@ class RepositoryTransaction:
         row = self._db.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
         return _host(row) if row is not None else None
 
+    def hosts(self, *, host_id=None, host_name=None):
+        clauses, args = [], []
+        if host_id is not None:
+            clauses.append("host_id = ?")
+            args.append(host_id)
+        if host_name is not None:
+            clauses.append("(hostname = ? OR fqdn = ?)")
+            args.extend((host_name, host_name))
+        query = "SELECT * FROM hosts"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        for row in self._db.execute(query + " ORDER BY host_id", args):
+            yield _host(row)
+
     def hosts_for_derived_machine(self, derived_machine_id: str) -> Iterator[HostRecord]:
         rows = self._db.execute(
             "SELECT * FROM hosts WHERE derived_machine_id = ? ORDER BY host_id",
@@ -412,12 +426,16 @@ class RepositoryTransaction:
     def sessions(
         self, *, host_id: Optional[str] = None, owner: Optional[Tuple[str, int]] = None,
         username: Optional[str] = None, numeric_uid: Optional[int] = None,
+        host_name: Optional[str] = None,
     ) -> Iterator[SessionRecord]:
         """Stream an already-authorized inventory within the transaction."""
         clauses, arguments = [], []
         if host_id is not None:
             clauses.append("host_id = ?")
             arguments.append(host_id)
+        if host_name is not None:
+            clauses.append("host_id IN (SELECT host_id FROM hosts WHERE hostname = ? OR fqdn = ?)")
+            arguments.extend((host_name, host_name))
         if owner is not None:
             clauses.extend(("username = ?", "uid = ?"))
             arguments.extend(owner)

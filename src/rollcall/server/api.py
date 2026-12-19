@@ -66,8 +66,9 @@ class API:
                 return asdict(self.authority.apply_report(nonce, signature, wire.report(payload),
                                                           received_us=now))
             if route == "/v1/queries":
-                return {"sessions": [asdict(row) for row in self.authority.remote_query(
-                    nonce, signature, wire.attested_query(payload), at_us=now)]}
+                query = wire.attested_query(payload)
+                result = self.authority.remote_query(nonce, signature, query, at_us=now)
+                return {"sessions": [asdict(row) for row in result]} if query.query.view == "sessions" else result
             self.authority.update_attributes(nonce, signature, wire.attributes(payload), at_us=now)
             return {}
         if type(request) is dict and type(request.get("route")) is str and request["route"] not in wire.NETWORK_ROUTES:
@@ -83,7 +84,9 @@ class API:
             op, body = request["operation"], request["body"]
             now = self.clock()
             if op == "query":
-                return {"sessions": [asdict(row) for row in self.authority.local_query(connection, wire.query(body))]}
+                query = wire.query(body)
+                result = self.authority.local_query(connection, query, at_us=now)
+                return {"sessions": [asdict(row) for row in result]} if query.view == "sessions" else result
             if op == "remove":
                 wire.object_fields(body, ("scope", "reason", "confirm_bulk"))
                 scope = dict(wire.object_fields(body["scope"], ("host_id", "key", "owner")))

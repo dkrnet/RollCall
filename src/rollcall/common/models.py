@@ -217,10 +217,18 @@ class QuerySpec:
     host_id: Optional[str] = None
     username: Optional[str] = None
     uid: Optional[int] = None
+    view: str = "sessions"
+    host_name: Optional[str] = None
 
     def __post_init__(self):
         if type(self.all_sessions) is not bool:
             raise AuthenticationError("Invalid query scope")
+        if self.view not in ("sessions", "list", "hosts", "status"):
+            raise AuthenticationError("Invalid query view")
+        if self.host_name is not None:
+            identifier(self.host_name, maximum=256)
+            if self.host_id is not None:
+                raise AuthenticationError("Conflicting host filters")
         if self.host_id is not None:
             uuid_id(self.host_id)
         if self.username is not None:
@@ -239,4 +247,9 @@ class AttestedQuery:
             raise AuthenticationError("Invalid attested query")
 
     def digest(self):
-        return payload_digest(asdict(self))
+        data = asdict(self)
+        # Retain the Phase 4/5 digest for legacy session-only requests.
+        if self.query.view == "sessions" and self.query.host_name is None:
+            data["query"].pop("view")
+            data["query"].pop("host_name")
+        return payload_digest(data)

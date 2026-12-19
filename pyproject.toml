@@ -20,6 +20,10 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 
+[project.scripts]
+rollcall = "rollcall.client.cli:main"
+rollcall-admin = "rollcall.server.admin_cli:main"
+
 [project.optional-dependencies]
 test = ["pytest>=8.4.2,<9"]
 

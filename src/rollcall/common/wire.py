@@ -130,6 +130,8 @@ def report(value):
 
 
 def query(value):
+    if type(value) is dict and set(value) == {"all_sessions", "host_id", "username", "uid"}:
+        return QuerySpec(**value)  # legacy v1 query, legacy signed digest
     return construct(QuerySpec, value)
 
 

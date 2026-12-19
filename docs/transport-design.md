@@ -120,7 +120,7 @@ Only these paths are defined:
 | /v1/challenges | RequestClaim (host_id, credential_ref, derived_machine_id, boot_id, purpose, body_digest) | Challenge (audience, epoch, nonce, claim) |
 | /v1/generations | Proof with body {action: open_generation} | generation |
 | /v1/reports | Proof with normalized Report body | updated, removed, ignored, duplicate, complete_boundary_advanced |
-| /v1/queries | Proof with normalized AttestedQuery body | sessions array of normalized SessionRecord |
+| /v1/queries | Proof with normalized AttestedQuery body (Phase 8 extended signed view/host_name) | legacy sessions array, or authorized host/session/status projection |
 | /v1/attributes | Proof with normalized HostAttributes body | empty object |
 
 All proof bodies are objects with exactly nonce (64 hex chars), signature
@@ -158,9 +158,7 @@ Errors intentionally omit exception messages, data, credentials, and details of
 protected hosts/users. Transport loss, malformed response, unexpected HTTP status,
 plain HTTP, TLS failure and saturation must never be presented as empty success.
 No response caching. A query that exceeds a limit is an explicit error, not a
-truncated inventory; narrow the query filters. Host/status presentation and
-freshness classification for the CLI remain Phase 8 (additional authorized
-read contracts may be needed).
+truncated inventory; narrow the query filters. Phase 8 adds authorized host/status presentation and freshness classification; see [CLI design](cli-design.md). Legacy four-field QuerySpec and digest remain valid.
 
 ## Repository-local protocol
 
@@ -174,7 +172,7 @@ with only route and body. They are never multiplexed or interchangeable.
 
 | Local operation | Exact body fields |
 | --- | --- |
-| query | all_sessions, host_id, username, uid |
+| query | all_sessions, host_id, username, uid (legacy), or these plus view, host_name (Phase 8) |
 | remove | scope {host_id,key,owner}, reason, confirm_bulk; key is SessionKey or null, owner is [username,uid] or null |
 | enroll | derived_machine_id, public_key, reason, kind, attributes, confirm_duplicate_machine |
 | rotate | host_id, public_key, reason, kind |
@@ -189,7 +187,7 @@ for enrollment_status; empty object for the remaining mutations. All existing
 Phase 4 role checks, generation fences, confirmation and audits remain mandatory.
 No OS session termination. No caller-supplied actor, receipt timestamp, groups or
 proof of independent reboot verification beyond the authenticated operator's
-explicit audited approval. CLI commands are Phase 8.
+explicit audited approval. Phase 8 implements [CLI commands and query helper](cli-design.md).
 
 ## Limits, deadlines and retries
 
@@ -214,9 +212,7 @@ explicit audited approval. CLI commands are Phase 8.
   key reading, DNS, TLS, two exchanges and signing. Separate 2-second connection
   budget is subordinate to the total; the parent kills/reaps the worker on
   expiry, including trickling responses. No TLS downgrade or redirect. No
-  arbitrary signing IPC and no local inventory requirement. The trusted helper
-  in later phases must establish OS identity and input scope *before* calling
-  the client; do not expose authenticated_call to unprivileged arbitrary input.
+  arbitrary signing IPC and no local inventory requirement. The Phase 8 trusted helper establishes kernel peer UID, matching NSS identity and input scope *before* calling the client; no arbitrary signing input is exposed.
   PAM may pass its shorter overall deadline to the caller; actual integration
   is not implemented yet.
 - A caller deadline does not prove the server did not commit. A lost report
