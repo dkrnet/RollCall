@@ -53,7 +53,7 @@ Treat these as security-critical and regression-critical invariants.
 - Never trust claimed requester usernames, groups, hostnames or OS states as independent proof of identity.
 - Enforce authentication and authorization at the central trust boundary **for each read and write**, including bulk snapshot processing.
 - Scope reporter authorization to configured hosts, never global administration.
-- Treat session details (usernames, terminal/origin addresses, time patterns) as sensitive security information.
+- Treat session details (usernames, terminal/origin addresses, time patterns) as sensitive security information. The standalone local-discovery diagnostic must use automatically anonymized output in all modes, not serialize the authoritative model directly; preserve raw OS values in the protected reporting path only.
 - Validate untrusted payloads, lengths, types, identity references and ordering; use parameterized database statements and avoid shell interpolation.
 - Never commit credentials, real session inventories, production configuration or private keys.
 - Use a versioned HTTPS REST API with JSON for network host reports, authentication exchanges and read-only queries; never expose remote privileged human mutation or enrollment. Require TLS certificate and hostname validation, bounded deadlines and safe idempotent report retries. Never bypass central authorization.

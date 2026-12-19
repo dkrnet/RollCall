@@ -54,7 +54,7 @@
 
 **DEV-024** Run components with least privilege. OS session discovery may require elevated access, but it shall not imply unrestricted central write or arbitrary execution privileges.
 
-**DEV-025** Protect session information (including usernames, remote origins, and time patterns) as security-sensitive. Minimize logs, redact secrets, and control repository/backup permissions.
+**DEV-025** Protect session information (including usernames, remote origins, and time patterns) as security-sensitive. Minimize logs, redact secrets, and control repository/backup permissions. The standalone Phase 6 discovery diagnostic shall automatically replace personal and system identifiers, absolute timestamps, and unrecognized OS category strings with typed placeholders in summary, detail and watch output. Preserve recognized categories, nulls, boolean flags and identity relationships with bounded, invocation-local aliases and no raw-output fallback. Keep raw authoritative discovery/report data unchanged; anonymized diagnostic values are not valid report data.
 
 **DEV-026** Log authentication/authorization failures, rejected/stale reports, administrative mutations, and unexpected reconciliation outcomes without enabling an attacker to flood unlimited logs.
 

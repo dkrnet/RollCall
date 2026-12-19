@@ -141,7 +141,8 @@ PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120
 ```
 
 On RHEL 9, use `/usr/bin/python3.9` in both commands instead.
-Use the default summary first. Each line is JSON with complete boolean,
+Use the default summary first. Each line is JSON with anonymized=true,
+complete boolean,
 failure code or null, observed_count, signal_triggered, signal_hints,
 changes_reliable, event_counts, and aggregate service/type/state/class
 counts. A zero count with complete=false is **not** an empty inventory.
@@ -152,8 +153,8 @@ window (default poll fallback 2s, maximum 3600s; `--interval` and
 It may exit nonzero on an ordinary session race; repeat a quiet snapshot
 to distinguish an expected race from an adapter/coverage defect.
 
-For comparison of individual IDs and all fields use `--details` on an
-explicitly authorized test host. This requires local root; use only reviewed
+For comparison of individual sessions and field availability use `--details`
+on an explicitly authorized test host. This requires local root; use only reviewed
 root-owned source, never execute a user-writable checkout with elevated
 privileges. Example, after entering that trusted checkout in an existing
 root shell:
@@ -165,11 +166,30 @@ PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --watc
 ```
 
 Detailed output replaces the aggregate categories with individual sessions
-and event candidates; it contains usernames/UIDs, session IDs, origins,
-terminals, displays and times, so keep it local or sanitize before sharing.
-Do not upload live inventories or privileged logs to GitHub. No credentials
-or boot/machine IDs are included. The module does not alter logind or OS
-sessions. Watching only samples OS changes, not acts on them. If the
+and event candidates, automatically anonymized. Identifiers (including names,
+UIDs, session IDs, remote hostnames, IPv4/IPv6 addresses, terminals, displays,
+seats, process IDs and absolute timestamps) are replaced with typed string
+placeholders such as user-001, uid-001, session-001, host-001, ipv4-001,
+ipv6-001 and time-001. Unknown/custom service, type, state and class strings
+are also replaced in both summary and detailed output; recognized standard
+categories (such as sshd, tty, gdm-password and closing), counts, booleans,
+event kinds and missing values remain useful for diagnosis. The same
+observed value in the same category gets the same alias for one invocation,
+including across watch captures and event records. Usernames and UIDs have
+independent mappings to preserve the identity-pair relationship. The next
+invocation starts fresh. Timestamps retain equality only, not actual times
+or durations. Placeholders are not real OS IDs or report-schema values.
+
+The mappings are held only in process memory, are never printed, and are
+bounded; on exhaustion the diagnostic returns a safe
+diagnostic_privacy_limit failure and exits 2. There is no raw-output flag.
+The internal discovery worker's private pipe and programmatic model retain
+exact OS values for authoritative reporting; do not run that worker directly
+for shareable diagnostics. Broker/machine/boot IDs are not printed. The output
+still reveals counts, session categories, and relationships, and is not a
+guarantee against inference; follow the site's security and air-gap export
+policy. Do not upload raw live inventories, loginctl output or privileged
+logs to GitHub. The module does not alter logind or OS sessions. Watching only samples OS changes, not acts on them. If the
 reported source is unavailable, inspect the installed package and compare
 read-only OS output with `loginctl list-sessions --no-legend --no-pager`,
 `loginctl show-session SESSION_ID --all --no-pager`, and if needed
@@ -180,9 +200,12 @@ No need to change D-Bus policy or restart logind.
 
 Run each applicable case on both targets with normal, existing test accounts
 and login configurations. No production PAM/account/daemon changes.
-Compare individual records to loginctl/logind and the owner's existing Bash
-implementation where available, noting whether missing optional fields are
-also absent in the OS. Do not create stuck sessions by forcibly killing
+Compare individual records locally to loginctl/logind and the owner's
+existing Bash implementation where available, noting whether missing optional
+fields are also absent in the OS. Use a watch invocation while establishing
+and closing known test sessions to correlate placeholders with the observed
+session changes; verify raw identifiers and timestamps only locally against
+the OS and record pass/fail rather than exporting them. Do not create stuck sessions by forcibly killing
 anything. Observe naturally closing sessions if available; otherwise mark
 the live closing test not yet exercised (ordinary tests cover it).
 For each case record OS minor/version, Python/systemd RPMs, result,
@@ -190,7 +213,7 @@ coverage gaps, and sanitized observations (no real identities or addresses).
 
 | Case | RHEL 8.10 | RHEL 9 | Expected |
 |---|---|---|---|
-| Initial quiescent complete enumeration | Pending | Pending | Exact OS session IDs, username/UID pair and available fields |
+| Initial quiescent complete enumeration | Pending | Pending | Distinct sessions, correct username/UID alias relationships and available fields; verify raw values locally |
 | Local console login/logout | Pending | Pending | Distinct row and establishment/verified absence |
 | SSH (noninteractive and terminal as configured) | Pending | Pending | Appropriate service, origin/TTY where OS exposes them |
 | Concurrent SSH sessions, one user | Pending | Pending | Two distinct IDs, no aggregation |
@@ -219,7 +242,9 @@ not contact the system bus or a live login manager. Tests demonstrate
 closing and future states, individual users/sessions, timestamp/unknown
 mapping, typed variants and unknown-property skipping, duplicate rejection,
 failed vs successful empty inventory, event candidates, source restart/ID
-conflict, worker deadline and redacted diagnostics. CI must run all supported
+conflict, worker deadline, automatic anonymization of both diagnostic modes, stable
+watch/event aliases, preserved raw internal observations, and bounded alias
+exhaustion without raw fallback. CI must run all supported
 Python versions. Live RHEL package/ABI/signal/property/coverage tests and
 Phase 7 integration remain open; do not mark Phase 6 complete or proceed
 past its dependency gate until the required target-host results are available.

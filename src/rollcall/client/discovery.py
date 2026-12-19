@@ -14,9 +14,10 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass, fields
 from typing import Optional, Tuple
 
+from rollcall.client.diagnostic_privacy import DiagnosticAliases, PrivacyLimit
 from rollcall.client.sd_bus import BusError, ListedSession, LogindBus, MAX_SESSIONS
 from rollcall.common import wire
 from rollcall.common.models import SessionObservation
@@ -286,21 +287,20 @@ def discover(*, timeout=5, wait=0):
         return Inventory(False, failure="unavailable")
 
 
-def _diagnostic(inventory, changes, *, details):
-    by_category = Counter((row.observation.login_service, row.observation.session_type,
-                           row.observation.os_state, row.session_class) for row in inventory.sessions)
+def _diagnostic(inventory, changes, *, details, aliases):
     result = {
-        "complete": inventory.complete, "failure": inventory.failure,
+        "anonymized": True, "complete": inventory.complete, "failure": inventory.failure,
         "observed_count": len(inventory.sessions), "signal_triggered": inventory.triggered,
         "signal_hints": list(inventory.signals),
         "changes_reliable": changes.reliable,
-        "event_counts": dict(Counter(event.kind for event in changes.events)),
+        "event_counts": dict(Counter(aliases.event_kind(event) for event in changes.events)),
     }
     if details:
-        result["sessions"] = [asdict(row) for row in inventory.sessions]
-        result["events"] = [asdict(event) for event in changes.events]
+        result["sessions"] = [aliases.session(row) for row in inventory.sessions]
+        result["events"] = [aliases.event(event) for event in changes.events]
     else:
-        # No usernames, IDs, UIDs, addresses, terminal/display or times in default output.
+        # Only safe category names or placeholders are included in the summary.
+        by_category = Counter(aliases.categories(row) for row in inventory.sessions)
         result["categories"] = [{"service": service, "type": kind, "state": state,
                                  "class": session_class, "count": count}
                                 for (service, kind, state, session_class), count in sorted(
@@ -310,7 +310,7 @@ def _diagnostic(inventory, changes, *, details):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only local logind diagnostic (no services or PAM changes)")
-    parser.add_argument("--details", action="store_true", help="include sensitive individual session details (root only)")
+    parser.add_argument("--details", action="store_true", help="include anonymized individual session and event details (root only)")
     parser.add_argument("--watch", metavar="SECONDS", type=float, default=0,
                         help="finite observation window (0 for one capture, max 3600)")
     parser.add_argument("--interval", metavar="SECONDS", type=float, default=2,
@@ -329,6 +329,7 @@ def main(argv=None):
             _capture_timeout(options.timeout, options.interval)
     except ValueError:
         parser.error("invalid timeout (watch interval must leave collection time)")
+    aliases = DiagnosticAliases()
     previous = None
     failed = False
     end = time.monotonic() + options.watch
@@ -349,7 +350,14 @@ def main(argv=None):
                 wait = min(options.interval, max(0, budget - 0.1))
             current = discover(timeout=budget, wait=wait)
             delta = changes_between(previous, current) if previous is not None else Changes()
-            print(json.dumps(_diagnostic(current, delta, details=options.details), ensure_ascii=True), flush=True)
+            try:
+                output = _diagnostic(current, delta, details=options.details, aliases=aliases)
+            except PrivacyLimit:
+                # No partial, raw or ambiguously re-aliased diagnostic on exhaustion.
+                print(json.dumps({"anonymized": True, "complete": False,
+                                  "failure": "diagnostic_privacy_limit"}), flush=True)
+                return 2
+            print(json.dumps(output, ensure_ascii=True), flush=True)
             failed |= not current.complete
             # An incomplete or restarted source breaks comparison continuity.
             previous = current
