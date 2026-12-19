@@ -44,7 +44,7 @@ Session records are removed only on verified termination, absence from a newer c
 
 ## Host reporter development service
 
-For a source-based RHEL 8.10/9 isolated deployment and end-to-end test checklist before RPM packaging, see [manual test deployment](docs/manual-test-deployment.md).
+For source-based RHEL 8.10/9 testing before RPM packaging, use the interactive [test installer](scripts/install-test.sh) and [deployment quick start / end-to-end checklist](docs/manual-test-deployment.md#quick-start-recommended-interactive-installer). From the reviewed extracted source, run `sudo bash scripts/install-test.sh` (server, client, or both); rerun after repository-local enrollment. `--uninstall` archives only installer-owned test artifacts and **never removes any RPMs**. No PAM, firewall or SELinux enforcement changes are performed.
 
 The Phase 7 foreground reporter is intended for an explicitly enrolled host
 and an already configured isolated repository HTTPS endpoint. It does not
