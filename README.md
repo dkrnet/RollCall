@@ -78,14 +78,16 @@ PAM changes. From the trusted source checkout on an authorized RHEL test host:
 ```bash
 # RHEL 8.10 (use /usr/bin/python3.9 on RHEL 9)
 PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery
-PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120 --changes-only
 ```
 
 The default output is an aggregate JSON summary with completeness and signal
 hints. Both diagnostic modes automatically anonymize sensitive values.
 A local root operator using a reviewed root-owned checkout may add
 `--details` for individual sessions and changes with consistent per-run
-placeholders (including in watch mode). No service or PAM configuration is
+placeholders (including in watch mode). Add `--changes-only` to a positive
+watch duration to skip unchanged successful snapshots while retaining the
+initial inventory, events, signal hints, failures and recovery. No service or PAM configuration is
 modified. See the [full diagnostic instructions and required RHEL test
 checklist](docs/session-discovery-design.md). Counts and recognized session
 categories remain visible; share only as permitted by local security policy.

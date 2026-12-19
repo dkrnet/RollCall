@@ -137,7 +137,7 @@ From the checkout's root (containing src/rollcall), on RHEL 8.10:
 
 ```bash
 PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery
-PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120 --changes-only
 ```
 
 On RHEL 9, use `/usr/bin/python3.9` in both commands instead.
@@ -152,6 +152,15 @@ window (default poll fallback 2s, maximum 3600s; `--interval` and
 `--timeout` configurable, interval must leave time for collection).
 It may exit nonzero on an ordinary session race; repeat a quiet snapshot
 to distinguish an expected race from an adapter/coverage defect.
+A shorter final capture reduces its signal wait before reducing the normal
+collection allowance; an actual deadline failure is still reported.
+Use `--changes-only` with `--watch` to suppress unchanged successful
+captures (including changes only to verification times). The first
+capture, individual events, diagnostic metadata changes, signal hints,
+incomplete captures and complete resynchronizations remain visible with
+the normal JSON schema, anonymization and exit status. Sampling and
+event comparisons continue even when a capture is not printed. Omit the
+option to see every capture.
 
 For comparison of individual sessions and field availability use `--details`
 on an explicitly authorized test host. This requires local root; use only reviewed
@@ -162,7 +171,7 @@ root shell:
 ```bash
 # RHEL 8.10 (use /usr/bin/python3.9 on RHEL 9)
 PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details
-PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --watch 120
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --watch 120 --changes-only
 ```
 
 Detailed output replaces the aggregate categories with individual sessions
@@ -232,6 +241,39 @@ test failure. If a disposable test VM and authorization are available, plan
 separate fault injection and restoration. Do not claim actual session
 coverage from mere success of the Python CI matrix. PAM callbacks and
 graphical notification behavior remain Phase 9 live gates.
+
+### Preliminary live results — RHEL 9
+
+The owner provided anonymized output from two single captures (SSH plus
+GDM/Wayland, then SSH plus XRDP/X11 and the GDM greeter) and a watch run
+with an additional same-account SSH login/logout and a local text-console
+login/logout. Both single captures were complete. In the watch run:
+
+- 58 of 59 captures were complete; the last capture reported deadline,
+  with no removal events or verified absence inferred from the failure.
+- The additional SSH session and the text-console session each produced
+  an establishment and a verified termination with consistent distinct
+  aliases. Both shared the existing interactive user's username/UID pair.
+- The SSH terminal became available after establishment, and the console
+  session reported service login, type tty, local terminal, remote=false
+  and no remote origin. A console attribute change was also detected.
+- The GDM greeter transitioned from active to online and back to active,
+  producing state-change events without termination. The existing SSH,
+  XRDP and greeter sessions remained present across complete captures.
+- A complete user GDM/Wayland session and a complete XRDP/X11 session
+  were each observed in the separate snapshots, with expected service
+  and available origin/display fields. The greeter is distinguishable by
+  session class and service; it is not an authenticated interactive user.
+
+This is preliminary positive evidence for RHEL 9 basic enumeration,
+SSH and console lifecycle events, same-user concurrency, mixed graphical
+and SSH sessions and state/attribute changes. It does not establish raw
+field equality against loginctl, GDM concurrency across different users,
+XRDP lifecycle/concurrency, natural closing, or all other matrix cases.
+The exact RHEL minor release and package versions were not supplied.
+RHEL 8.10 results remain pending. The trailing deadline could be related
+to the shortened final observation budget; repeat the test to verify.
+Keep the Phase 6 exit gate open.
 
 ## Automated evidence and remaining work
 

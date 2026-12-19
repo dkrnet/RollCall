@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Local read-only logind collection, supervised worker and diagnostic CLI.
 
-For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details]
+For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details] [--changes-only]
 No repository connection, PAM change, login manipulation or persistent inventory.
 """
 import argparse
@@ -308,11 +308,28 @@ def _diagnostic(inventory, changes, *, details, aliases):
     return result
 
 
+def _watch_changed(previous, current, changes):
+    # Keep initial and resynchronizing inventories, every incomplete capture,
+    # and signal hints even if the sampled sessions have not changed.
+    if (previous is None or not current.complete or not changes.reliable
+            or changes.events or current.triggered or current.signals):
+        return True
+
+    def metadata(inventory):
+        return {row.observation.session_id: (row.session_class, row.seat, row.remote, row.leader)
+                for row in inventory.sessions}
+
+    # Class/seat/remote/leader are diagnostic-only, not report event fields.
+    return metadata(previous) != metadata(current)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only local logind diagnostic (no services or PAM changes)")
     parser.add_argument("--details", action="store_true", help="include anonymized individual session and event details (root only)")
     parser.add_argument("--watch", metavar="SECONDS", type=float, default=0,
                         help="finite observation window (0 for one capture, max 3600)")
+    parser.add_argument("--changes-only", action="store_true",
+                        help="with --watch, omit unchanged successful captures (keep events, signals and failures)")
     parser.add_argument("--interval", metavar="SECONDS", type=float, default=2,
                         help="maximum wait for a signal before polling again, default 2")
     parser.add_argument("--timeout", metavar="SECONDS", type=float, default=5,
@@ -323,6 +340,8 @@ def main(argv=None):
     if (not math.isfinite(options.watch) or not 0 <= options.watch <= MAX_WATCH
             or not math.isfinite(options.interval) or not 0.1 <= options.interval <= 30):
         parser.error("invalid watch duration or interval")
+    if options.changes_only and not options.watch:
+        parser.error("--changes-only requires a positive --watch duration")
     try:
         _capture_timeout(options.timeout, 0)
         if options.watch:
@@ -347,17 +366,21 @@ def main(argv=None):
                 if remaining < 0.1:
                     break
                 budget = min(options.timeout, remaining)
-                wait = min(options.interval, max(0, budget - 0.1))
+                # Shorten final signal waits before sacrificing the configured
+                # collection allowance. A real timeout is still reported.
+                collection_allowance = max(0.1, options.timeout - options.interval)
+                wait = min(options.interval, max(0, budget - collection_allowance))
             current = discover(timeout=budget, wait=wait)
             delta = changes_between(previous, current) if previous is not None else Changes()
-            try:
-                output = _diagnostic(current, delta, details=options.details, aliases=aliases)
-            except PrivacyLimit:
-                # No partial, raw or ambiguously re-aliased diagnostic on exhaustion.
-                print(json.dumps({"anonymized": True, "complete": False,
-                                  "failure": "diagnostic_privacy_limit"}), flush=True)
-                return 2
-            print(json.dumps(output, ensure_ascii=True), flush=True)
+            if not options.changes_only or _watch_changed(previous, current, delta):
+                try:
+                    output = _diagnostic(current, delta, details=options.details, aliases=aliases)
+                except PrivacyLimit:
+                    # No partial, raw or ambiguously re-aliased diagnostic on exhaustion.
+                    print(json.dumps({"anonymized": True, "complete": False,
+                                      "failure": "diagnostic_privacy_limit"}), flush=True)
+                    return 2
+                print(json.dumps(output, ensure_ascii=True), flush=True)
             failed |= not current.complete
             # An incomplete or restarted source breaks comparison continuity.
             previous = current
