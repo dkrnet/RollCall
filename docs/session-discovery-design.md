@@ -174,6 +174,29 @@ PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details
 PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --watch 120 --changes-only
 ```
 
+For side-by-side manual inspection, add `--table` to either the aggregate
+or detailed command. For example, in a trusted root-owned RHEL 8.10
+checkout (use /usr/bin/python3.9 on RHEL 9):
+
+```bash
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --table --watch 300 --changes-only
+```
+
+This prints an aligned, plain-text table of session, username, UID, seat,
+TTY, service, type, state, class, display, origin and idle status, plus
+an explicit completeness indicator, signals, and event/verified-absence
+summary. A dash means a value is unavailable. Origin shows an anonymized
+address/host if available, otherwise a local/remote indicator if known.
+The table deliberately omits timestamp and process-ID aliases; use the
+default JSON format for the complete diagnostic schema. No terminal
+clearing or cursor controls are used, so the table can also be redirected
+to a file. A failed zero-row capture is never displayed as an empty
+success. Root remains required for individual details. All identifiers
+remain anonymized; do not expect placeholders to literally match
+loginctl's raw identifiers. Compare session counts, user/UID groupings,
+service/class/terminal/display presence, and observed actions locally.
+The table alone cannot prove exact raw identifier equality.
+
 Detailed output replaces the aggregate categories with individual sessions
 and event candidates, automatically anonymized. Identifiers (including names,
 UIDs, session IDs, remote hostnames, IPv4/IPv6 addresses, terminals, displays,

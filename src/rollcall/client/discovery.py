@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Local read-only logind collection, supervised worker and diagnostic CLI.
 
-For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details] [--changes-only]
+For diagnostics: python -m rollcall.client.discovery [--watch SECONDS] [--details] [--changes-only] [--table]
 No repository connection, PAM change, login manipulation or persistent inventory.
 """
 import argparse
@@ -17,6 +17,7 @@ from collections import Counter
 from dataclasses import dataclass, fields
 from typing import Optional, Tuple
 
+from rollcall.client.diagnostic_format import render_table
 from rollcall.client.diagnostic_privacy import DiagnosticAliases, PrivacyLimit
 from rollcall.client.sd_bus import BusError, ListedSession, LogindBus, MAX_SESSIONS
 from rollcall.common import wire
@@ -328,6 +329,8 @@ def main(argv=None):
     parser.add_argument("--details", action="store_true", help="include anonymized individual session and event details (root only)")
     parser.add_argument("--watch", metavar="SECONDS", type=float, default=0,
                         help="finite observation window (0 for one capture, max 3600)")
+    parser.add_argument("--table", action="store_true",
+                        help="print a human-readable anonymized table instead of JSON")
     parser.add_argument("--changes-only", action="store_true",
                         help="with --watch, omit unchanged successful captures (keep events, signals and failures)")
     parser.add_argument("--interval", metavar="SECONDS", type=float, default=2,
@@ -377,10 +380,13 @@ def main(argv=None):
                     output = _diagnostic(current, delta, details=options.details, aliases=aliases)
                 except PrivacyLimit:
                     # No partial, raw or ambiguously re-aliased diagnostic on exhaustion.
-                    print(json.dumps({"anonymized": True, "complete": False,
-                                      "failure": "diagnostic_privacy_limit"}), flush=True)
+                    output = {"anonymized": True, "complete": False,
+                              "failure": "diagnostic_privacy_limit"}
+                    print(render_table(output) if options.table else json.dumps(output), flush=True)
                     return 2
-                print(json.dumps(output, ensure_ascii=True), flush=True)
+                print(render_table(output) if options.table else json.dumps(output, ensure_ascii=True), flush=True)
+                if options.table and options.watch:
+                    print(flush=True)
             failed |= not current.complete
             # An incomplete or restarted source breaks comparison continuity.
             previous = current
