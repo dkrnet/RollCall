@@ -1,6 +1,6 @@
 # RollCall Functional Requirements
 
-**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core is under review. The end-to-end operational service is not yet implemented.
+**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core and central transport are merged; local discovery is under review. The end-to-end operational service is not yet implemented.
 
 This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. The roadmap assigns outstanding implementation decisions to gates. Requirement IDs are stable across this reorganization.
 
@@ -174,7 +174,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 ## 9. Design decision register (remaining implementation gates and resolved items)
 
-**OPEN-001** **Selected; validation outstanding (Phase 6/9).** Validate systemd-logind D-Bus enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9; resolve coverage gaps before release.
+**OPEN-001** **Selected; implementation under review and live validation outstanding (Phase 6/9).** Phase 6 implements [local discovery](docs/session-discovery-design.md) using the existing vendor sd-bus library, typed read-only logind collection, explicit completeness and signal hints. Validate enumeration and event coverage for SSH/console/GDM/XRDP on RHEL 8/9 with the non-invasive diagnostic; resolve coverage gaps before progressing to dependent reporting and release. PAM validation remains Phase 9.
 
 **OPEN-002** **Architecture selected; integration outstanding (Phases 7–11).** HTTPS REST/JSON with TLS validation, SSH-host-key challenge-response, local enrollment and trusted read-only user attestation are approved. Phase 4 [defines](docs/authentication-design.md) domain-separated single-use host signatures, vendor-packaged cryptography, bounded expiring challenges without bearer tokens, local trusted key management and read-only attestation/query binding. Phase 5 defines the versioned [HTTPS and local API](docs/transport-design.md), approved vendor Apache/mod_wsgi, bounded transports and separate proxy/local IPC. Privileged signer delegation, actual TLS deployment, socket permissions and real platform verification remain Phase 7/9/10/11 gates.
 

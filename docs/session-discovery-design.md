@@ -1,0 +1,225 @@
+# Phase 6 — local OS session discovery and live-test procedure
+
+**Status:** implementation candidate; live RHEL 8.10 and RHEL 9 coverage has not
+been established. Phase 6 stays in progress pending the test matrix below.
+No central server, host enrollment, installed RPM, PAM change, login manager
+change, firewall change or persistent local inventory is needed to test this code.
+
+## Dependency decision (DEV-002/003/004/SESSION-001)
+
+Use Python's standard-library `ctypes` as a narrow binding to the existing
+Red Hat-maintained `libsystemd.so.0` (RPM `systemd-libs`, LGPLv2+ and MIT).
+It is part of the approved systemd OS source, not a new Python package or
+daemon. Both [RHEL 8 BaseOS package manifest](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/package_manifest/baseos-repository)
+and [RHEL 9 package manifest](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/epub/package_manifest/_application_streams)
+list the systemd and systemd-libs packages. Red Hat's
+[RHEL 8 Python documentation](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html-single/configuring_basic_system_settings/index#notable-differences-between-python-versions_installing-and-using-dynamic-programming-languages)
+warns that newer Python suites do not include the same system bindings as
+platform Python. Do not assume a vendor-packaged dbus-python or PyGObject
+binding for Python 3.12, install PyPI software into platform Python, or
+introduce an unsupported interpreter. No new Python runtime dependencies.
+
+The binding uses documented fixed-argument sd-bus functions, with explicit
+ctypes prototypes, opaque pointers, deterministic unref/close, and copied
+strings; it does not implement D-Bus framing or compile new native code.
+The required functions on the development system all have the
+`LIBSYSTEMD_221` symbol version (supports the RHEL 8 systemd 239 ABI baseline).
+In particular use `sd_bus_message_peek_type`, not the newer
+`sd_bus_message_at_end` (introduced in v246). See the upstream
+[sd-bus API](https://www.freedesktop.org/software/systemd/man/253/sd_bus_call.html),
+[message reading](https://www.freedesktop.org/software/systemd/man/latest/sd_bus_message_read_basic.html),
+[signal matches](https://www.freedesktop.org/software/systemd/man/devel/sd_bus_add_match.html)
+and [logind interface](https://www.freedesktop.org/software/systemd/man/249/org.freedesktop.login1.html).
+The actual installed vendor RPM ABI and D-Bus policy still need live RHEL
+tests, not just a symbol check on a newer development Linux. Phase 10 must
+declare systemd-libs in the client subpackage and verify the required symbols
+on both approved runtimes. No server-only package depends on discovery.
+
+## Collection contract
+
+- One bounded read-only child process per call; use system bus (remove
+  DBUS_SYSTEM_BUS_ADDRESS override), resolve D-Bus broker ID and unique
+  owner of org.freedesktop.login1. Send only fixed read-only requests:
+  broker GetId/GetNameOwner, manager ListSessions, and Session
+  org.freedesktop.DBus.Properties.GetAll. No arbitrary D-Bus methods,
+  logind mutation, OS command execution, user identity inferred from
+  environment, DNS or user-controlled PAM fields.
+- ListSessions returns a(susso): session ID, UID, username, seat and object
+  path. Query each session object via the same unique logind owner. Check
+  Id, Name and User tuple against the listing. No filtering by service,
+  type, class, root, idle or state: preserve all OS-recognized sessions
+  and diagnostic classes (including greeter/background classes if listed).
+  Do not assume one session per UID, username, terminal or host.
+- Recheck ListSessions and source epoch after capture. Drain subscribed
+  membership/property/owner-change signals before and after capture.
+  If membership, owner, or observed signal state changes during capture,
+  discard the raced capture as incomplete; do not assign absence or
+  positive authority to ambiguous observations. A failed individual
+  property lookup with otherwise stable membership leaves a partial
+  inventory with only the successfully validated rows and complete=false.
+  A missing required identity, malformed/unexpected typed value, duplicate
+  ID/path, deadline, bus unavailable, connection loss or capacity error
+  must never be reported as a successful empty inventory. A list with
+  zero rows is complete only after the same source and membership checks.
+  A completed capture is not a guarantee the OS will never change after
+  observation. Logind coverage and stable-source assumptions must be
+  verified in the live tests below.
+- The normalized SessionObservation is already compatible with Phase
+  3/5 reports: Timestamp (UTC microseconds) maps to started_us,
+  State maps verbatim to os_state, IdleHint and IdleSinceHint remain
+  distinct; zero/missing times and empty/unavailable optional strings
+  become null. A numeric RemoteHost is also preserved as remote_address
+  (literal only, no DNS); otherwise only remote_host is available.
+  Type, Service, TTY, Display are preserved; class, seat, Remote and
+  leader are local test metadata and not added to the wire schema.
+  Each row's last_verified_us and state_observed_us use the reporter's
+  wall-clock sample time after successful reading; transition_us is
+  always null, since no actual transition timestamp was obtained.
+  Missing optional fields are unknown; unexpected states are preserved.
+  Closing is present and is never a removal trigger.
+
+## Changes and bounded execution
+
+Subscribe using sd_bus_add_match to SessionNew, SessionRemoved,
+session PropertiesChanged and logind NameOwnerChanged. Signals are
+untrusted as *absence/identity evidence*: they trigger fresh authoritative
+reads rather than directly constructing a termination. The worker subscribes
+before an optional finite wait; signal kinds are recorded for diagnostics
+without their payloads, and a timeout still triggers a periodic capture
+to repair missed signals. There can be subscription gaps between workers;
+do not claim exact event delivery. Phase 7 must integrate bounded observation,
+PAM hints and periodic complete inventories with serialized ordering and
+recovery; any needed more persistent signal consumer is a dependent design
+decision. Capture/compare is single-flight in the diagnostic.
+
+The pure changes_between(previous, current) helper returns candidates for
+established/changed/terminated only between consecutive complete captures
+with the same D-Bus broker/owner epoch. On owner/start-time conflict, epoch
+change or incomplete capture no events are authoritative. Durations and
+verification timestamp updates alone do not constitute a state change.
+A termination candidate includes verified_absence=true because the session
+is missing from a successful newer capture; never directly act on a
+SessionRemoved signal, age, idle, closing, or an incomplete capture.
+Phase 7 still must enforce authenticated host ID, boot ID, generation,
+capture order, recovery and independently verified instance continuity;
+the bus epoch is **not** a host or boot identity. Do not infer reliable
+event continuity across a logind/bus restart or an incomplete snapshot.
+A fresh complete stable collection after failure may be used for recovery
+only under approved reporting/ordering policy.
+
+The library provides per-call remaining monotonic time and limits draining
+to 512 messages; parent subprocess supervision bounds setup, native calls,
+wait, collection and decode, including inability to create/connect the bus.
+Default overall 5 seconds; timeout configurable between 0.1 and 60s,
+optional wait strictly subordinate. Single child, no unbounded queue, no
+automatic retry, at most 10,000 rows, 256 properties per session and 8 MiB
+encoded result (oversized results are incomplete). Parent terminates and
+reaps on timeout; OS scheduling/uninterruptible I/O may exceed nominal
+budgets as with other phases. No permanent state or logging of user data.
+The eventual service must set a trusted executable/module/loader environment
+and use least privilege; diagnostic does not elevate privileges.
+
+## Run on a real test host
+
+Review the exact proposed PR/commit in a **trusted** local checkout. Use a
+separate test copy of the repo (e.g. fetch the Phase 6 branch in a scratch
+checkout) — no RPM or pip install is required. Check the vendor packages:
+
+```bash
+rpm -q systemd systemd-libs
+# RHEL 8.10
+/usr/bin/python3.12 --version
+# RHEL 9
+/usr/bin/python3.9 --version
+```
+
+From the checkout's root (containing src/rollcall), on RHEL 8.10:
+
+```bash
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120
+```
+
+On RHEL 9, use `/usr/bin/python3.9` in both commands instead.
+Use the default summary first. Each line is JSON with complete boolean,
+failure code or null, observed_count, signal_triggered, signal_hints,
+changes_reliable, event_counts, and aggregate service/type/state/class
+counts. A zero count with complete=false is **not** an empty inventory.
+Exit 0 means all captures were complete, 2 means any incomplete capture
+(or invalid options), and 130 means interrupted. Watch runs for a finite
+window (default poll fallback 2s, maximum 3600s; `--interval` and
+`--timeout` configurable, interval must leave time for collection).
+It may exit nonzero on an ordinary session race; repeat a quiet snapshot
+to distinguish an expected race from an adapter/coverage defect.
+
+For comparison of individual IDs and all fields use `--details` on an
+explicitly authorized test host. This requires local root; use only reviewed
+root-owned source, never execute a user-writable checkout with elevated
+privileges. Example, after entering that trusted checkout in an existing
+root shell:
+
+```bash
+# RHEL 8.10 (use /usr/bin/python3.9 on RHEL 9)
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --details --watch 120
+```
+
+Detailed output replaces the aggregate categories with individual sessions
+and event candidates; it contains usernames/UIDs, session IDs, origins,
+terminals, displays and times, so keep it local or sanitize before sharing.
+Do not upload live inventories or privileged logs to GitHub. No credentials
+or boot/machine IDs are included. The module does not alter logind or OS
+sessions. Watching only samples OS changes, not acts on them. If the
+reported source is unavailable, inspect the installed package and compare
+read-only OS output with `loginctl list-sessions --no-legend --no-pager`,
+`loginctl show-session SESSION_ID --all --no-pager`, and if needed
+`busctl --system introspect org.freedesktop.login1 /org/freedesktop/login1`.
+No need to change D-Bus policy or restart logind.
+
+### Live validation checklist (RT-SESSION-001)
+
+Run each applicable case on both targets with normal, existing test accounts
+and login configurations. No production PAM/account/daemon changes.
+Compare individual records to loginctl/logind and the owner's existing Bash
+implementation where available, noting whether missing optional fields are
+also absent in the OS. Do not create stuck sessions by forcibly killing
+anything. Observe naturally closing sessions if available; otherwise mark
+the live closing test not yet exercised (ordinary tests cover it).
+For each case record OS minor/version, Python/systemd RPMs, result,
+coverage gaps, and sanitized observations (no real identities or addresses).
+
+| Case | RHEL 8.10 | RHEL 9 | Expected |
+|---|---|---|---|
+| Initial quiescent complete enumeration | Pending | Pending | Exact OS session IDs, username/UID pair and available fields |
+| Local console login/logout | Pending | Pending | Distinct row and establishment/verified absence |
+| SSH (noninteractive and terminal as configured) | Pending | Pending | Appropriate service, origin/TTY where OS exposes them |
+| Concurrent SSH sessions, one user | Pending | Pending | Two distinct IDs, no aggregation |
+| SSH and graphical login for same user | Pending | Pending | Distinct sessions with correct type/service/TTY/display |
+| GDM (Wayland/X11 as configured), different users | Pending | Pending | Both OS-recognized sessions; no unsupported same-user concurrency required |
+| XRDP (per site's configuration), concurrent as supported | Pending | Pending | Correct session IDs, service/display and source fields |
+| State/idle change | Pending | Pending | Signal hint if emitted; updated snapshot, no termination from idle/state |
+| Closing session (natural occurrence) | Pending | Pending | Remains visible until OS no longer recognizes it |
+| Rapid establishment/logout race | Pending | Pending | Raced collection incomplete; later complete snapshot correct |
+| Successful empty inventory when available | Pending | Pending | complete=true and zero rows (some hosts always have sessions; observe if possible without disrupting test host) |
+| Observe missed signal or start watcher after login | Pending | Pending | Periodic collection recovers OS-recognized records |
+
+A failed/partial enumeration and source restart are exercised in isolated
+regressions; do not intentionally disable a live logind or D-Bus service to
+test failure. If a disposable test VM and authorization are available, plan
+separate fault injection and restoration. Do not claim actual session
+coverage from mere success of the Python CI matrix. PAM callbacks and
+graphical notification behavior remain Phase 9 live gates.
+
+## Automated evidence and remaining work
+
+Ordinary tests create deterministic session lists/properties, injected
+failure/race/epoch/timeout and watch-state fixtures, plus actual typed
+libsystemd message objects using a private, unconnected socketpair. They do
+not contact the system bus or a live login manager. Tests demonstrate
+closing and future states, individual users/sessions, timestamp/unknown
+mapping, typed variants and unknown-property skipping, duplicate rejection,
+failed vs successful empty inventory, event candidates, source restart/ID
+conflict, worker deadline and redacted diagnostics. CI must run all supported
+Python versions. Live RHEL package/ABI/signal/property/coverage tests and
+Phase 7 integration remain open; do not mark Phase 6 complete or proceed
+past its dependency gate until the required target-host results are available.
