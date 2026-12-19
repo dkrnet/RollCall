@@ -343,6 +343,79 @@ class DiagnosticPrivacyTests(unittest.TestCase):
         self.assertNotEqual(alone["sessions"][0]["observation"]["username"],
                             initial["sessions"][2]["observation"]["username"])
 
+    def test_changes_only_keeps_events_signals_errors_and_resynchronization(self):
+        before = self.fixture()
+        a, b, c = before.sessions
+        refreshed = replace(before, sessions=tuple(
+            replace(row, observation=replace(row.observation, last_verified_us=200,
+                                             state_observed_us=200)) for row in before.sessions))
+        signaled = replace(refreshed, triggered=True, signals=("property_changed",))
+        new = replace(c, observation=replace(c.observation, session_id="private-session-new"))
+        after = replace(refreshed, sessions=refreshed.sessions + (new,))
+        metadata_change = replace(after, sessions=(replace(after.sessions[0], seat="private-new-seat"),
+                                                   *after.sessions[1:]))
+        failed = Inventory(False, failure="deadline")
+        terminated = replace(metadata_change, sessions=metadata_change.sessions[:-1])
+        restarted = replace(terminated, epoch=OTHER_EPOCH)
+        captures = (before, refreshed, signaled, after, after, metadata_change,
+                    failed, failed, metadata_change, terminated, restarted, restarted)
+        now = [0.0]
+        calls = []
+
+        def discover_once(**kwargs):
+            capture_index = len(calls)
+            calls.append(kwargs)
+            now[0] = 30.0 if capture_index == len(captures) - 1 else now[0] + 0.5
+            return captures[capture_index]
+
+        with patch.object(discovery, "discover", side_effect=discover_once), patch.object(
+                discovery.os, "geteuid", return_value=0), patch.object(
+                discovery.time, "monotonic", side_effect=lambda: now[0]), patch.object(
+                discovery.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)
+                ), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(discovery.main(["--details", "--watch", "30", "--changes-only"]), 2)
+        self.assertEqual(len(calls), len(captures))
+        output = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(len(output), 9)
+        for entry in output:
+            self.assert_private(entry)
+        initial, signal, login, metadata, failure1, failure2, recovery, logout, restart = output
+        self.assertFalse(initial["changes_reliable"])
+        self.assertEqual(signal["signal_hints"], ["property_changed"])
+        self.assertEqual(login["event_counts"], {"established": 1})
+        self.assertNotEqual(metadata["sessions"][0]["seat"], login["sessions"][0]["seat"])
+        for failure in (failure1, failure2):
+            self.assertFalse(failure["complete"])
+            self.assertEqual(failure["failure"], "deadline")
+        self.assertTrue(recovery["complete"])
+        self.assertFalse(recovery["changes_reliable"])
+        self.assertEqual(logout["event_counts"], {"terminated": 1})
+        self.assertEqual(login["events"][0]["session_id"], logout["events"][0]["session_id"])
+        self.assertTrue(logout["events"][0]["verified_absence"])
+        self.assertFalse(restart["changes_reliable"])
+
+    def test_changes_only_requires_watch(self):
+        with patch("sys.stderr", new=io.StringIO()), patch.object(discovery, "discover") as discover_mock:
+            with self.assertRaises(SystemExit) as error:
+                discovery.main(["--changes-only"])
+            self.assertEqual(error.exception.code, 2)
+            discover_mock.assert_not_called()
+
+    def test_short_final_watch_budget_prioritizes_collection(self):
+        inventory = self.fixture()
+        now = [0.0]
+        calls = []
+
+        def discover_once(**kwargs):
+            calls.append(kwargs)
+            now[0] = 4.0 if len(calls) == 1 else 6.0
+            return inventory
+
+        with patch.object(discovery, "discover", side_effect=discover_once), patch.object(
+                discovery.time, "monotonic", side_effect=lambda: now[0]), redirect_stdout(io.StringIO()):
+            self.assertEqual(discovery.main(["--watch", "6"]), 0)
+        self.assertEqual(calls, [{"timeout": 5, "wait": 0}, {"timeout": 2, "wait": 0}])
+
     def test_alias_exhaustion_stops_without_raw_fallback(self):
         with patch.object(discovery, "DiagnosticAliases", return_value=DiagnosticAliases(limit=1)):
             code, output = self.cli(self.fixture(), "--details")
