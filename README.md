@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport under review; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 local discovery under review; the Python package is not yet an operational session reporting system and no RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -36,7 +36,7 @@ Participating RHEL host
   rollcall-admin (repository host)  --> protected local server interface
 ```
 
-Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Privileged client/PAM integration, installed Apache/systemd configuration, actual RHEL behavior and packaging remain later phases.
+Hosts initiate asynchronous individual establishment, termination and change reports and periodic complete OS inventories. Incomplete enumeration is never evidence of absence. Ordering is per session: apply older nonconflicting observations, but never undo newer authoritative information. Known records and ordering metadata survive central restart. The [storage design](docs/storage-design.md) describes the initial SQLite schema, migration, transaction and backup/restore model. The Phase 3 [reconciliation design](docs/reconciliation-design.md) extends it with schema 2, ordered event/inventory reconciliation, replay/generation fencing, verified-instance transitions and audited administrative inventory overrides. Phase 4 [authentication and authorization](docs/authentication-design.md) adds schema 3, signed one-use host requests, trusted local identity/permission checks, enrollment/rotation/revocation, and independent instance approval. Phase 5 [transport design](docs/transport-design.md) implements the authenticated v1 HTTPS adapter, separate framed Unix interfaces, bounded client and central workers. Phase 6 [session discovery design](docs/session-discovery-design.md) provides a read-only logind adapter, change candidates, and a standalone diagnostic for live RHEL tests. Target-host coverage is still unverified. Privileged client/PAM integration, installed Apache/systemd configuration and packaging remain later phases.
 
 Host identities are centrally assigned and associated with an application-specific machine-ID-derived identifier, authenticated reporting identity and supporting hostname/network attributes. Session keys combine the internal host ID, Linux boot ID and OS session ID. Ambiguous identity, a bare claim of reboot, or revoked enrollment never authorizes automatic removal.
 
@@ -69,6 +69,25 @@ The OS determines whether a session exists. Each known record identifies the hos
 - Login: concise terminal or graphical notification after authentication/authorization, excluding the current login only when reliably identified. The default end-to-end PAM display deadline is two seconds; GUI dialogs are nonmodal by default and modality is configurable. Neither notification nor reporting prevents normal login/logout; logout never waits for the network.
 - Query: `rollcall list` (own by default), authorized `--all`, combinable `--user`, `--uid`, `--host`, plus `--verbose`, `--json`, `rollcall hosts`, `rollcall status`, help/version. Exact output and exit-code contracts remain to be designed.
 - Administration: repository-local `rollcall-admin` for authorized session removal and independent host-management operations. Bulk removal requires explicit confirmation and all overrides require a reason and audit trail.
+
+## Live testing — local session discovery
+
+Phase 6 does not need a repository server, enrollment, RPM installation, or
+PAM changes. From the trusted source checkout on an authorized RHEL test host:
+
+```bash
+# RHEL 8.10 (use /usr/bin/python3.9 on RHEL 9)
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery
+PYTHONPATH=src /usr/bin/python3.12 -m rollcall.client.discovery --watch 120
+```
+
+The default output is an aggregate JSON summary with completeness and signal
+hints. A local root operator using a reviewed root-owned checkout may add
+`--details` for individual sensitive session and change details. No service
+or PAM configuration is modified. See the [full diagnostic instructions and
+required RHEL test checklist](docs/session-discovery-design.md). Do not share
+unsanitized session inventories. Phase 6 is not complete until both targets
+have been tested.
 
 ## Planned deployment
 
@@ -113,7 +132,7 @@ The GitHub Actions workflow runs ordinary regression tests with each of Python 3
 
 ## Remaining design work
 
-The architectural baseline and distribution-specific Python runtime selections are approved and incorporated into the development foundation. Red Hat's published availability and lifecycle policies establish the runtime targets; compatible dependencies must be verified before dependent implementation, and actual target-host validation follows during development. Schema, internal ordering and authorization designs are documented in the storage, reconciliation and authentication designs. Actual RHEL/FIPS verification, protected HTTPS/local interface contracts, host observation and trusted signing integration, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
+The architectural baseline and distribution-specific Python runtime selections are approved and incorporated into the development foundation. Red Hat's published availability and lifecycle policies establish the runtime targets; compatible dependencies must be verified before dependent implementation, and actual target-host validation follows during development. Schema, internal ordering and authorization designs are documented in the storage, reconciliation and authentication designs. Actual RHEL/FIPS verification, installed HTTPS/local interface deployment, live host observation and trusted signing integration, PAM bridge and graphical delivery, configuration and operational limits, audit retention, and deployment validation remain phase-specific implementation gates. See the decision register in [requirements.md](requirements.md) and the roadmap. No production deployment is authorized yet.
 
 ## License
 
