@@ -11,6 +11,7 @@ import threading
 import time
 
 from rollcall.client.https import authenticated_call
+from rollcall.client.graphical_session import verify_session
 from rollcall.client.query_helper import QueryListener, resolve_uid
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier
@@ -22,6 +23,8 @@ LOG = logging.getLogger(__name__)
 LOGIN_SOCKET = "pam-login.sock"
 NOTICE_SOCKET = "pam-notice.sock"
 TOKEN_ENV = "ROLLCALL_LOGIN_TOKEN"
+GRAPHICAL_ENV = "ROLLCALL_GRAPHICAL_TOKEN"
+GRAPHICAL_FLAG = 0x8000
 UNAVAILABLE = "RollCall: session information unavailable."
 TOKEN_BYTES = 32
 NOTICE_TTL = 60
@@ -73,7 +76,7 @@ class NoticeStore:
             if self.items[token][0] <= now:
                 del self.items[token]
 
-    def issue(self, owner, text):
+    def issue(self, owner, text, *, graphical_session=None, modal=False):
         with self.lock:
             now = self.clock()
             self._purge(now)
@@ -82,17 +85,17 @@ class NoticeStore:
             token = secrets.token_hex(TOKEN_BYTES)
             if token in self.items:
                 return None
-            self.items[token] = (now + NOTICE_TTL, owner, text)
+            self.items[token] = (now + NOTICE_TTL, owner, text, graphical_session, modal)
             return token
 
-    def claim(self, token, owner):
+    def claim(self, token, owner, *, graphical_session=None):
         with self.lock:
             self._purge(self.clock())
             item = self.items.get(token)
-            if item is None or item[1] != owner:
+            if item is None or item[1] != owner or item[3] != graphical_session:
                 return None
             del self.items[token]
-            return item[2]
+            return item[2] if graphical_session is None else {"text": item[2], "dialog_modal": item[4]}
 
 
 def render_notice(result, owner):
@@ -140,8 +143,8 @@ def login_query(config, identity, owner, deadline, *, call=authenticated_call):
     return render_notice(result, owner)
 
 
-def serve_login(connection, config, identity, store, deadline, *, resolve=resolve_name, call=authenticated_call):
-    """Fixed binary request: length (u16), remaining ms (u32), UTF-8 PAM_USER.
+def serve_login(connection, config, identity, store, deadline, *, resolve=resolve_name, call=authenticated_call, session=verify_session):
+    """Fixed binary request: length (u16, high bit graphical), remaining ms (u32), UTF-8 PAM_USER.
 
     Only a locally authenticated root peer can assert a PAM name. The name
     must be verified through NSS in both directions before signing a query.
@@ -150,9 +153,12 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
     """
     with connection:
         try:
-            if peer_credentials(connection).uid != 0:
+            peer = peer_credentials(connection)
+            if peer.uid != 0:
                 return
             size, milliseconds = HEADER.unpack(wire._read_exact(connection, HEADER.size, deadline))
+            graphical = bool(size & GRAPHICAL_FLAG)
+            size &= ~GRAPHICAL_FLAG
             if not 1 <= size <= 256 or not 1 <= milliseconds <= 60000:
                 return
             username = wire._read_exact(connection, size, deadline).decode("utf-8")
@@ -161,12 +167,18 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
             owner = resolve(username, deadline)
             if type(owner) is not UserIdentity or owner.username != username:
                 return
+            graphical_session = None
+            if graphical:
+                graphical_session = session(peer.pid, owner.uid, deadline)
+                if graphical_session is None or owner.uid == 0:
+                    return
             try:
                 text = login_query(config, identity, owner, deadline, call=call)
             except (ValueError, OSError, RuntimeError, KeyError, TypeError):
                 text = UNAVAILABLE
             deadline.remaining()
-            token = store.issue(owner, text)
+            token = store.issue(owner, text, graphical_session=graphical_session,
+                                modal=config.dialog_modal if graphical else False)
             if token is not None:
                 connection.settimeout(deadline.remaining())
                 connection.sendall(token.encode("ascii"))
@@ -174,23 +186,29 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
             return
 
 
-def serve_claim(connection, store, deadline, *, resolve=resolve_uid):
+def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=verify_session):
     with connection:
         try:
             request = wire.object_fields(wire.receive_frame(connection, deadline, maximum=4096),
                                          ("version", "operation", "body"))
             body = wire.object_fields(request["body"], ("token",))
             if (type(request["version"]) is not int or request["version"] != 1
-                    or request["operation"] != "notice" or not valid_token(body["token"])):
+                    or request["operation"] not in ("notice", "graphical-notice") or not valid_token(body["token"])):
                 return
-            user = peer_credentials(connection).uid
+            peer = peer_credentials(connection)
+            user = peer.uid
             owner = resolve(user, deadline)
             if type(owner) is not UserIdentity or owner.uid != user:
                 return
-            text = store.claim(body["token"], owner)
+            graphical_session = None
+            if request["operation"] == "graphical-notice":
+                graphical_session = session(peer.pid, owner.uid, deadline)
+                if graphical_session is None or user == 0:
+                    return
+            text = store.claim(body["token"], owner, graphical_session=graphical_session)
             if text is None:
                 return
-            wire.send_frame(connection, {"status": 200, "body": wire.success({"text": text})}, deadline)
+            wire.send_frame(connection, {"status": 200, "body": wire.success({"text": text} if graphical_session is None else text)}, deadline)
         except (ValueError, OSError, RuntimeError):
             return
 

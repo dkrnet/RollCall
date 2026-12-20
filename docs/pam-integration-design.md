@@ -70,7 +70,7 @@ remains independent of the notification request described below.
 
 ## 3. Implemented second stage: authenticated login query and terminal handoff
 
-The optional notice path acts only on open_session for login and sshd;
+The optional terminal notice path acts only on open_session for login and sshd;
 PAM_SILENT suppresses notices, and close_session still sends only a
 nonblocking lifecycle datagram. The native bridge retrieves PAM_USER
 and PAM_SERVICE through the PAM API, never from the environment.
@@ -143,10 +143,58 @@ PAM hook may precede PTY allocation; no output is emitted into those
 sessions. Live measurements and visibility are not established by
 mock tests.
 
-GDM and XRDP presentation remains next-stage work. Their user-side
-notification must be deferred outside PAM with bounded delivery,
-identity/session association and nonmodal default. No GUI library
-or desktop autostart mechanism has been selected by this stage.
+### Implemented third stage: graphical handoff candidate
+
+The optional native notice request also recognizes gdm-password, xrdp-sesman
+and xrdp (not the GDM greeter or unrelated services). The high bit of the
+username length denotes graphical delivery; the terminal wire format remains
+unchanged. The separate ROLLCALL_GRAPHICAL_TOKEN environment variable avoids
+terminal profile consumption. The same authenticated own-session query,
+two-slot listener and bounded 60-second one-use store are reused. Only a
+verified nonroot graphical session receives a token: the root peer PID must
+belong to a logind session of the verified UID, service, user class, X11 or
+Wayland type and active/online state. The bounded subprocess uses
+[sd_pid_get_session](https://www.freedesktop.org/software/systemd/man/247/sd_pid_get_session.html)
+and the existing logind D-Bus adapter (ID, start timestamp and bus/logind
+epoch). Newer sd-login start-time APIs are not required. On graphical claim
+the same independent lookup must match the original session, in addition to
+matching the exact NSS username and UID. A terminal token cannot be redeemed
+as graphical or vice versa. No use of DISPLAY, XDG_SESSION_ID or a claimed
+username as identity; no enumeration-based guess or selection of a different
+session. If any correlation or token propagation fails, no graphical notice
+is released. A verified claim of a query-failure token displays unavailable,
+not an empty inventory.
+
+The illustrative config/pam/rollcall-graphical.desktop.example invokes a
+user-side launcher, never executed by PAM. The launcher only claims a token
+when a graphical display variable is present and it is running without
+elevation; those variables are capability hints, never identity. The claim
+uses a 500-ms deadline. It passes the escaped plain text and centrally
+configured modality over a private stdin pipe to an isolated Python GTK3
+worker; no sensitive text in argv, environment, files or logs. The worker
+uses the existing vendor GTK3 library through standard-library ctypes, not
+a Python binding that may be unavailable for Python 3.12 on RHEL 8. No new
+Python dependency; GTK3 is needed only for graphical clients. The worker
+lifetime is capped at 120 seconds including toolkit startup; the desktop
+startup hook must run asynchronously, not wait for dismissal. The scrollable
+dialog uses the administrator's [login] dialog_modal setting (false by
+default) with the documented [GTK3 modal hint](https://docs.gtk.org/gtk3/method.Window.set_modal.html).
+This is application/window-manager modality, not a desktop lock or enforced
+acknowledgment. GTK's ordinary main loop avoids gtk_dialog_run's implicit
+modality. No privilege elevation or root display access.
+
+Desktop startup mechanisms are an explicit integration gate: a GNOME
+autostart launched by a shared systemd user manager may not belong to the
+PAM logind session, or may not inherit the token; XRDP may establish the
+graphical type only after PAM. In those cases this candidate deliberately
+does not deliver, and the eventual deployment must use a verified
+session-local startup hook rather than weakening the correlation check.
+A copied token, ambiguous association, missing toolkit, exhausted budget,
+unavailable display or slow dialog must not block login or cause repeated
+delivery. The example is not installed automatically and actual GDM/XRDP
+visibility has not yet been established. A new desktop is not the same as
+a reconnect to an existing XRDP session; verify reconnect does not repeat
+a consumed notice.
 
 ## 4. Isolated live validation plan
 
@@ -168,8 +216,12 @@ This example is lifecycle-only. The optional terminal notice test adds
 login and sshd test stack lines and an explicitly installed interactive
 profile helper invoking rollcall.client.login_notice with
 `--socket /run/rollcall-test/pam-notice.sock`. Select the existing approved
-Python interpreter and protected source path. Do not enable this in GDM
-or XRDP yet; do not deploy the example to production.
+Python interpreter and protected source path. For graphical tests only, use the same optional session entry after
+pam_systemd in the isolated gdm-password/xrdp-sesman stack and a protected
+user-side launcher invoking rollcall.client.graphical_notice with
+--socket /run/rollcall-test/pam-notice.sock from a session-local asynchronous
+startup hook. The sample .desktop entry is a candidate, not proof of
+session-local execution. Do not deploy these examples to production.
 No live PAM changes are required for ordinary CI. Test console, sshd,
 GDM password login and xrdp-sesman independently on RHEL 8 and 9. Check
 that opening, closing, overlapping, repeated and premature callbacks
@@ -181,5 +233,12 @@ each original service configuration after testing. With SELinux enforcing,
 record any denial rather than bypassing policy. Production PAM packaging
 and rollback remain Phase 10/11 gates. Validate login/SSH token propagation and terminal visibility,
 normal login with unavailable repository, noninteractive/SCP/SFTP
-silence, identity-bound redemption, and measured deadline. Desktop
-readiness and modal/nonmodal tests remain subsequent work.
+silence, identity-bound redemption, and measured deadline. For the graphical path verify on each RHEL release: GDM Wayland (and X11
+if supported), XRDP fresh login, disconnect/reconnect, separate simultaneous
+users, login while the same user is also logged in by SSH, default nonmodal
+and explicitly modal hint, missing toolkit/display, delayed desktop startup
+past the token lifetime, expired/consumed token, wrong OS session and
+unavailable repository. Confirm that startup/acknowledgment never delays PAM
+or the desktop. Record absence of a dialog as a failed delivery integration
+test, even if login succeeds; do not infer visibility from helper exit status.
+Record only anonymized correlation/visibility outcomes.
