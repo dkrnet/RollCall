@@ -5,10 +5,22 @@ import os
 import sys
 
 from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, UNAVAILABLE, valid_token,
-                                             PAM_FAILURES, unavailable, MAX_NOTICE_TEXT, CLAIM_TIMEOUT)
+                                             PAM_FAILURES, unavailable, MAX_NOTICE_TEXT, CLAIM_TIMEOUT,
+                                             DEFAULT_TERMINAL_COLUMNS, MAX_TERMINAL_COLUMNS)
 from rollcall.common import wire
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY
+
+
+def terminal_columns(out):
+    # The actual PTY belongs to this process, not the root reporter or PAM.
+    try:
+        columns = os.get_terminal_size(out.fileno()).columns
+        if columns > 0:
+            return min(columns, MAX_TERMINAL_COLUMNS)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DEFAULT_TERMINAL_COLUMNS
 
 
 def main(argv=None, *, call=protected_local_call, stdin=None, out=None, environ=None):
@@ -26,7 +38,7 @@ def main(argv=None, *, call=protected_local_call, stdin=None, out=None, environ=
     text = unavailable(PAM_FAILURES[token]) if token in PAM_FAILURES else UNAVAILABLE
     if valid_token(token):
         try:
-            result = wire.object_fields(call(args.socket, "notice", {"token": token},
+            result = wire.object_fields(call(args.socket, "notice", {"token": token, "columns": terminal_columns(out)},
                                              listener_uid=0, timeout=CLAIM_TIMEOUT), ("text",))
             value = result["text"]
             if (type(value) is str and 0 < len(value) <= MAX_NOTICE_TEXT
