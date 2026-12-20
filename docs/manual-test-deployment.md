@@ -239,12 +239,19 @@ sudo bash scripts/install-test.sh --uninstall
 installed by this test utility. Uninstall stops the installer-owned test
 services, archives test files, database, configuration, keys and logs in
 a root-only `/root/rollcall-test-uninstalled.*` directory, and removes
-only the recorded test identities, narrow SELinux customizations and its
-unchanged recorded fapolicyd trust file (refreshing the active database).
-Manually created trust files, such as `/etc/fapolicyd/trust.d/rollcall-test`,
-and a trust file modified externally are preserved; remove or review them
-separately if no longer needed. It
-does not remove site SSH keys, site certificates at their original paths,
+the recorded test identities and the following test security customizations:
+
+- The unchanged installer-managed `/etc/fapolicyd/trust.d/rollcall-test-installer`.
+- The earlier manually created `/etc/fapolicyd/trust.d/rollcall-test` (archived
+  if it contains only RollCall test application trust entries).
+- The exact RollCall test SELinux file-context expressions with their
+  expected types, including matching legacy manual rules.
+- The earlier `local_rollcall_test` SELinux module at priority 400.
+
+The active fapolicyd trust database is refreshed after trust removal.
+Mixed legacy trust files, externally modified installer-managed trust files,
+differing SELinux contexts, and unrelated site policy are preserved.
+Uninstall does not remove site SSH keys, site certificates at their original paths,
 system Apache configuration, existing users/groups, or site packages.
 Manually added firewall rules and any external site policy changes must
 be reverted separately. Keep the private archive or dispose of it through
