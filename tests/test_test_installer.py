@@ -48,6 +48,81 @@ class TestTemporaryInstaller(unittest.TestCase):
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def run_smoke(self, replies, budget=30, sleep_step=1):
+        """Exercise the real JSON check with mocked curl and elapsed time."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "replies").write_text("\n".join(replies) + "\n")
+            result = shell(r'''
+                STATE="$1"; PY="$2"; budget="$3"; step="$4"
+                CA="$STATE/ca.pem"; REPO_DNS=repo.example.test
+                REPO_PORT=8443; REPO_IP=192.0.2.10
+                ORIGIN=https://repo.example.test:8443
+                curl() {
+                    local out limit reply count
+                    [[ $* == *"--cacert $CA"* && $* == *"--resolve $REPO_DNS:$REPO_PORT:$REPO_IP"* &&
+                       $* == *"--noproxy *"* && $* == *"$ORIGIN/v1/challenges"* && $* != *--insecure* ]] || exit 91
+                    while (( $# )); do
+                        case "$1" in
+                            -o) out=$2; shift;;
+                            --max-time) limit=$2; shift;;
+                        esac
+                        shift
+                    done
+                    printf '%s\n' "$limit" >> "$STATE/attempts"
+                    count=$(wc -l < "$STATE/attempts")
+                    reply=$(sed -n "${count}p" "$STATE/replies")
+                    case "$reply" in
+                        curl:*) return "${reply#curl:}";;
+                        invalid) printf '{"ok":true}' > "$out"; echo 400;;
+                        400) printf '{"error":{"code":"invalid_request"},"ok":false}' > "$out"; echo 400;;
+                        *) echo "${reply:-503}";;
+                    esac
+                }
+                sleep() { [[ $1 == 1 ]] || exit 92; SECONDS=$((SECONDS + step)); }
+                SECONDS=0
+                smoke "$budget"
+            ''', tmp, sys.executable, str(budget), str(sleep_step))
+            self.assertFalse(list(base.glob(".probe.*")))
+            attempts = (base / "attempts").read_text().splitlines()
+            return result, [int(limit) for limit in attempts]
+
+    def test_https_readiness_retries_transient_startup_errors(self):
+        result, attempts = self.run_smoke(["curl:7", "503", "400"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(attempts), 3)
+        self.assertIn("HTTPS/authority smoke test passed", result.stdout)
+        self.assertIn("Waiting up to 30 seconds", result.stderr)
+
+    def test_https_readiness_success_does_not_sleep(self):
+        result, attempts = self.run_smoke(["400"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(attempts), 1)
+        self.assertNotIn("Waiting", result.stderr)
+
+    def test_https_readiness_deadline_caps_each_request(self):
+        result, attempts = self.run_smoke(["503"] * 5, sleep_step=7)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(attempts), 5)
+        self.assertTrue(all(0 < limit <= 10 for limit in attempts))
+        self.assertLessEqual(attempts[-1], 2)
+        self.assertIn("expected 400, got 503", result.stderr)
+
+    def test_https_readiness_nontransient_failures_fail_immediately(self):
+        for reply, message in [("curl:60", "curl exit 60"), ("404", "got 404"),
+                               ("invalid", "Unexpected challenge response")]:
+            with self.subTest(reply=reply):
+                result, attempts = self.run_smoke([reply, "400"])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(attempts), 1)
+                self.assertIn(message, result.stderr)
+
+    def test_remote_client_probe_remains_single_attempt(self):
+        result, attempts = self.run_smoke(["curl:7", "400"], budget=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("curl exit 7", result.stderr)
+
     def test_existing_artifact_refused_before_install(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "already-there"

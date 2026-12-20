@@ -931,16 +931,53 @@ server_pki() {
     sha256sum "$CA"
 }
 smoke() {
-    local code response
+    local budget=${1:-10} deadline remaining limit attempt=0 code response rc
+    local failure="HTTPS readiness deadline expired."
+    deadline=$((SECONDS + budget))
     response=$(mktemp "$STATE/.probe.XXXXXXXX")
-    code=$(curl --noproxy '*' --silent --show-error --max-time 10 --cacert "$CA" --resolve "$REPO_DNS:$REPO_PORT:$REPO_IP" \
-        -o "$response" -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$ORIGIN/v1/challenges") ||
-        die "TLS/connection check failed. Verify certificate, network and firewall."
-    [[ $code == 400 ]] || die "HTTPS challenge expected 400, got $code. Check journal and SELinux AVCs; do not relax enforcement."
-    "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"ok":False,"error":{"code":"invalid_request"}}' "$response" ||
-        die "Unexpected challenge response; not a validated RollCall result."
+    # BUGFIX: systemctl start may return before Apache/WSGI accepts requests
+    # (observed on RHEL 8). Retry transient startup failures within the
+    # server's 30-second budget, never bypass TLS or accept a different reply.
+    while (( attempt < 30 )); do
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        limit=$((remaining < 10 ? remaining : 10))
+        attempt=$((attempt + 1))
+        if code=$(curl --noproxy '*' --silent --show-error --max-time "$limit" --cacert "$CA" --resolve "$REPO_DNS:$REPO_PORT:$REPO_IP" \
+            -o "$response" -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$ORIGIN/v1/challenges"); then
+            if [[ $code == 400 ]]; then
+                if ! "$PY" -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"ok":False,"error":{"code":"invalid_request"}}' "$response"; then
+                    rm -f "$response"
+                    die "Unexpected challenge response; not a validated RollCall result."
+                fi
+                rm -f "$response"
+                printf 'HTTPS/authority smoke test passed.\n'
+                return 0
+            fi
+            failure="HTTPS challenge expected 400, got $code. Check journal and SELinux AVCs; do not relax enforcement."
+            case "$code" in
+                502|503|504) ;;  # Proxy/backend may still be starting.
+                *) break ;;
+            esac
+        else
+            rc=$?
+            failure="TLS/connection check failed (curl exit $rc). Verify certificate, network and firewall."
+            # Do not retry certificate/hostname validation failures or
+            # other non-transient curl errors.
+            case "$rc" in
+                7|28|52|55|56) ;;
+                *) break ;;
+            esac
+        fi
+        # Remote client probes retain the existing single-attempt behavior.
+        (( budget > 10 && SECONDS < deadline && attempt < 30 )) || break
+        if (( attempt == 1 )); then
+            printf 'Waiting up to %s seconds for RollCall HTTPS readiness...\n' "$budget" >&2
+        fi
+        sleep 1
+    done
     rm -f "$response"
-    printf 'HTTPS/authority smoke test passed.\n'
+    die "$failure"
 }
 # Apache's DefaultRuntimeDir must exist before config checks. The tmpfiles
 # entry makes it available before service start, and at subsequent boots.
@@ -970,7 +1007,7 @@ start_server() {
     "$OPT/bin/rollcall-admin" hosts --all
     check_apache
     systemctl start rollcall-test-httpd.service || die "RollCall Apache startup failed. Inspect journalctl -u rollcall-test-httpd.service -b and the test Apache error log."
-    smoke
+    smoke 30
     printf 'Repository ready. No firewall rules added. Enroll clients locally using rollcall-admin.\n'
 }
 # SSH authenticates the repository before trusting its public CA bytes.

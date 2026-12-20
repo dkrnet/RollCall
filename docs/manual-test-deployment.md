@@ -83,6 +83,11 @@ pre-existing trust files.
    site-specific module directives for compatibility first. Repeat the
    coexistence flag on any server-side resume while Apache remains active.
 
+   After starting Apache, the installer retries transient connection or gateway
+   failures for up to 30 seconds to allow the HTTPS endpoint to initialize.
+   It proceeds immediately when the validated challenge response arrives and
+   fails immediately on certificate or unexpected response errors.
+
    In enforcing mode, an SELinux Unix stream permission denial may
    still block the HTTPS check (see §4.3). Stop and inspect that denial;
    the script never installs a broad policy, changes enforcement or
