@@ -14,7 +14,10 @@ UNITS=/etc/systemd/system
 CA=$ETC/ca.pem
 CRT=/etc/pki/tls/certs/rollcall-test.crt
 TLSKEY=/etc/pki/tls/private/rollcall-test.key
-APACHE=/etc/httpd/conf/rollcall-test.conf
+APACHE=/etc/httpd/conf.d/rollcall-test.conf
+LEGACY_APACHE=/etc/httpd/conf/rollcall-test.conf
+HTTPD_RUNTIME=/run/rollcall-test-httpd
+HTTPD_TMPFILES=/etc/tmpfiles.d/rollcall-test-httpd.conf
 SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 GROUPS_TEST=(rollcall-test-svc rollcall-test-proxy rollcall-test-local rollcall-test-auditors rollcall-test-admins rollcall-test-enrollment)
 USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
@@ -22,7 +25,7 @@ UNIT_NAMES=(rollcall-test-client.service rollcall-test-httpd.service rollcall-te
 FCONTEXTS=('/opt/rollcall-test(/.*)?' '/var/run/rollcall-test-httpd(/.*)?' '/var/run/rollcall-test/https-proxy\.sock')
 FTYPES=(httpd_sys_content_t httpd_var_run_t httpd_var_run_t)
 LOGS=(/var/log/httpd/rollcall-test-error.log /var/log/httpd/rollcall-test-access.log)
-PATHS=("$OPT" "$ETC" "$RUN" "$DATA" /run/rollcall-test-httpd /etc/tmpfiles.d/rollcall-test.conf "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
+PATHS=("$OPT" "$ETC" "$RUN" "$DATA" "$HTTPD_RUNTIME" /etc/tmpfiles.d/rollcall-test.conf "$HTTPD_TMPFILES" "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
 for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -249,6 +252,23 @@ check_marker() {
     [[ $(stat -c '%a' "$STATE") == 700 && $(saved format) == rollcall-test-installer-v1 ]] ||
         die "Unrecognized installer state. No changes made."
 }
+# The original installer used conf/, not conf.d/. Never adopt a config
+# at the new path that might belong to the site's standard Apache instance.
+check_apache_layout() {
+    if exists "$STATE/apache-layout"; then
+        [[ $(saved apache-layout) == conf.d-guarded-v1 ]] || die "Unknown Apache config layout."
+    else
+        if exists "$LEGACY_APACHE"; then
+            die "Earlier conf/ deployment detected. Use its original installer to uninstall before redeploying."
+        fi
+        absent "$APACHE"
+        absent "$HTTPD_TMPFILES"
+    fi
+}
+prepare_apache_layout() {
+    check_apache_layout
+    save apache-layout conf.d-guarded-v1
+}
 # Context rules are created only after checking exact local customizations.
 # A recorded rule is never replaced; uninstall removes only recorded rules.
 context_line() { semanage fcontext -l -C | RC_FCONTEXT="$1" awk '$1 == ENVIRON["RC_FCONTEXT"] {print $NF}'; }
@@ -270,12 +290,13 @@ uninstall() {
     confirm "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
     local archive unit i name record value path dest
     if exists "$STATE/role"; then ROLE=$(saved role); role_valid "$ROLE" || die "Invalid saved role."; else ROLE=client; fi
+    if server_role; then check_apache_layout; fi
     if ! server_role; then
         UNIT_NAMES=(rollcall-test-client.service)
         PATHS=("$OPT" "$ETC" "$RUN" /etc/tmpfiles.d/rollcall-test.conf "$UNITS/rollcall-test-client.service")
     elif ! client_role; then
         UNIT_NAMES=(rollcall-test-httpd.service rollcall-test-proxy.socket rollcall-test-admin.socket rollcall-test-server.service)
-        PATHS=("$OPT" "$ETC" "$RUN" "$DATA" /run/rollcall-test-httpd /etc/tmpfiles.d/rollcall-test.conf "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
+        PATHS=("$OPT" "$ETC" "$RUN" "$DATA" "$HTTPD_RUNTIME" /etc/tmpfiles.d/rollcall-test.conf "$HTTPD_TMPFILES" "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
         for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
     fi
     if exists "$STATE/archive"; then
@@ -387,6 +408,7 @@ preflight() {
     [[ $(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) == "$REPO_IP" ]] ||
         die "Repository DNS must resolve to the selected single IPv4 address."
     if server_role; then
+        prepare_apache_layout
         ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
             die "Repository IP is not assigned locally."
         check_existing_apache
@@ -571,7 +593,10 @@ UNIT
 from rollcall.server.wsgi import create_application
 application = create_application("/run/rollcall-test/https-proxy.sock", listener_uid=0)
 PYTHON
-    write_file /etc/httpd/conf/rollcall-test.conf 0644 <<CONF
+    write_file "$APACHE" 0644 <<CONF
+# Only the separate RollCall httpd invocation defines this flag.
+# Normal Apache includes conf.d/*.conf but must ignore this entire block.
+<IfDefine ROLLCALL_TEST_STANDALONE>
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
 Listen $REPO_IP:$REPO_PORT https
@@ -641,6 +666,10 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
         Require all granted
     </Directory>
 </VirtualHost>
+</IfDefine>
+CONF
+    write_file "$HTTPD_TMPFILES" 0644 <<'CONF'
+d /run/rollcall-test-httpd 0755 root root -
 CONF
     write_file /etc/systemd/system/rollcall-test-httpd.service 0644 <<'UNIT'
 [Unit]
@@ -652,10 +681,11 @@ Wants=network-online.target
 Type=simple
 RuntimeDirectory=rollcall-test-httpd
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-test-httpd
 ExecStartPre=/usr/sbin/restorecon /run/rollcall-test/https-proxy.sock
-ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf
-ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf
+ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -717,12 +747,21 @@ smoke() {
     rm -f "$response"
     printf 'HTTPS/authority smoke test passed.\n'
 }
+# Apache's DefaultRuntimeDir must exist before config checks. The tmpfiles
+# entry makes it available before service start, and at subsequent boots.
+prepare_httpd_runtime() {
+    if exists "$HTTPD_RUNTIME"; then root_dir "$HTTPD_RUNTIME"; fi
+    systemd-tmpfiles --create "$HTTPD_TMPFILES"
+    root_dir "$HTTPD_RUNTIME"
+    restorecon -R "$HTTPD_RUNTIME"
+}
 start_server() {
     server_identities
     server_pki
     server_files
     local i
     for i in "${!FCONTEXTS[@]}"; do ensure_context "$i"; done
+    prepare_httpd_runtime
     restorecon -R "$OPT"
     restorecon -v "$ETC/server.conf" "$CA" "$CRT" "$TLSKEY" "$APACHE" "$UNITS"/rollcall-test-{proxy.socket,admin.socket,server.service,httpd.service}
     systemd-analyze verify "$UNITS"/rollcall-test-{proxy.socket,admin.socket,server.service,httpd.service}
@@ -734,7 +773,7 @@ start_server() {
     if runuser -u rollcall-test-proxy -- test -r "$DATA/rollcall.sqlite3"; then die "Proxy can read repository database."; fi
     "$OPT/bin/rollcall-admin" hosts --all
     check_apache
-    systemctl start rollcall-test-httpd.service
+    systemctl start rollcall-test-httpd.service || die "RollCall Apache startup failed. Inspect journalctl -u rollcall-test-httpd.service -b and the test Apache error log."
     smoke
     printf 'Repository ready. No firewall rules added. Enroll clients locally using rollcall-admin.\n'
 }

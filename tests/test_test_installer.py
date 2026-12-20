@@ -177,9 +177,20 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("FileDescriptorName=local", admin)
             self.assertIn("SocketGroup=rollcall-test-local", admin)
             self.assertNotIn("SocketGroup=rollcall-test-proxy", admin)
-            apache = (base / "etc/httpd/conf/rollcall-test.conf").read_text()
+            apache = (base / "etc/httpd/conf.d/rollcall-test.conf").read_text()
             self.assertIn("Listen 192.0.2.10:9000 https", apache)
             self.assertIn("<VirtualHost 192.0.2.10:9000>", apache)
+            directives = [line.strip() for line in apache.splitlines()
+                          if line.strip() and not line.lstrip().startswith("#")]
+            self.assertEqual(directives[0], "<IfDefine ROLLCALL_TEST_STANDALONE>")
+            self.assertEqual(directives[-1], "</IfDefine>")
+            self.assertEqual(apache.count("<IfDefine ROLLCALL_TEST_STANDALONE>"), 1)
+            unit = (units / "rollcall-test-httpd.service").read_text()
+            self.assertIn("ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf", unit)
+            self.assertIn("ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf", unit)
+            self.assertIn("RuntimeDirectoryPreserve=yes", unit)
+            self.assertEqual((base / "etc/tmpfiles.d/rollcall-test-httpd.conf").read_text(),
+                             "d /run/rollcall-test-httpd 0755 root root -\n")
             self.assertIn("--audience https://repository.example.test:9000",
                           (units / "rollcall-test-server.service").read_text())
 
@@ -351,3 +362,60 @@ class TestTemporaryInstaller(unittest.TestCase):
             ''', fixture)
             self.assertNotEqual(result.returncode, 0, fixture)
             self.assertIn(message, result.stderr)
+
+    def test_apache_layout_never_adopts_unowned_config(self):
+        for previous in ("old", "new"):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                target = base / previous
+                target.write_text("existing Apache config")
+                result = shell(r'''
+                    STATE="$1"
+                    APACHE="$1/new"
+                    LEGACY_APACHE="$1/old"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles"
+                    saved() { cat "$STATE/$1"; }
+                    save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                    prepare_apache_layout
+                ''', tmp)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(target.read_text(), "existing Apache config")
+                self.assertFalse((base / "apache-layout").exists())
+
+    def test_apache_layout_resume_uses_only_recorded_new_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                APACHE="$1/new"
+                LEGACY_APACHE="$1/old"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles"
+                saved() { cat "$STATE/$1"; }
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                prepare_apache_layout
+                printf 'installer-owned config\n' > "$APACHE"
+                prepare_apache_layout
+                check_apache_layout
+                [[ $(saved apache-layout) == conf.d-guarded-v1 ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_httpd_runtime_created_and_labeled_before_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                HTTPD_RUNTIME="$1/runtime"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles"
+                printf 'fixture\n' > "$HTTPD_TMPFILES"
+                systemd-tmpfiles() {
+                    [[ "$*" == "--create $HTTPD_TMPFILES" ]]
+                    mkdir "$HTTPD_RUNTIME"
+                    printf 'created\n'
+                }
+                root_dir() { [[ -d "$1" && ! -L "$1" ]]; }
+                restorecon() {
+                    [[ "$*" == "-R $HTTPD_RUNTIME" && -d "$HTTPD_RUNTIME" ]]
+                    printf 'labeled\n'
+                }
+                prepare_httpd_runtime
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "created\nlabeled\n")

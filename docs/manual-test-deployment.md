@@ -136,7 +136,11 @@ saved port, uninstall and redeploy all affected test hosts coherently. If it fin
 names before creating its ownership marker, it stops rather than adopting
 an earlier installation. A failed or interrupted identity/SELinux creation
 whose ownership cannot be confirmed also stops for manual review. Do not
-delete the marker to bypass such a guard.
+delete the marker to bypass such a guard. An earlier repository installation
+that wrote `/etc/httpd/conf/rollcall-test.conf` must be removed using its
+original installer version before installing the new guarded conf.d layout;
+the new installer refuses to adopt or delete that older file or an
+unowned conf.d file.
 
 When done, first stop/uninstall clients, then the repository (or a combined
 host in one operation). Run from the original extracted source:
@@ -307,7 +311,8 @@ sha256sum -c rollcall-test.tar.gz.sha256
 # Run once per fresh host, including a co-located repository/client.
 for path in /opt/rollcall-test /etc/rollcall-test /run/rollcall-test \
   /etc/tmpfiles.d/rollcall-test.conf /var/lib/rollcall-test \
-  /run/rollcall-test-httpd /etc/httpd/conf/rollcall-test.conf \
+  /run/rollcall-test-httpd /etc/tmpfiles.d/rollcall-test-httpd.conf \
+  /etc/httpd/conf.d/rollcall-test.conf /etc/httpd/conf/rollcall-test.conf \
   /etc/pki/tls/certs/rollcall-test.crt /etc/pki/tls/private/rollcall-test.key \
   /var/log/httpd/rollcall-test-error.log /var/log/httpd/rollcall-test-access.log \
   /etc/systemd/system/rollcall-test-{client.service,server.service,httpd.service,proxy.socket,admin.socket}
@@ -598,7 +603,13 @@ Check the selected endpoint with `ss -H -ltn "sport = :$REPO_PORT"`, including
 wildcard/dual-stack listeners. An established Apache service may coexist on
 a different nonconflicting endpoint if its compatible vendor modules are
 already installed and its configuration is left unchanged. Do not stop,
-reload or restart another Apache service to make room.
+reload or restart another Apache service to make room. The dedicated
+configuration is stored at `/etc/httpd/conf.d/rollcall-test.conf`. Standard
+Apache includes conf.d fragments, so the **entire** RollCall configuration
+is enclosed in `<IfDefine ROLLCALL_TEST_STANDALONE>`. Only the dedicated
+service and its diagnostic commands supply that flag; never define it
+for the site's default Apache service. Do not copy or append these
+standalone settings into the default virtual host configuration.
 
 ```bash
 install -d -o root -g root -m 0755 /opt/rollcall-test/wsgi /opt/rollcall-test/empty-www
@@ -608,7 +619,10 @@ application = create_application("/run/rollcall-test/https-proxy.sock", listener
 PYTHON
 chmod 0644 /opt/rollcall-test/wsgi/rollcall.wsgi
 
-cat > /etc/httpd/conf/rollcall-test.conf <<CONF
+cat > /etc/httpd/conf.d/rollcall-test.conf <<CONF
+# Only the separate RollCall httpd invocation defines this flag.
+# Normal Apache includes conf.d/*.conf but must ignore this entire block.
+<IfDefine ROLLCALL_TEST_STANDALONE>
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
 Listen $REPO_IP:$REPO_PORT https
@@ -678,9 +692,10 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
         Require all granted
     </Directory>
 </VirtualHost>
+</IfDefine>
 CONF
-chmod 0644 /etc/httpd/conf/rollcall-test.conf
-restorecon -v /etc/httpd/conf/rollcall-test.conf
+chmod 0644 /etc/httpd/conf.d/rollcall-test.conf
+restorecon -v /etc/httpd/conf.d/rollcall-test.conf
 ```
 
 Use a stricter site TLS protocol restriction if applicable; never broaden
@@ -730,11 +745,21 @@ do not relabel another service's port. Leave all existing SELinux booleans and e
 Systemd creates the listeners; an AVC on the Unix stream `connectto`
 permission can be distinct from a filesystem `sock_file` denial.
 
-Start the dedicated Apache instance under systemd, with its own runtime
-directory. The socket label is verified during startup and reapplied if
-needed after socket recreation.
+Create the runtime directory explicitly before any Apache configuration
+check, and make it available after reboot with a server-only tmpfiles
+entry. Preserve it after a failed start or stop for diagnostics. The
+socket label is verified during startup and reapplied if needed after
+socket recreation.
 
 ```bash
+cat > /etc/tmpfiles.d/rollcall-test-httpd.conf <<'CONF'
+d /run/rollcall-test-httpd 0755 root root -
+CONF
+chmod 0644 /etc/tmpfiles.d/rollcall-test-httpd.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/rollcall-test-httpd.conf
+restorecon -R /run/rollcall-test-httpd
+ls -ldZ /run/rollcall-test-httpd
+
 cat > /etc/systemd/system/rollcall-test-httpd.service <<'UNIT'
 [Unit]
 Description=RollCall isolated Apache HTTPS test endpoint
@@ -745,10 +770,11 @@ Wants=network-online.target
 Type=simple
 RuntimeDirectory=rollcall-test-httpd
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-test-httpd
 ExecStartPre=/usr/sbin/restorecon /run/rollcall-test/https-proxy.sock
-ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf
-ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf
+ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -760,7 +786,7 @@ systemd-analyze verify /etc/systemd/system/rollcall-test-httpd.service
 systemctl daemon-reload
 systemctl start rollcall-test-httpd.service
 systemctl status --no-pager rollcall-test-httpd.service
-/usr/sbin/httpd -M -f /etc/httpd/conf/rollcall-test.conf | grep -E 'mpm_|wsgi|ssl|reqtimeout'
+/usr/sbin/httpd -M -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf | grep -E 'mpm_|wsgi|ssl|reqtimeout'
 ss -ltnp
 ps -eZ | grep -E 'httpd|rollcall|wsgi'
 ```
@@ -770,6 +796,12 @@ plaintext/TCP repository listener. Confirm Apache is in its normal
 SELinux HTTP domain and the WSGI daemon runs with
 `rollcall-test-proxy` UID (check `ps -eo user,pid,args` locally). Use
 the proxy and admin group checks above if there is any doubt.
+
+If the dedicated runtime directory is missing, verify the test tmpfiles
+entry and recreate it using the above `systemd-tmpfiles --create` command.
+Inspect `journalctl -u rollcall-test-httpd.service -b` for a failed
+startup or dependency before retrying. A directory's existence alone does
+not prove Apache started successfully.
 
 If Apache starts but forwarding fails, reproduce just the harmless
 malformed challenge test in §4.5 and inspect locally:
@@ -1436,7 +1468,11 @@ install. Run the installer with `--allow-existing-apache --port 8443` (or an
 approved free port), and repeat those checks after installation, after a
 RollCall-only restart, and after uninstall. The existing site must remain
 reachable with the original service and configuration intact, while the
-RollCall HTTPS probe succeeds during deployment. A deliberately occupied
+RollCall HTTPS probe succeeds during deployment. Check the default
+Apache configuration with its normal flags (without
+`ROLLCALL_TEST_STANDALONE`): its configuration test and virtual host
+listing must not activate the guarded RollCall fragment. Do not restart
+the existing service just to check it. A deliberately occupied
 selected endpoint must be refused even with the flag. Do not conduct this
 test against a production service.
 
@@ -1509,7 +1545,9 @@ actual expressions recorded, including any canonical prefix adjustment):
 semanage fcontext -d '/opt/rollcall-test(/.*)?'
 semanage fcontext -d '/var/run/rollcall-test-httpd(/.*)?'
 semanage fcontext -d '/var/run/rollcall-test/https-proxy\.sock'
-rm -f /etc/httpd/conf/rollcall-test.conf
+rm -f /etc/httpd/conf.d/rollcall-test.conf /etc/tmpfiles.d/rollcall-test-httpd.conf
+# Only after the dedicated service has stopped; do not remove other runtimes:
+rmdir /run/rollcall-test-httpd 2>/dev/null || :
 # Test-specific leaf only, never remove site CA or existing SSH material:
 rm -f /etc/pki/tls/certs/rollcall-test.crt /etc/pki/tls/private/rollcall-test.key
 ```
