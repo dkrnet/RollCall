@@ -38,10 +38,17 @@ It is not the future RPM installer.
 
 2. On the repository host, choose **server** (or **both** to report its
    own sessions). Enter the repository's DNS name and IPv4 address; the
-   script requires the name to resolve consistently. Enter the repository
-   HTTPS port (default **8443**). To supply it on the command line, use
+   script requires the name to resolve consistently. After any required
+   RPMs are installed, the server lists the TCP ports actually labeled
+   `http_port_t` by local SELinux policy that have no TCP listener on
+   any local interface. Its preferred default is **8443** if listed;
+   otherwise it suggests the lowest listed port at or above 1024, or
+   the lowest listed port if none are at or above 1024. Select a listed
+   port. If no port is available, the installer stops. To supply the
+   port without a prompt, use
    `sudo bash scripts/install-test.sh --port 9000` (example). Both client
-   and repository must use the same port. If required vendor
+   and repository must use the same port. Clients do not inspect their
+   local listener or SELinux policy to choose the remote port. If required vendor
    RPMs are missing, it asks for approved local BaseOS and AppStream
    repository IDs and confirmation before installing them. It asks
    whether to create a disposable test CA or use an existing site

@@ -29,7 +29,7 @@ usage() {
     cat <<'HELP'
 Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
        sudo bash scripts/install-test.sh --uninstall
-  --port PORT              Repository HTTPS port (prompt defaults to 8443).
+  --port PORT              Repository HTTPS port (server prefers free 8443).
   --allow-existing-apache  Permit an active httpd.service without modifying,
                            stopping, restarting or upgrading it. All required
                            RPMs must already be present for this case.
@@ -133,6 +133,9 @@ choose_port() {
         printf 'Existing legacy test installation: retaining HTTPS port 443.\n'
     elif [[ -n $REQUESTED_PORT ]]; then
         selected=$REQUESTED_PORT
+    elif server_role; then
+        prompt_server_port
+        selected=$REPLY
     else
         ask "Repository HTTPS port" 8443
         selected=$REPLY
@@ -157,29 +160,82 @@ check_listener() {
         }')
     [[ -z $conflict ]] || die "Selected TCP endpoint $REPO_IP:$REPO_PORT conflicts with an existing listener."
 }
-check_apache() {
+check_existing_apache() {
     if systemctl is-active --quiet httpd.service; then
         (( ALLOW_EXISTING_APACHE )) ||
             die "Existing Apache is active. Use --allow-existing-apache to permit coexistence."
         printf 'Existing Apache is active; leaving its service and configuration untouched.\n'
     fi
+}
+check_apache() {
+    check_existing_apache
     if ! systemctl is-active --quiet rollcall-test-httpd.service; then check_listener; fi
 }
-# Check the actual installed SELinux policy (including port ranges).
+# Parse the actual installed policy, including comma-separated ranges. Both
+# the menu and final authorization check use this one read-only parser.
+http_allowed_ports() {
+    local policy
+    policy=$(semanage port -l) || die "Unable to read SELinux port policy."
+    printf '%s\n' "$policy" | awk '
+        $1 == "http_port_t" && $2 == "tcp" {
+            sub(/^[^[:space:]]+[[:space:]]+tcp[[:space:]]+/, "")
+            gsub(/,/, " ")
+            for (i=1; i<=NF; i++) {
+                n=split($i, r, "-")
+                if (r[1] !~ /^[0-9]+$/ || n>2 ||
+                    (n==2 && r[2] !~ /^[0-9]+$/)) exit 1
+                lo=r[1]+0; hi=(n==1 ? lo : r[2]+0)
+                if (lo<1 || hi>65535 || lo>hi) exit 1
+                for (p=lo; p<=hi; p++) print p
+            }
+        }' | sort -nu || die "Unable to parse SELinux HTTP port policy."
+}
+# Suggestions exclude every TCP listener on the host, even on another IP.
+# Explicit --port remains subject to address-specific collision validation.
+unused_http_ports() {
+    local allowed listeners occupied
+    allowed=$(http_allowed_ports) || die "Unable to determine authorized ports."
+    listeners=$(ss -H -ltn) || die "Unable to inspect TCP listeners."
+    occupied=$(printf '%s\n' "$listeners" | awk '
+        NF {
+            if (NF<5 || $4 !~ /:[0-9]+$/) exit 1
+            port=$4; sub(/^.*:/, "", port)
+            print port+0
+        }') || die "Unable to parse TCP listeners."
+    printf '%s\n--\n%s\n' "$occupied" "$allowed" |
+        awk '$0=="--" {allowed=1; next}
+             NF && !allowed {busy[$1]=1}
+             NF && allowed && !($1 in busy) {print $1}'
+}
+# Compress contiguous allowed ranges for readable menus, preserving every
+# possible selection rather than truncating a custom SELinux policy.
+format_ports() {
+    awk 'function emit() {if (start) printf "%s%d%s", (shown++?", ":""), start, (end>start?"-" end:"")}
+         NF {p=$1+0; if (start && p!=end+1) {emit(); start=0}
+             if (!start) start=p; end=p}
+         END {emit(); print ""}'
+}
+prompt_server_port() {
+    local available default
+    available=$(unused_http_ports) || die "Unable to determine available HTTPS ports."
+    [[ -n $available ]] || die "No unused SELinux-authorized TCP ports. Choose an approved free port through site maintenance."
+    if grep -Fxq 8443 <<< "$available"; then
+        default=8443
+    else
+        # Avoid suggesting standard 80/443 when any higher port is free.
+        default=$(awk '$1>=1024 {print; exit}' <<< "$available")
+        if [[ -z $default ]]; then default=${available%%$'\n'*}; fi
+    fi
+    printf 'Available SELinux-authorized TCP ports (no local TCP listeners): %s\n' "$(format_ports <<< "$available")"
+    ask "Repository HTTPS port" "$default"
+    port_valid "$REPLY" && grep -Fxq "$REPLY" <<< "$available" ||
+        die "Select a port from the available list and rerun."
+}
 # Never add, modify or remove a port label; custom ports require site approval.
 check_http_port() {
     local ports
-    ports=$(semanage port -l) || die "Unable to read SELinux port policy."
-    if ! printf '%s\n' "$ports" | awk -v port="$REPO_PORT" '
-        $1 == "http_port_t" && $2 == "tcp" {
-            for (i=3; i<=NF; i++) {
-                gsub(/,/, "", $i)
-                n=split($i, r, "-")
-                if (r[1] ~ /^[0-9]+$/ && ((n==1 && port==r[1]+0) ||
-                    (n==2 && r[2] ~ /^[0-9]+$/ && port>=r[1]+0 && port<=r[2]+0))) found=1
-            }
-        }
-        END {exit !found}'; then
+    ports=$(http_allowed_ports) || die "Unable to determine authorized ports."
+    if ! grep -Fxq "$REPO_PORT" <<< "$ports"; then
         die "TCP port $REPO_PORT is not labeled http_port_t. Choose an authorized port or have the site SELinux administrator review it. No port labels changed."
     fi
 }
@@ -325,7 +381,6 @@ preflight() {
     read_choice dns 'Repository DNS name (lowercase FQDN)' ''
     dns_valid "$REPLY" || die "Invalid DNS name."
     REPO_DNS=$REPLY; save dns "$REPO_DNS"
-    choose_port
     read_choice ip 'Repository IPv4 address' ''
     ip_valid "$REPLY" || die "Invalid IPv4 address."
     REPO_IP=$REPLY; save ip "$REPO_IP"
@@ -334,7 +389,7 @@ preflight() {
     if server_role; then
         ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
             die "Repository IP is not assigned locally."
-        check_apache
+        check_existing_apache
         local existing
         while IFS= read -r existing; do
             [[ -z $existing || $existing == "$WSGI" ]] || die "Conflicting installed mod_wsgi: $existing"
@@ -820,7 +875,10 @@ main() {
     select_os
     preflight
     packages
-    if server_role; then check_http_port; fi
+    # semanage/ss may have just been installed. Query only on the server,
+    # never use a client's local policy to choose its remote endpoint.
+    choose_port
+    if server_role; then check_http_port; check_apache; fi
     save port "$REPO_PORT"
     common_files
     if server_role; then start_server; fi

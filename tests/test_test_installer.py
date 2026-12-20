@@ -211,8 +211,11 @@ class TestTemporaryInstaller(unittest.TestCase):
             result = shell(r'''
                 STATE="$1"
                 REPO_DNS=repository.example.test
+                ROLE=client
                 parse_options
                 ask() { REPLY="$2"; }
+                semanage() { exit 98; }
+                ss() { exit 99; }
                 choose_port
                 [[ $ORIGIN == https://repository.example.test:8443 ]]
                 touch "$STATE/source-hash"
@@ -286,3 +289,65 @@ class TestTemporaryInstaller(unittest.TestCase):
         self.assertIn("Missing RPMs: python3 python3-cryptography", result.stdout)
         self.assertIn("sudo dnf install python3 python3-cryptography", result.stdout)
         self.assertNotIn("unexpected-dnf", result.stdout)
+
+    def test_server_port_menu_lists_only_unused_authorized_ports(self):
+        result = shell(r'''
+            ROLE=server
+            REPO_DNS=repository.example.test
+            parse_options
+            STATE="$1"
+            semanage() {
+                [[ "$*" == 'port -l' ]] || exit 98
+                printf '%s\n' 'http_port_t tcp 80,443, 8008, 8443, 9000-9003' 'http_cache_port_t tcp 8080' 'http_port_t udp 9443'
+            }
+            ss() {
+                [[ "$*" == '-H -ltn' ]] || exit 99
+                printf '%s\n' 'LISTEN 0 128 0.0.0.0:80 0.0.0.0:*' \
+                    'LISTEN 0 128 [::]:443 [::]:*' \
+                    'LISTEN 0 128 192.0.2.20:8008 0.0.0.0:*' \
+                    'LISTEN 0 128 [::ffff:192.0.2.10]:9001 [::]:*'
+            }
+            ask() { [[ "$2" == 8443 ]]; REPLY="$2"; }
+            choose_port
+            [[ $ORIGIN == https://repository.example.test:8443 ]]
+        ''', "/nonexistent-rollcall-test-fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("8443, 9000, 9002-9003", result.stdout)
+
+    def test_server_port_menu_prefers_nonstandard_fallback(self):
+        result = shell(r'''
+            ROLE=both
+            semanage() { printf '%s\n' 'http_port_t tcp 80, 443, 8008, 8443, 9000'; }
+            ss() { printf '%s\n' 'LISTEN 0 128 *:8443 *:*'; }
+            ask() { [[ "$2" == 8008 ]]; REPLY="$2"; }
+            prompt_server_port
+            [[ $REPLY == 8008 ]]
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("80, 443, 8008, 9000", result.stdout)
+
+    def test_server_port_menu_fails_closed(self):
+        for fixture, message in (
+            ("occupied", "No unused SELinux-authorized TCP ports"),
+            ("policy-failure", "Unable to determine"),
+            ("listener-failure", "Unable to inspect TCP listeners"),
+            ("invalid-port", "Select a port from the available list"),
+        ):
+            result = shell(r'''
+                FIXTURE="$1"
+                semanage() {
+                    if [[ $FIXTURE == policy-failure ]]; then return 1; fi
+                    printf '%s\n' 'http_port_t tcp 8443'
+                }
+                ss() {
+                    case "$FIXTURE" in
+                        occupied) printf '%s\n' 'LISTEN 0 128 *:8443 *:*';;
+                        listener-failure) return 1;;
+                        *) :;;
+                    esac
+                }
+                ask() { REPLY=9443; }
+                prompt_server_port
+            ''', fixture)
+            self.assertNotEqual(result.returncode, 0, fixture)
+            self.assertIn(message, result.stderr)
