@@ -65,7 +65,7 @@ is automatically retried after an uncertain response.
   rejected request exit 5. JSON success and error carry version 1 and
   explicit ok/result or ok/error; errors are not empty inventories. Mutation
   response loss is explicitly uncertain; verify state before retrying.
-* Human-readable session output defaults to a compact table without UID or OS state columns at every terminal width; both fields remain available with --verbose and --json; wide rows may wrap in the terminal rather than silently switching formats. Explicit --verbose enables detailed output and wrapped labeled rows on narrow terminals. No ANSI/color; escape control/non-ASCII
+* Human-readable session output defaults to a compact table without UID or OS state columns at every terminal width; both fields remain available with --verbose and --json. Compact headings use SID (session ID), FRESH (verification freshness), and TTY/DISP (terminal or display). Include ORIGIN when the longest aligned table line (including headings and inter-column spacing) fits the terminal; omit it otherwise, with a fallback of 80 columns when width is unavailable. Remaining wide rows may wrap rather than silently switching formats. Verbose and JSON retain origin. Explicit --verbose enables detailed output and wrapped labeled rows on narrow terminals. No ANSI/color; escape control/non-ASCII
   characters in human-readable fields. --verbose shows full composite key,
   host name, timestamps, remote/terminal/display, state, idle and freshness;
   JSON always contains authorized details, not anonymized diagnostics.
