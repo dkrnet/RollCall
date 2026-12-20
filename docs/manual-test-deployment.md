@@ -301,7 +301,7 @@ Test paths are deliberately separate from future RPM defaults:
 | Purpose | Test path / name |
 |---|---|
 | Reviewed source | `/opt/rollcall-test/src` |
-| Convenience commands | `/opt/rollcall-test/bin/rollcall`, `/opt/rollcall-test/bin/rollcall-admin` |
+| Convenience commands | `/opt/rollcall-test/bin/rollcall` (all hosts), `/opt/rollcall-test/bin/rollcall-admin` (repository only) |
 | Configuration and client CA | `/etc/rollcall-test/` |
 | Repository DB | `/var/lib/rollcall-test/rollcall.sqlite3` |
 | Local sockets | `/run/rollcall-test/{https-proxy,admin,query}.sock` |
@@ -438,8 +438,9 @@ install -d -o root -g root -m 0755 /opt/rollcall-test/bin /etc/rollcall-test
 
 Do not run privileged Python from a user-writable checkout/current directory.
 Use the protected source tree and explicitly selected interpreter. Install
-these test-only wrappers on all hosts. Repeat the `PY` selection above if
-the root shell was closed.
+the user CLI wrapper on all hosts; install the administrative wrapper only
+on the repository (server or combined host). Repeat the `PY` selection above
+if the root shell was closed.
 
 ```bash
 cat > /opt/rollcall-test/bin/rollcall <<WRAPPER
@@ -447,20 +448,27 @@ cat > /opt/rollcall-test/bin/rollcall <<WRAPPER
 cd /opt/rollcall-test || exit 1
 exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.client.cli --socket /run/rollcall-test/query.sock "\$@"
 WRAPPER
+chmod 0755 /opt/rollcall-test/bin/rollcall
+/opt/rollcall-test/bin/rollcall --version
+```
+
+**Repository host only:**
+
+```bash
 cat > /opt/rollcall-test/bin/rollcall-admin <<WRAPPER
 #!/bin/sh
 cd /opt/rollcall-test || exit 1
 exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.server.admin_cli --socket /run/rollcall-test/admin.sock "\$@"
 WRAPPER
-chmod 0755 /opt/rollcall-test/bin/rollcall /opt/rollcall-test/bin/rollcall-admin
-/opt/rollcall-test/bin/rollcall --version
+chmod 0755 /opt/rollcall-test/bin/rollcall-admin
 /opt/rollcall-test/bin/rollcall-admin --help
 ```
 
-The admin wrapper on a participating-only host has no repository admin socket
-to connect to; it is not a remote administrative client. The source tree
-contains all components for test convenience, not the eventual separately
-installable RPM layout.
+The admin wrapper is not installed on a client-only host. Rerunning the
+current test installer on an earlier client-only deployment removes the
+unchanged legacy wrapper and its installer-managed fapolicyd trust entry.
+The source tree still contains all components for test convenience, not the
+eventual separately installable RPM layout.
 
 Create the shared root-owned runtime directory via a test-specific tmpfiles
 entry so it exists after a reboot on both RHEL releases. Do not have the two
@@ -1307,8 +1315,9 @@ enrollment status but cannot remove/read all. Attempt denial using a
 disposable test record (individual remove command from §6.5), verify the
 record remains. Never give these accounts sudo for role-denial tests;
 sudo root would intentionally change the peer identity. If testing a
-client-only host, running `rollcall-admin hosts --all` should produce
-unavailable (no local admin socket), not remote administration.
+client-only host, verify that `/opt/rollcall-test/bin/rollcall-admin` is absent
+and no local repository admin socket exists. Use `rollcall hosts --all` for
+authorized remote reads.
 
 ### 6.3 E04 — unreachability, staleness and recovery
 

@@ -223,10 +223,71 @@ class TestTemporaryInstaller(unittest.TestCase):
                 expected = {
                     f"{base/name} {len(content)} {hashlib.sha256(content).hexdigest()}"
                     for name, content in contents.items()
-                    if name.endswith(".py") or name in ("bin/rollcall", "bin/rollcall-admin")
-                    or (name == "wsgi/rollcall.wsgi" and role != "client")
+                    if name.endswith(".py") or name == "bin/rollcall"
+                    or (name in ("bin/rollcall-admin", "wsgi/rollcall.wsgi") and role != "client")
                 }
                 self.assertEqual(set(result.stdout.splitlines()), expected)
+
+    def test_admin_wrapper_only_on_repository_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for role in ("client", "server", "both"):
+                base = Path(tmp)/role
+                (base/"bin").mkdir(parents=True)
+                result = shell(r'''
+                    OPT="$1"; STATE="$1/state"; ROLE="$2"; PY=/usr/bin/python3.9
+                    write_file() { [[ $1 == "$OPT/bin/rollcall-admin" && $2 == 0755 ]] || exit 92; cat > "$1"; chmod "$2" "$1"; }
+                    role_admin_wrapper
+                ''', str(base), role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                wrapper = base/"bin/rollcall-admin"
+                self.assertEqual(wrapper.exists(), role != "client")
+                if wrapper.exists():
+                    self.assertIn("rollcall.server.admin_cli", wrapper.read_text())
+
+    def test_existing_client_admin_wrapper_and_trust_migrate(self):
+        for variant in ("no-trust", "old", "interrupted", "modified", "changed-wrapper"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                for name in ("opt/bin", "opt/src", "state", "trust.d"):
+                    (base/name).mkdir(parents=True)
+                (base/"opt/bin/rollcall").write_text("client wrapper")
+                (base/"opt/src/module.py").write_text("# test source")
+                result = shell(r'''
+                    OPT="$1/opt"; STATE="$1/state"; ROLE=client; PY=/usr/bin/python3.9
+                    FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                    trusted_app_file() { [[ -f $1 && ! -L $1 ]] || die "unsafe test path"; }
+                    private_file() { [[ -f $1 && ! -L $1 ]] || die "unsafe test state"; }
+                    restorecon() { :; }
+                    wrapper="$OPT/bin/rollcall-admin"
+                    admin_wrapper > "$wrapper"; chmod 0755 "$wrapper"
+                    new=$(fapolicyd_manifest)
+                    hash=$(sha256sum "$wrapper")
+                    old="$new"$'\n'"$wrapper $(stat -c %s "$wrapper") ${hash%% *}"
+                    if [[ $2 != no-trust ]]; then
+                        printf '%s\n' "$old" > "$STATE/fapolicyd-manifest"
+                        printf '%s\n' "$old" > "$FAPOLICYD_TRUST"
+                        if [[ $2 == interrupted ]]; then printf '%s\n' "$new" > "$FAPOLICYD_TRUST"; fi
+                        if [[ $2 == modified ]]; then echo 'site edit' >> "$FAPOLICYD_TRUST"; fi
+                        if [[ $2 == changed-wrapper ]]; then echo 'site edit' >> "$wrapper"; fi
+                    fi
+                    role_admin_wrapper
+                    [[ ! -e "$wrapper" && -e "$OPT/bin/rollcall" ]]
+                    role_admin_wrapper
+                    if [[ $2 != no-trust ]]; then
+                        cmp "$STATE/fapolicyd-manifest" "$FAPOLICYD_TRUST"
+                        cmp "$STATE/fapolicyd-manifest" <(printf '%s\n' "$new")
+                    fi
+                ''', tmp, variant)
+                wrapper = base/"opt/bin/rollcall-admin"
+                if variant in ("modified", "changed-wrapper"):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(wrapper.exists())
+                    self.assertIn("not removing", result.stderr)
+                    if variant == "modified":
+                        self.assertIn("site edit", (base/"trust.d/rollcall-test-installer").read_text())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(wrapper.exists())
 
     def test_fapolicyd_active_registers_only_owned_manifest_and_removes_it(self):
         with tempfile.TemporaryDirectory() as tmp:

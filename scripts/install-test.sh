@@ -364,8 +364,8 @@ fapolicyd_manifest() {
     local paths file bytes hash
     paths=$(find "$OPT/src" -type f -name '*.py' -print | sort) || return 1
     [[ -n $paths ]] || die "No installed Python source for fapolicyd."
-    paths+=$'\n'"$OPT/bin/rollcall"$'\n'"$OPT/bin/rollcall-admin"
-    if server_role; then paths+=$'\n'"$OPT/wsgi/rollcall.wsgi"; fi
+    paths+=$'\n'"$OPT/bin/rollcall"
+    if server_role; then paths+=$'\n'"$OPT/bin/rollcall-admin"$'\n'"$OPT/wsgi/rollcall.wsgi"; fi
     while IFS= read -r file; do
         [[ $file =~ ^/[A-Za-z0-9_./-]+$ ]] || die "Unexpected application path for fapolicyd."
         trusted_app_file "$file"
@@ -639,6 +639,61 @@ packages() {
     fi
     "$PY" -c 'import cryptography, sqlite3, ssl, ctypes; ctypes.CDLL("libsystemd.so.0"); assert sqlite3.sqlite_version_info >= (3,24,0)'
 }
+admin_wrapper() {
+    cat <<WRAPPER
+#!/bin/sh
+cd /opt/rollcall-test || exit 1
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.server.admin_cli --socket /run/rollcall-test/admin.sock "\$@"
+WRAPPER
+}
+replace_private_manifest() {
+    # Only called after both files have been validated against the exact
+    # old/new manifests. Atomically replace, preserving root-only mode.
+    local path=$1 temp
+    temp=$(mktemp "$(dirname "$path")/.rollcall-test.XXXXXXXX")
+    printf '%s\n' "$2" > "$temp"
+    mv -T "$temp" "$path"
+}
+role_admin_wrapper() {
+    local wrapper="$OPT/bin/rollcall-admin" record="$STATE/fapolicyd-manifest"
+    if server_role; then
+        admin_wrapper | write_file "$wrapper" 0755 root:root
+        return
+    fi
+    exists "$wrapper" || return 0
+    # Earlier source-test installers installed the admin wrapper on all
+    # roles. Remove only the exact previous installer-generated wrapper.
+    trusted_app_file "$wrapper"
+    [[ $(stat -c %a "$wrapper") == 755 ]] && cmp -s "$wrapper" <(admin_wrapper) ||
+        die "Unexpected client admin wrapper; not removing: $wrapper"
+    if exists "$record"; then
+        local current legacy bytes hash path
+        current=$(fapolicyd_manifest) || die "Cannot generate client fapolicyd manifest."
+        bytes=$(stat -c %s "$wrapper")
+        hash=$(sha256sum -- "$wrapper")
+        legacy="$current"$'\n'"$wrapper $bytes ${hash%% *}"
+        # Accept either exact old or new contents to resume a migration
+        # interrupted between the two atomic replacements. The wrapper
+        # remains until both files have been updated.
+        for path in "$record" "$FAPOLICYD_TRUST"; do
+            if exists "$path"; then
+                private_file "$path"
+                cmp -s "$path" <(printf '%s\n' "$legacy") ||
+                    cmp -s "$path" <(printf '%s\n' "$current") ||
+                    die "Changed fapolicyd manifest; not removing client admin wrapper: $path"
+            fi
+        done
+        if exists "$FAPOLICYD_TRUST"; then
+            replace_private_manifest "$FAPOLICYD_TRUST" "$current"
+            restorecon -v "$FAPOLICYD_TRUST"
+        fi
+        replace_private_manifest "$record" "$current"
+    elif exists "$FAPOLICYD_TRUST"; then
+        die "Unowned fapolicyd trust file; not removing client admin wrapper."
+    fi
+    rm -- "$wrapper"
+    printf 'Removed legacy client-only rollcall-admin wrapper.\n'
+}
 common_files() {
     local dir
     for dir in "$OPT" "$OPT/bin" "$ETC"; do
@@ -667,11 +722,7 @@ common_files() {
 cd /opt/rollcall-test || exit 1
 exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.client.cli --socket /run/rollcall-test/query.sock "\$@"
 WRAPPER
-    write_file /opt/rollcall-test/bin/rollcall-admin 0755 root:root <<WRAPPER
-#!/bin/sh
-cd /opt/rollcall-test || exit 1
-exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin LANG=C.UTF-8 PYTHONPATH=/opt/rollcall-test/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 $PY -m rollcall.server.admin_cli --socket /run/rollcall-test/admin.sock "\$@"
-WRAPPER
+    role_admin_wrapper
     write_file /etc/tmpfiles.d/rollcall-test.conf 0644 root:root <<'CONF'
 d /run/rollcall-test 0755 root root -
 CONF

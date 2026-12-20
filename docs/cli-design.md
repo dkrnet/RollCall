@@ -27,7 +27,8 @@ privileged enrolled host can falsely attest identities for centrally authorized
 reads, never human writes. PAM identity intake remains Phase 9; do not trust
 PAM environment variables or substitute arbitrary user identity via this socket.
 
-rollcall-admin uses only the root-created repository-local admin.sock via the
+The test installer installs the rollcall-admin launcher only on repository
+(server or combined) hosts. rollcall-admin uses only the root-created repository-local admin.sock via the
 existing bounded local protocol. The central service alone checks kernel peer
 roles and mediates every mutation; no direct DB access, no remote admin route.
 A local admin CLI read uses the same central role check; repository-local
@@ -103,5 +104,22 @@ and existing 8 MiB response budget; no silent truncation.
 
 Phase 8 acceptance: deterministic parser, presentation and authorization tests,
 including real signed isolated API and local peer tests, no PAM changes.
-Phase 7 RHEL activity/deadline follow-up and end-to-end installed vendor TLS,
-service, SELinux and CLI tests remain live integration gates.
+
+### Owner-confirmed source deployment baseline (2026-12-20)
+
+| Repository (also reporting locally) | Remote clients | Owner result |
+| --- | --- | --- |
+| RHEL 9 | One RHEL 8 and one RHEL 9 | Working as intended |
+| RHEL 8 | Two RHEL 9 | Working as intended |
+
+The owner confirmed successful client enrollment, host/session reporting and
+authorized CLI access in the two basic topologies. On the RHEL 8 repository
+the first HTTPS probe failed, but manual curl returned HTTP 400 with the
+expected invalid-request response; rerunning the installer succeeded. PR #48
+adds a bounded readiness retry; its effect on a fresh live installation
+remains unverified. The current change restricts the administrative launcher
+to repository hosts; live verification of that change also remains pending.
+These reports establish basic cross-version source-test operation, not all
+failure/recovery, privilege-denial, reboot, or RPM acceptance cases.
+Phase 7 RHEL activity/deadline follow-up and remaining end-to-end vendor
+TLS, service, SELinux and CLI checks remain live integration gates.
