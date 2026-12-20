@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """FR-010–018/025–028/PAM-003; RT-012–014/ORDER-003/042–045/TIME-001."""
 import unittest
+import socket
+import struct
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rollcall.client.config import ClientConfig, load_client_config
 from rollcall.client.discovery import DiscoveredSession, Inventory
 from rollcall.client.host_identity import HostIdentity, _addresses
 from rollcall.client.reporter import MAX_EVENTS, RENEW_AT, Reporter
+from rollcall.client.pam_hint import receive_hint
 from rollcall.common import wire
 from rollcall.common.auth_protocol import GENERATION_DIGEST, RequestClaim
 from rollcall.common.config import ConfigurationError
@@ -86,6 +89,23 @@ class ReporterTests(unittest.TestCase):
     def make_reporter(self):
         return Reporter(self.cfg, self.identity, capture=self.source, call=self.transport,
                         attributes=lambda **_: None, clock=self.clock, uniform=lambda a,b: b)
+
+    def test_pam_close_hint_only_reobserves_logind(self):
+        self.reporter.step()
+        connection = Mock()
+        connection.recvmsg.return_value = (
+            b"C", [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS,
+                     struct.pack("=iII", 42, 0, 0))], 0, None,
+        )
+        for _ in range(3):
+            self.assertTrue(receive_hint(connection, self.reporter.wake))
+        self.reporter.step()
+        self.assertEqual(self.source.calls[-1]["wait"], 0)
+        self.assertEqual([r.kind for r in self.transport.reports], ["inventory"])
+        self.assertEqual(self.reporter.previous.observations[0].os_state, "closing")
+        self.source.current = inventory()
+        self.reporter.step()
+        self.assertEqual(self.transport.reports[-1].kind, "terminated")
 
     def test_startup_change_close_hint_and_empty_inventory(self):
         self.reporter.step()

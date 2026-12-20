@@ -15,6 +15,7 @@ from rollcall.client.discovery import discover, changes_between
 from rollcall.client.host_identity import HostIdentity, collect_attributes
 from rollcall.client.https import authenticated_call
 from rollcall.client.query_helper import QueryListener
+from rollcall.client.pam_hint import PamHintListener
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError
 from rollcall.common.config import CLIENT_CONFIG_PATH, ConfigurationError
@@ -219,7 +220,7 @@ def main(argv=None):
         signal.signal(signal.SIGUSR1, reporter.wake)
         signal.signal(signal.SIGTERM, reporter.stop)
         signal.signal(signal.SIGINT, reporter.stop)
-        with QueryListener(config, reporter.identity):
+        with QueryListener(config, reporter.identity), PamHintListener(config.runtime_directory, reporter.wake):
             reporter.run()
         return 0
     except (OSError, ValueError, AuthenticationError):

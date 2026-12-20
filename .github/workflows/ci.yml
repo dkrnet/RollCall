@@ -32,3 +32,21 @@ jobs:
         run: |
           python -m pip check
           python -c "from importlib.metadata import version; import rollcall; assert version('rollcall') == rollcall.__version__"
+
+  native-pam-build:
+    name: Native PAM bridge build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Linux-PAM development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpam0g-dev
+      - name: Build against actual Linux-PAM headers
+        run: |
+          make -C pam
+          nm -D --defined-only pam/build/pam_rollcall.so | grep ' pam_sm_open_session$'
+          nm -D --defined-only pam/build/pam_rollcall.so | grep ' pam_sm_close_session$'

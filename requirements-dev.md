@@ -88,7 +88,7 @@
 
 ## 7. PAM and user-facing interfaces
 
-**DEV-PAM-001** Provide a PAM-loadable session integration for the supported service stacks, with reporting and display delegated to Python components compatible with the established runtime baseline. The exact PAM bridge (existing module versus minimal native shim) requires approval; do not assume PAM can load Python directly. Avoid unnecessary native application logic.
+**DEV-PAM-001** Provide a PAM-loadable session integration for the supported service stacks, with reporting and display delegated to Python components compatible with the established runtime baseline. The owner approved a minimal native PAM shim on 2026-12-20 (pam_rollcall.so); all substantive application logic stays in Python. The first stage uses one nonblocking Unix datagram for each open/close callback, no identity payload or response, kernel SCM_CREDENTIALS root authentication at the reporter, a finite intake and the existing coalesced observation hint; failures are best effort and never cause a session mutation or login rejection. See [Phase 9 design](docs/pam-integration-design.md). Login display/identity delegation and packaging remain subsequent gates.
 
 **DEV-PAM-002** Define safe PAM stack placement, session identity correlation, privilege boundaries, trusted user delegation, bounded local IPC/helper execution, and graphical delivery timing. Treat PAM conversation support and actual visibility as service-dependent; verify GDM and XRDP behavior independently. Never expose credentials or trust unverified environment variables as identity. Do not modify production PAM stacks during development.
 
