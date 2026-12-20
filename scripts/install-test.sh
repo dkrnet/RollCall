@@ -692,7 +692,7 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
     SSLHonorCipherOrder on
     SSLCertificateFile /etc/pki/tls/certs/rollcall-test.crt
     SSLCertificateKeyFile /etc/pki/tls/private/rollcall-test.key
-    WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy processes=1 threads=8 python-path=/opt/rollcall-test/src listen-backlog=16 connect-timeout=2 socket-timeout=5 queue-timeout=5 request-timeout=10
+    WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy home=/opt/rollcall-test processes=1 threads=8 python-path=/opt/rollcall-test/src listen-backlog=16 connect-timeout=2 socket-timeout=5 queue-timeout=5 request-timeout=10
     WSGIProcessGroup rollcall-test
     WSGIApplicationGroup %{GLOBAL}
     WSGIScriptAlias / /opt/rollcall-test/wsgi/rollcall.wsgi

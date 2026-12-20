@@ -179,6 +179,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertNotIn("SocketGroup=rollcall-test-proxy", admin)
             apache = (base / "etc/httpd/conf/rollcall-test.conf").read_text()
             self.assertIn("IncludeOptional conf.modules.d/*.conf\nTypesConfig /etc/mime.types\n", apache)
+            self.assertIn("WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy home=/opt/rollcall-test ", apache)
             self.assertIn("Listen 192.0.2.10:9000 https", apache)
             self.assertIn("<VirtualHost 192.0.2.10:9000>", apache)
             directives = [line.strip() for line in apache.splitlines()
