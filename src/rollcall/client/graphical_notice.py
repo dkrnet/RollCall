@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from rollcall.client.pam_notice import GRAPHICAL_ENV, NOTICE_SOCKET, valid_token
+from rollcall.client.notice_protocol import GRAPHICAL_ENV, NOTICE_SOCKET, valid_token
 from rollcall.common import wire
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY

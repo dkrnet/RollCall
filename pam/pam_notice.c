@@ -79,6 +79,7 @@ static int timeout_value(const char *s)
 void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
     const char *path = NULL, *name, *service, *token_var;
+    const char *failure = "unavailable:socket";
     const void *item = NULL;
     int timeout = DEFAULT_MS, seen_timeout = 0, fd = -1, ms, error = 0;
     int64_t end;
@@ -125,7 +126,7 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
     /* Overwrite any pre-existing value; this marker discloses no session data. */
     prefix = strlen(token_var);
     memcpy(environment, token_var, prefix);
-    memcpy(environment + prefix, "=unavailable", sizeof("=unavailable"));
+    memcpy(environment + prefix, "=unavailable:identity", sizeof("=unavailable:identity"));
     if (pam_putenv(pamh, environment) != PAM_SUCCESS)
         return;
     if (pam_get_item(pamh, PAM_USER, &item) != PAM_SUCCESS || item == NULL)
@@ -139,17 +140,19 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
     memcpy(address.sun_path, path, strlen(path) + 1);
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0)
-        return;
+        goto done;
     if (connect(fd, (struct sockaddr *)&address,
                 (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1)) != 0) {
         if (errno != EINPROGRESS || !ready(fd, POLLOUT, end) ||
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &errlen) != 0 || error != 0)
             goto done;
     }
+    failure = "unavailable:peer";
     /* Do not disclose PAM_USER to a socket impersonator. */
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peerlen) != 0 ||
         peerlen != sizeof(peer) || peer.uid != 0 || peer.pid <= 0)
         goto done;
+    failure = "unavailable:handoff";
     ms = remaining(end);
     if (ms == 0)
         goto done;
@@ -171,8 +174,16 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
         environment[prefix] = '=';
         memcpy(environment + prefix + 1, token, sizeof(token));
         environment[prefix + 1 + sizeof(token)] = '\0';
-        (void)pam_putenv(pamh, environment);
+        if (pam_putenv(pamh, environment) == PAM_SUCCESS)
+            failure = NULL;
     }
 done:
-    (void)close(fd);
+    if (failure != NULL) {
+        environment[prefix] = '=';
+        /* All failure values above are fixed short strings; no PII or errno. */
+        memcpy(environment + prefix + 1, failure, strlen(failure) + 1);
+        (void)pam_putenv(pamh, environment);
+    }
+    if (fd >= 0)
+        (void)close(fd);
 }

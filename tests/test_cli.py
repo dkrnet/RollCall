@@ -114,7 +114,7 @@ class CLIViewTests(unittest.TestCase):
         text = login_query(config, self.a[0], UserIdentity("dave", 1000),
                            wire.Deadline(2), call=call)
         self.assertIn("closing", text)
-        self.assertIn("idle=", text)
+        self.assertIn("IDLE", text)
         self.assertNotIn("other", text)
 
     def test_host_states_and_no_false_empty(self):
@@ -175,6 +175,16 @@ class CLIViewTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(admin_cli.main(["hosts","--all","--json"],call=enrollment_only,out=out),3)
         self.assertEqual(json.loads(out.getvalue())["error"]["code"],"not_authorized")
+
+    def test_default_list_remains_tabular_at_narrow_width(self):
+        result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))
+        out = io.StringIO()
+        render_view(result,"list",verbose=False,out=out,width=44)
+        text = out.getvalue()
+        self.assertIn("HOST",text)
+        self.assertIn("SESSION",text)
+        self.assertNotIn("HOST:",text)
+        self.assertNotIn("Session key:",text)
 
     def test_human_output_narrow_width_escape_and_unknown(self):
         result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))

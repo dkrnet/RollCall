@@ -14,6 +14,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from rollcall.client import login_notice, graphical_notice, gtk_notice, graphical_session
+from rollcall.client.identity_worker import ResolvedName, canonical_name
+from rollcall.client.notice_protocol import unavailable
 from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.pam_notice import (
@@ -48,7 +50,7 @@ class NoticeTests(unittest.TestCase):
         self.store = NoticeStore()
 
     def issue(self, *, peer=0, username=b"fixture", resolve=None, call=None, ms=1000, graphical=False, session=None):
-        resolve = resolve or Mock(return_value=OWNER)
+        resolve = resolve or Mock(return_value=ResolvedName(username.decode("utf-8", errors="replace"), OWNER))
         call = call or Mock(return_value=projection())
         client, server = socket.socketpair()
         with patch("rollcall.client.pam_notice.peer_credentials",
@@ -104,9 +106,69 @@ class NoticeTests(unittest.TestCase):
         text = self.claim(token, OWNER)["text"]
         self.assertIn("closing", text)
         self.assertIn("unverified", text)
-        self.assertIn("idle=", text)
+        self.assertIn("IDLE", text)
         self.assertNotIn("\x1b", text)
         self.assertIsNone(self.claim(token, OWNER))
+
+    def test_pam_alias_requires_nss_canonical_roundtrip(self):
+        from types import SimpleNamespace
+        canonical = SimpleNamespace(pw_name="fixture@example.test", pw_uid=1000, pw_gid=100)
+        nss = Mock()
+        nss.user_by_name.return_value = canonical
+        nss.user_by_uid.return_value = canonical
+        verified = canonical_name("fixture", nss)
+        self.assertEqual(verified, ResolvedName("fixture", UserIdentity("fixture@example.test", 1000)))
+        # Only the verified canonical identity reaches the signed query.
+        token, _, call = self.issue(resolve=Mock(return_value=verified),
+                                    call=Mock(return_value=projection(verified.owner)))
+        self.assertEqual(wire.attested_query(call.call_args.kwargs["body"]).identity, verified.owner)
+        self.assertIsNone(self.claim(token, OWNER))
+        self.assertIsNotNone(self.claim(token, verified.owner))
+        nss.user_by_uid.return_value = SimpleNamespace(pw_name="other", pw_uid=1000, pw_gid=100)
+        with self.assertRaises(AuthenticationError):
+            canonical_name("fixture", nss)
+        nss.user_by_uid.return_value = SimpleNamespace(pw_name=canonical.pw_name, pw_uid=1001, pw_gid=100)
+        with self.assertRaises(AuthenticationError):
+            canonical_name("fixture", nss)
+        token, _, call = self.issue(resolve=Mock(return_value=ResolvedName("other", verified.owner)))
+        self.assertEqual(token, "")
+        call.assert_not_called()
+
+    def test_notice_table_bounded_and_long_fields_explicit(self):
+        import copy
+        result = projection()
+        result["hosts"][0]["hostname"] = "x"*200
+        fixture = result["sessions"][0]
+        result["sessions"] = [copy.deepcopy(fixture) for _ in range(25)]
+        for i, item in enumerate(result["sessions"]):
+            item["session"]["key"]["session_id"] = str(i)
+        result["hosts"][0]["matched_sessions"] = 25
+        text = render_notice(result, OWNER)
+        self.assertIn("HOST", text)
+        self.assertIn("SESSION", text)
+        self.assertIn("Long fields shortened", text)
+        self.assertIn("5 more known sessions", text)
+        self.assertLess(len(text), 20000)
+        self.assertNotIn("Session key:", text)
+
+    def test_failure_diagnostics_are_fixed_and_no_identity_or_token_is_logged(self):
+        with self.assertLogs("rollcall.client.pam_notice", level="INFO") as logs:
+            token, _, _ = self.issue(call=Mock(side_effect=wire.RemoteError(408)))
+        allowed = "PAM notice: repository query deadline"
+        self.assertIn(allowed, "\n".join(logs.output))
+        self.assertNotIn(token, "\n".join(logs.output))
+        self.assertNotIn("fixture", "\n".join(logs.output))
+        stdin, out = Mock(), io.StringIO()
+        stdin.isatty.return_value = True
+        out.isatty = lambda: True
+        login_notice.main([], call=Mock(), stdin=stdin, out=out,
+                          environ={TOKEN_ENV:"unavailable:socket"})
+        self.assertEqual(out.getvalue(), unavailable("PAM socket connection") + "\n")
+        out = io.StringIO()
+        out.isatty = lambda: True
+        login_notice.main([], call=Mock(side_effect=PermissionError("private fixture")),
+                          stdin=stdin, out=out, environ={TOKEN_ENV:"a"*64})
+        self.assertEqual(out.getvalue(), unavailable("local notice claim") + "\n")
 
     def test_graphical_requires_same_os_session_and_channel(self):
         sid = ("session-a", 200, ("bus", ":1.2"))
@@ -195,6 +257,8 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(gtk.gtk_window_set_modal.call_args.args[1], int(modal))
             self.assertEqual(gtk.gtk_text_buffer_set_text.call_args.args[1:], (b"<fixture>",9))
             gtk.gtk_dialog_run.assert_not_called()
+            self.assertEqual(gtk.gtk_text_view_set_monospace.call_args.args[1], 1)
+            self.assertEqual(gtk.gtk_text_view_set_wrap_mode.call_args.args[1], 0)
         gtk.gtk_main.assert_called()
 
     def test_nonroot_malformed_and_mismatch_never_sign(self):
@@ -206,7 +270,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_query_failure_returns_explicit_unavailable(self):
         token, _, _ = self.issue(call=Mock(side_effect=wire.RemoteError(503)))
-        self.assertEqual(self.claim(token, OWNER)["text"], UNAVAILABLE)
+        self.assertEqual(self.claim(token, OWNER)["text"], unavailable("repository query unavailable"))
         for result in (projection(UserIdentity("other", 1000)), projection(scope="all_enrolled")):
             with self.assertRaises(AuthenticationError):
                 render_notice(result, OWNER)
@@ -374,7 +438,7 @@ int fixture_getsockopt(int fd,int level,int option,void *data,socklen_t *len) {
                 lib.set_endpoint(left.fileno())
                 lib.reset(0)
                 fn(1, 0, 2, args)
-                self.assertEqual(lib.environment(), b"ROLLCALL_LOGIN_TOKEN=unavailable")
+                self.assertEqual(lib.environment(), b"ROLLCALL_LOGIN_TOKEN=unavailable:peer")
                 right.settimeout(.1)
                 with self.assertRaises(socket.timeout):
                     right.recv(10)
@@ -385,4 +449,4 @@ int fixture_getsockopt(int fd,int level,int option,void *data,socklen_t *len) {
                 start = time.monotonic()
                 fn(1, 0, 2, args)
                 self.assertLess(time.monotonic()-start, .5)
-                self.assertEqual(lib.environment(), b"ROLLCALL_LOGIN_TOKEN=unavailable")
+                self.assertEqual(lib.environment(), b"ROLLCALL_LOGIN_TOKEN=unavailable:handoff")
