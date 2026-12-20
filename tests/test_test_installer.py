@@ -154,7 +154,8 @@ class TestTemporaryInstaller(unittest.TestCase):
                 PY=/usr/bin/python3.9
                 PROXY_UID=123
                 REPO_DNS=repository.example.test
-                ORIGIN=https://repository.example.test
+                REPO_PORT=9000
+                ORIGIN=https://repository.example.test:9000
                 REPO_IP=192.0.2.10
                 HOST_ID=4f058d6c-6670-4505-a3d1-f4a2c408ef16
                 KEY=/etc/ssh/ssh_host_rsa_key
@@ -166,7 +167,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             server = load_server_config(base / "etc/rollcall-test/server.conf")
             client = load_client_config(base / "etc/rollcall-test/client.conf")
             self.assertEqual(str(server.data_directory), "/var/lib/rollcall-test")
-            self.assertEqual(client.repository_origin, "https://repository.example.test")
+            self.assertEqual(client.repository_origin, "https://repository.example.test:9000")
             self.assertEqual(client.discovery_timeout_seconds, 5)
             units = base / "etc/systemd/system"
             proxy = (units / "rollcall-test-proxy.socket").read_text()
@@ -176,3 +177,112 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("FileDescriptorName=local", admin)
             self.assertIn("SocketGroup=rollcall-test-local", admin)
             self.assertNotIn("SocketGroup=rollcall-test-proxy", admin)
+            apache = (base / "etc/httpd/conf/rollcall-test.conf").read_text()
+            self.assertIn("Listen 192.0.2.10:9000 https", apache)
+            self.assertIn("<VirtualHost 192.0.2.10:9000>", apache)
+            self.assertIn("--audience https://repository.example.test:9000",
+                          (units / "rollcall-test-server.service").read_text())
+
+    def test_port_options_and_saved_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                REPO_DNS=repository.example.test
+                parse_options --port 9000 --allow-existing-apache
+                [[ $ALLOW_EXISTING_APACHE == 1 ]]
+                choose_port
+                [[ $ORIGIN == https://repository.example.test:9000 ]]
+                printf '9000\n' > "$STATE/port"
+                saved() { cat "$STATE/$1"; }
+                parse_options
+                choose_port
+                [[ $REPO_PORT == 9000 ]]
+                parse_options --port 8443
+                choose_port
+            ''', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("differs from the saved deployment", result.stderr)
+        for invalid in ("0", "65536", "08", "1;id", "-2", ""):
+            result = shell('parse_options --port "$1"', invalid)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_port_default_and_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                REPO_DNS=repository.example.test
+                parse_options
+                ask() { REPLY="$2"; }
+                choose_port
+                [[ $ORIGIN == https://repository.example.test:8443 ]]
+                touch "$STATE/source-hash"
+                choose_port
+                [[ $REPO_PORT == 443 && $ORIGIN == https://repository.example.test ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_active_apache_requires_opt_in(self):
+        for flag in ("", "--allow-existing-apache"):
+            result = shell(r'''
+                parse_options $1
+                REPO_IP=192.0.2.10 REPO_PORT=8443
+                systemctl() { [[ "$*" == 'is-active --quiet httpd.service' ]]; }
+                ss() { :; }
+                check_apache
+            ''', flag)
+            if flag:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--allow-existing-apache", result.stderr)
+
+    def test_endpoint_collision_guard(self):
+        for address, blocked in (
+            ("192.0.2.10", True), ("0.0.0.0", True), ("*", True),
+            ("[::]", True), ("[::ffff:192.0.2.10]", True),
+            ("192.0.2.20", False),
+        ):
+            with self.subTest(address=address):
+                result = shell(r'''
+                    parse_options --allow-existing-apache
+                    REPO_IP=192.0.2.10 REPO_PORT=8443
+                    ADDRESS="$1"
+                    systemctl() { [[ "$*" == 'is-active --quiet httpd.service' ]]; }
+                    ss() {
+                        [[ "$*" == '-H -ltn sport = :8443' ]] || exit 98
+                        printf 'LISTEN 0 128 %s:8443 0.0.0.0:*\n' "$ADDRESS"
+                    }
+                    check_apache
+                ''', address)
+                self.assertEqual(result.returncode != 0, blocked, result.stderr)
+                if blocked:
+                    self.assertIn("conflicts with an existing listener", result.stderr)
+
+    def test_selinux_port_policy_query_only(self):
+        for port, allowed in (("8443", True), ("9003", True),
+                              ("844", False), ("8080", False), ("9443", False)):
+            result = shell(r'''
+                REPO_PORT="$1"
+                semanage() {
+                    [[ "$*" == 'port -l' ]] || exit 98
+                    printf '%s\n' 'http_port_t tcp 80, 443, 8443, 9000-9005' 'http_cache_port_t tcp 8080' 'http_port_t udp 9443'
+                }
+                check_http_port
+            ''', port)
+            self.assertEqual(result.returncode == 0, allowed, result.stderr)
+
+    def test_active_apache_never_triggers_package_install(self):
+        result = shell(r'''
+            parse_options --allow-existing-apache
+            ROLE=server PY_RPM=python3 CRYPTO=python3-cryptography WSGI=python3-mod_wsgi
+            rpm() { return 1; }
+            systemctl() { return 0; }
+            dnf() { echo unexpected-dnf; exit 99; }
+            packages
+        ''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no RPM transaction attempted", result.stderr)
+        self.assertIn("Required RPMs: python3 python3-cryptography", result.stdout)
+        self.assertIn("Missing RPMs: python3 python3-cryptography", result.stdout)
+        self.assertIn("sudo dnf install python3 python3-cryptography", result.stdout)
+        self.assertNotIn("unexpected-dnf", result.stdout)

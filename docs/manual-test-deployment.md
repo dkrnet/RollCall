@@ -38,12 +38,36 @@ It is not the future RPM installer.
 
 2. On the repository host, choose **server** (or **both** to report its
    own sessions). Enter the repository's DNS name and IPv4 address; the
-   script requires the name to resolve consistently. If required vendor
+   script requires the name to resolve consistently. Enter the repository
+   HTTPS port (default **8443**). To supply it on the command line, use
+   `sudo bash scripts/install-test.sh --port 9000` (example). Both client
+   and repository must use the same port. If required vendor
    RPMs are missing, it asks for approved local BaseOS and AppStream
    repository IDs and confirmation before installing them. It asks
    whether to create a disposable test CA or use an existing site
    certificate/key/CA. It then creates the isolated services, labels and
    configuration and validates the local HTTPS/authority connection.
+
+   **Existing Apache:** explicitly permit a running standard Apache service
+   on an isolated test system with:
+
+   ```bash
+   sudo bash scripts/install-test.sh --allow-existing-apache --port 8443
+   ```
+
+   The installer still checks the selected address and port for collisions
+   (including wildcard and potentially dual-stack listeners), verifies
+   compatible mod_wsgi, and checks the active SELinux port policy. The
+   existing Apache configuration, process, and default service are not
+   edited, stopped, restarted, or reloaded. All required RPMs must already
+   be installed in this coexistence case. If any are missing, the installer
+   prints the required RPMs, the missing RPMs and a copyable `dnf install`
+   command. Use the site's approved maintenance and local repository
+   process before retrying; the command is not executed automatically. Do not change an
+   established listener or its SELinux port label to make room for RollCall.
+   The test instance uses the shared vendor module-load files; review
+   site-specific module directives for compatibility first. Repeat the
+   coexistence flag on any server-side resume while Apache remains active.
 
    In enforcing mode, an SELinux Unix stream permission denial may
    still block the HTTPS check (see §4.3). Stop and inspect that denial;
@@ -54,7 +78,7 @@ It is not the future RPM installer.
 3. Transfer just the repository's public
    `/etc/rollcall-test/ca.pem` and its separately verified SHA-256 to
    each client. On each client run the same installer, choose **client**,
-   specify the same DNS/IP, give the public CA path and trusted hash,
+   specify the same DNS/IP/port, give the public CA path and trusted hash,
    then choose an existing SSH host key or a dedicated test key. The
    script displays the derived machine ID and the fingerprint of the
    verified public key, and stores enrollment information under
@@ -82,7 +106,8 @@ It is not the future RPM installer.
 
 5. Rerun `sudo bash scripts/install-test.sh` on the client (or the
    combined host) from the same reviewed archive. The saved choices
-   are reused. Enter the assigned UUID to start the reporter.
+   are reused (including the port; repeat the coexistence flag on a combined
+   host if applicable). Enter the assigned UUID to start the reporter.
    On the repository check:
 
    ```bash
@@ -96,9 +121,11 @@ It is not the future RPM installer.
 
 ### Resume and uninstall
 
-Rerunning the installer with the **same source and role** resumes completed
+Rerunning the installer with the **same source, role and port** resumes completed
 steps, reuses the test CA and configuration, and refuses to overwrite
-differing files. If it finds pre-existing test paths, accounts or service
+differing files. An older installation with no saved port retains its
+legacy port 443; do not silently change the signed audience. To change a
+saved port, uninstall and redeploy all affected test hosts coherently. If it finds pre-existing test paths, accounts or service
 names before creating its ownership marker, it stops rather than adopting
 an earlier installation. A failed or interrupted identity/SELinux creation
 whose ownership cannot be confirmed also stops for manual review. Do not
@@ -147,10 +174,11 @@ reporter runs as root, separately from the unprivileged central and proxy
 processes. No additional server listener is needed for co-location.
 
 Examples assume an IPv4 test network, the repository HTTPS DNS name
-`repository.example.test` and standard TCP 443. **Replace these examples
+`repository.example.test` and TCP 8443 (the configurable default). **Replace these examples
 with actual site-approved values**, not necessarily Internet-resolvable
 names. All hosts must resolve the same repository name to the test IP and have
-reasonably synchronized clocks. Set the name to lower case; the exact URL
+reasonably synchronized clocks. Set the name to lower case and use the
+same port on every client and repository. The exact URL
 without a trailing slash is the signed audience. Commands marked **root**
 run in a trusted root shell (for example via `sudo -i` on the indicated
 test host); user CLI tests run as the actual test user **without sudo**.
@@ -229,7 +257,10 @@ backported updates and crypto policy. Do not use `pip install`, change
 alternatives, disable FIPS or weaken minimum key sizes if an import or signing
 operation fails. Record the failure and the installed RPM NEVRAs instead.
 
-Repository only, additional packages (run in the same root shell):
+Repository only, additional packages (run in the same root shell).
+If an existing Apache workload is active, check RPMs first and arrange
+any necessary package installation through approved maintenance; do not
+run a package transaction against an active Apache workload for this test:
 
 ```bash
 # Check for a conflicting installed mod_wsgi or existing Apache workload first.
@@ -394,7 +425,9 @@ address before proceeding. All clients use the exact same `ORIGIN`.
 ```bash
 REPO_DNS='repository.example.test'  # replace, lower case, certificate SAN
 REPO_IP='192.0.2.10'               # replace, actual test IPv4 address
+REPO_PORT=8443                 # replace with the selected repository port
 ORIGIN="https://$REPO_DNS"
+if [[ $REPO_PORT != 443 ]]; then ORIGIN+=":$REPO_PORT"; fi
 getent ahostsv4 "$REPO_DNS"
 ip -4 address show
 PROXY_UID=$(id -u rollcall-test-proxy)
@@ -552,10 +585,13 @@ failure, never a reason to use `curl -k`.
 
 Use the vendor modules (only the matched mod_wsgi), not the installed
 default virtual hosts. The test Apache instance listens **only** on the
-designated address and 443, uses a different PID/runtime directory and
-logs, and does not edit or enable `httpd.service`. Ensure no existing
-Apache service is running on this isolated repository and that 443 is free.
-Do not stop a non-test Apache server to make room.
+designated address and selected HTTPS port (default 8443), uses a different
+PID/runtime directory and logs, and does not edit or enable `httpd.service`.
+Check the selected endpoint with `ss -H -ltn "sport = :$REPO_PORT"`, including
+wildcard/dual-stack listeners. An established Apache service may coexist on
+a different nonconflicting endpoint if its compatible vendor modules are
+already installed and its configuration is left unchanged. Do not stop,
+reload or restart another Apache service to make room.
 
 ```bash
 install -d -o root -g root -m 0755 /opt/rollcall-test/wsgi /opt/rollcall-test/empty-www
@@ -568,7 +604,7 @@ chmod 0644 /opt/rollcall-test/wsgi/rollcall.wsgi
 cat > /etc/httpd/conf/rollcall-test.conf <<CONF
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
-Listen $REPO_IP:443 https
+Listen $REPO_IP:$REPO_PORT https
 ServerName $REPO_DNS
 User apache
 Group apache
@@ -617,7 +653,7 @@ CustomLog /var/log/httpd/rollcall-test-access.log rollcall_test
 DocumentRoot "/opt/rollcall-test/empty-www"
 WSGIRestrictEmbedded On
 WSGISocketPrefix /run/rollcall-test-httpd/wsgi
-<VirtualHost $REPO_IP:443>
+<VirtualHost $REPO_IP:$REPO_PORT>
     ServerName $REPO_DNS
     SSLEngine on
     SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
@@ -678,9 +714,12 @@ matchpathcon -V /run/rollcall-test/https-proxy.sock
 # The admin.sock and database must not receive the Apache content/socket type.
 ```
 
-TCP 443 is a standard HTTP SELinux port. Check
-`semanage port -l | grep '^http_port_t'`; do not change an unrelated
-port type. Leave all existing SELinux booleans and enforcement unchanged.
+TCP 8443 is normally included in RHEL's Apache `http_port_t` policy.
+Check `semanage port -l | grep '^http_port_t'` for the selected TCP port,
+including ranges, on the actual repository host. If it is not authorized,
+select an already-authorized port or ask the site SELinux administrator
+to review the requested port. The installer does not change port labels;
+do not relabel another service's port. Leave all existing SELinux booleans and enforcement unchanged.
 Systemd creates the listeners; an AVC on the Unix stream `connectto`
 permission can be distinct from a filesystem `sock_file` denial.
 
@@ -719,7 +758,7 @@ ss -ltnp
 ps -eZ | grep -E 'httpd|rollcall|wsgi'
 ```
 
-Expect 443 only on the designated address for this test service; no new
+Expect the selected HTTPS port only on the designated address for this test service; no new
 plaintext/TCP repository listener. Confirm Apache is in its normal
 SELinux HTTP domain and the WSGI daemon runs with
 `rollcall-test-proxy` UID (check `ps -eo user,pid,args` locally). Use
@@ -763,7 +802,7 @@ enable a second public listener or change SSH/firewall defaults.
 firewall-cmd --get-active-zones
 ZONE='replace-with-test-interface-zone'
 CLIENT_CIDR='192.0.2.0/24'  # replace; prefer exact /32 per client where practical
-RULE="rule family=ipv4 source address=$CLIENT_CIDR destination address=$REPO_IP port port=443 protocol=tcp accept"
+RULE="rule family=ipv4 source address=$CLIENT_CIDR destination address=$REPO_IP port port=$REPO_PORT protocol=tcp accept"
 firewall-cmd --zone="$ZONE" --query-rich-rule="$RULE"
 # Only if absent and explicitly approved:
 firewall-cmd --zone="$ZONE" --add-rich-rule="$RULE"
@@ -777,7 +816,7 @@ Do not use `--runtime-to-permanent` or disable firewalld.
 ### 4.5 Smoke tests before enrollment
 
 From the repository, then from each client after installing the trusted
-CA (§5.1), set `REPO_DNS`, `REPO_IP`, `ORIGIN` as above and test:
+CA (§5.1), set `REPO_DNS`, `REPO_IP`, `REPO_PORT`, `ORIGIN` as above and test:
 
 ```bash
 # TLS plus proxy-to-authority IPC: valid JSON but intentionally malformed claim.
@@ -806,7 +845,7 @@ with IP/wildcard SANs, choose an explicitly nonmatching name via
 
 ```bash
 curl --silent --show-error --max-time 10 --cacert /etc/rollcall-test/ca.pem \
-  "https://$REPO_IP/v1/challenges"
+  "https://$REPO_IP:$REPO_PORT/v1/challenges"
 ```
 
 A failed certificate, connection, 503, or other unexpected response is a
@@ -832,7 +871,9 @@ openssl x509 -in /etc/rollcall-test/ca.pem -noout -fingerprint -sha256
 # Set to the repository's exact values, not this client's hostname:
 REPO_DNS='repository.example.test'
 REPO_IP='192.0.2.10'
+REPO_PORT=8443                 # replace with the selected repository port
 ORIGIN="https://$REPO_DNS"
+if [[ $REPO_PORT != 443 ]]; then ORIGIN+=":$REPO_PORT"; fi
 getent ahostsv4 "$REPO_DNS"
 ```
 
@@ -1369,6 +1410,7 @@ For the authorized CLI comparisons, a verbal confirmation suffices.
 | S01 package/version/SELinux | | | repo RHEL version; RPM versions |
 | S02 local and HTTPS probes, wrong-name rejection | | | HTTP codes, exit status |
 | S03 enrollment and initial complete | | | result status/time-to-recent |
+| S04 optional existing Apache coexistence | | | existing service/site unchanged; selected port succeeds |
 | E01 stable loginctl correspondence | | | match / mismatch |
 | E02 SSH/console/GDM/XRDP/concurrency, closing | | | combinations exercised |
 | E03 identity/filters/role denials | | | combinations, expected exit |
@@ -1379,6 +1421,17 @@ For the authorized CLI comparisons, a verbal confirmation suffices.
 | E08 disable/enable and optional key rotation/revoke | | | recovery |
 | E09 activity/deadline follow-up | | | counts and recovery |
 | SELinux enforcing throughout | | | yes / blocker type |
+
+**Optional S04 (coexistence):** on an isolated host already running a test
+Apache website with compatible required RPMs installed, record the existing
+service's active status, main PID and a known benign website response before
+install. Run the installer with `--allow-existing-apache --port 8443` (or an
+approved free port), and repeat those checks after installation, after a
+RollCall-only restart, and after uninstall. The existing site must remain
+reachable with the original service and configuration intact, while the
+RollCall HTTPS probe succeeds during deployment. A deliberately occupied
+selected endpoint must be refused even with the flag. Do not conduct this
+test against a production service.
 
 Repeat S01/S02 and the server-side portions with the repository on the
 other RHEL version. Actual PAM display, session module, installed RPM
