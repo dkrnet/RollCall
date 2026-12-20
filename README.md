@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter merged; Phase 8 ordinary and administrative CLI basic live source deployment validated; Phase 9 native lifecycle bridge candidate (login notifications pending); no production deployment or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter merged; Phase 8 ordinary and administrative CLI basic live source deployment validated; Phase 9 native lifecycle bridge merged, terminal notification candidate (graphical notification pending); no production deployment or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -198,7 +198,7 @@ Phase 10 will include a separately invoked client setup/enrollment utility in th
 
 ## PAM integration (Phase 9, in progress)
 
-The owner-approved minimal native `pam_rollcall.so` sends nonblocking open/close lifecycle hints to the existing Python reporter; the reporter still derives session existence from logind. Build with the target distribution's compiler, make and PAM development headers using `make -C pam`. This stage does not modify PAM stacks, install the module automatically or display login notifications. See the [PAM design and isolated validation plan](docs/pam-integration-design.md). Authenticated terminal and graphical notifications are the next stages.
+The owner-approved minimal native `pam_rollcall.so` sends nonblocking open/close lifecycle hints to the existing Python reporter; the reporter still derives session existence from logind. Build with the target distribution's compiler, make and PAM development headers using `make -C pam`. The optional terminal notice path queries only the NSS-verified PAM user's own sessions and sends an opaque one-use token to an interactive user-side helper; PAM does not carry session data or invoke an unbounded conversation. This stage does not automatically install the module, helper or profile hook, or modify PAM stacks. See the [PAM design and isolated validation plan](docs/pam-integration-design.md). Graphical notifications and live terminal validation are next.
 
 ## Requirements and project files
 

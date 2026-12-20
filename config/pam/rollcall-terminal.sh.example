@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Example only; do not install automatically. Adapt interpreter/path for
+# the tested RHEL release. Source only from an interactive login profile.
+case $- in
+    *i*)
+        if [ -n "${ROLLCALL_LOGIN_TOKEN:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+            /usr/bin/timeout -k 0.1s 0.4s /usr/libexec/rollcall/login-notice 2>/dev/null || :
+        fi
+        ;;
+esac
+unset ROLLCALL_LOGIN_TOKEN

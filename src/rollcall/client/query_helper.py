@@ -99,6 +99,8 @@ class QueryListener:
         self.stop = threading.Event()
         self.slots = threading.BoundedSemaphore(WORKERS)
         self.bound = False
+        self.socket_mode = 0o666
+        self.thread_name = "rollcall-query-intake"
 
     def __enter__(self):
         try:
@@ -113,25 +115,32 @@ class QueryListener:
             self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.listener.bind(str(self.path))
             self.bound = True
-            os.chmod(self.path, 0o666)
+            os.chmod(self.path, self.socket_mode)
             self.listener.listen(4)
             self.listener.settimeout(.2)
             self.pool = ThreadPoolExecutor(max_workers=WORKERS)
-            self.thread = threading.Thread(target=self._accept, name="rollcall-query-intake")
-            self.thread.start()
+            thread = threading.Thread(target=self._accept, name=self.thread_name)
+            thread.start()
+            self.thread = thread
             return self
         except BaseException:
             self.__exit__(None, None, None)
             raise
 
+    def request_deadline(self):
+        return wire.Deadline(self.config.report_timeout_seconds)
+
+    def serve(self, connection, deadline):
+        serve_query(connection, self.config, self.identity, deadline)
+
     def _dispatch(self, connection):
         if not self.slots.acquire(blocking=False):
             connection.close()
             return False
-        deadline = wire.Deadline(self.config.report_timeout_seconds)
+        deadline = self.request_deadline()
         def run():
             try:
-                serve_query(connection, self.config, self.identity, deadline)
+                self.serve(connection, deadline)
             finally:
                 self.slots.release()
         try:
@@ -158,12 +167,16 @@ class QueryListener:
         self.stop.set()
         if self.thread is not None:
             self.thread.join()
+            self.thread = None
         if self.listener is not None:
             self.listener.close()
+            self.listener = None
         if self.pool is not None:
             self.pool.shutdown(wait=True)
+            self.pool = None
         if self.bound:
             self.path.unlink(missing_ok=True)
+            self.bound = False
 
 
 if __name__ == "__main__":

@@ -96,6 +96,8 @@ def load_client_config(path: PathLike) -> ClientConfig:
         raise ConfigurationError("Discovery timeout must be between 0.1 and 60 seconds")
     if not 0.001 <= config.connection_timeout_seconds <= config.report_timeout_seconds <= 60:
         raise ConfigurationError("Invalid HTTPS timeouts")
+    if not .001 <= config.display_deadline_seconds <= 60:
+        raise ConfigurationError("Display deadline must be between 0.001 and 60 seconds")
     if config.maximum_retry_seconds > 3600 or config.inventory_interval_seconds > 86400:
         raise ConfigurationError("Reporter scheduling interval exceeds limit")
     if config.inventory_jitter_seconds >= config.inventory_interval_seconds:

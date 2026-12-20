@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-/* Minimal lifecycle bridge. No identity assertion, network request, fork,
- * NSS lookup, Python embedding, conversation, or session mutation. */
+/* Minimal lifecycle bridge; optional bounded token request on open only. */
 #define _GNU_SOURCE
 #include <security/pam_modules.h>
 #include <stddef.h>
@@ -10,6 +9,8 @@
 #include <unistd.h>
 
 #define DEFAULT_SOCKET "/run/rollcall/pam-hint.sock"
+
+void rollcall_login_notice(pam_handle_t *, int, int, const char **);
 
 static void notify(int argc, const char **argv, char event)
 {
@@ -22,11 +23,21 @@ static void notify(int argc, const char **argv, char event)
      * checks kernel-supplied credentials for every received datagram. */
     if (getuid() != 0 || geteuid() != 0)
         return;
-    if (argc == 1 && argv != NULL && argv[0] != NULL &&
-        strncmp(argv[0], "socket=", 7) == 0)
-        path = argv[0] + 7;
-    else if (argc != 0)
-        return;
+    int seen = 0, notice = 0, timeout = 0;
+    for (int i = 0; i < argc; ++i) {
+        const char *arg = argv == NULL ? NULL : argv[i];
+        if (arg == NULL)
+            return;
+        if (strncmp(arg, "socket=", 7) == 0 && !seen) {
+            path = arg + 7;
+            seen = 1;
+        } else if (strncmp(arg, "notice_socket=", 14) == 0 && !notice)
+            notice = 1;
+        else if (strncmp(arg, "timeout_ms=", 11) == 0 && !timeout)
+            timeout = 1;
+        else
+            return;
+    }
 
     length = strnlen(path, sizeof(address.sun_path));
     if (path[0] != '/' || length >= sizeof(address.sun_path))
@@ -48,9 +59,8 @@ static void notify(int argc, const char **argv, char event)
 PAM_EXTERN int pam_sm_open_session(pam_handle_t *pamh, int flags,
                                   int argc, const char **argv)
 {
-    (void)pamh;
-    (void)flags;
     notify(argc, argv, 'O');
+    rollcall_login_notice(pamh, flags, argc, argv);
     return PAM_SUCCESS;
 }
 
