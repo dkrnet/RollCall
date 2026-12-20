@@ -100,6 +100,8 @@ class TestTemporaryInstaller(unittest.TestCase):
                 STATE="$1/state"
                 PATHS=("$1/test-config")
                 GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
+                FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                remove_legacy_selinux_module() { :; }
                 check_marker() { :; }
                 confirm() { :; }
                 saved() { cat "$STATE/$1"; }
@@ -226,6 +228,90 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("trust file changed", result.stderr)
             self.assertEqual(trust.read_text(), "original trust\nsite modification\n")
+
+    def test_legacy_fapolicyd_cleanup_archives_test_only_entries_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"trust.d").mkdir()
+            (base/"archive").mkdir()
+            trust = base/"trust.d"/"rollcall-test"
+            contents = "# legacy file\n/opt/rollcall-test/bin/rollcall 7 " + "1"*64 + "\n"
+            trust.write_text(contents)
+            (base/"trust.d"/"site").write_text("site trust")
+            result = shell(r'''
+                FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                stat() { if [[ $1 == -c && $2 == %u ]]; then echo 0; else command stat "$@"; fi; }
+                systemctl() { [[ $* == 'is-active --quiet fapolicyd.service' ]]; }
+                fapolicyd-cli() { [[ $1 == --update ]] || exit 90; echo refresh; }
+                remove_legacy_fapolicyd_trust "$1/archive"
+                remove_legacy_fapolicyd_trust "$1/archive"
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(trust.exists())
+            self.assertEqual((base/"archive"/str(trust).lstrip("/")).read_text(), contents)
+            self.assertEqual((base/"trust.d"/"site").read_text(), "site trust")
+            self.assertEqual(result.stdout.count("refresh"), 2)
+
+    def test_legacy_fapolicyd_cleanup_preserves_mixed_site_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"trust.d").mkdir()
+            (base/"archive").mkdir()
+            trust = base/"trust.d"/"rollcall-test"
+            contents = "/opt/rollcall-test/bin/rollcall 7 "+"1"*64+"\n/opt/site/bin/app 1 "+"2"*64+"\n"
+            trust.write_text(contents)
+            result = shell(r'''
+                FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                stat() { if [[ $1 == -c && $2 == %u ]]; then echo 0; else command stat "$@"; fi; }
+                fapolicyd-cli() { exit 90; }
+                remove_legacy_fapolicyd_trust "$1/archive"
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("non-test entries", result.stderr)
+            self.assertEqual(trust.read_text(), contents)
+
+    def test_legacy_selinux_module_removes_exact_local_priority_only(self):
+        result = shell(r'''
+            semodule() {
+                if [[ $* == --list-modules=full ]]; then
+                    printf '100 local_rollcall_test cil\n400 local_rollcall_test cil\n400 local_rollcall_test_other cil\n'
+                else
+                    [[ $* == '-X 400 -r local_rollcall_test' ]] || exit 90
+                    printf 'removed exact module\n'
+                fi
+            }
+            remove_legacy_selinux_module
+            semodule() {
+                [[ $* == --list-modules=full ]] || exit 91
+                printf '100 local_rollcall_test cil\n400 local_rollcall_test_other cil\n'
+            }
+            remove_legacy_selinux_module
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("removed exact module"), 1)
+
+    def test_selinux_cleanup_exact_test_contexts_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; printf '%s\n' "${FCONTEXTS[0]}" > "$STATE/context-0"
+                saved() { cat "$STATE/$1"; }
+                semanage() {
+                    if [[ $* == 'fcontext -l -C' ]]; then
+                        printf '%s all files system_u:object_r:httpd_sys_content_t:s0\n' "${FCONTEXTS[0]}"
+                        printf '%s all files system_u:object_r:httpd_var_run_t:s0\n' "${FCONTEXTS[1]}"
+                        printf '%s all files system_u:object_r:site_custom_t:s0\n' "${FCONTEXTS[2]}"
+                        printf '%s directory system_u:object_r:site_custom_t:s0\n' "${FCONTEXTS[0]}"
+                        printf '/opt/site all files system_u:object_r:httpd_sys_content_t:s0\n'
+                    else
+                        [[ $1 == fcontext && $2 == -d && ( $3 == "${FCONTEXTS[0]}" || $3 == "${FCONTEXTS[1]}" ) ]] || exit 92
+                        printf 'removed %s\n' "$3"
+                    fi
+                }
+                remove_test_contexts
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("removed "), 2)
+            self.assertIn("context differs", result.stderr)
 
     def test_client_preparation_exception_is_not_enrollment_pause(self):
         result = shell(r'''
@@ -832,6 +918,8 @@ CLI
                 HTTPD_TMPFILES="$1/httpd-tmpfiles.conf"
                 PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/test-config")
                 GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
+                FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                remove_legacy_selinux_module() { :; }
                 check_marker() { :; }
                 confirm() { :; }
                 saved() { cat "$STATE/$1"; }
@@ -893,6 +981,8 @@ CLI
                 HTTPD_TMPFILES="$1/httpd-tmpfiles.conf"
                 PATHS=("$APACHE" "$HTTPD_TMPFILES")
                 GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
+                FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                remove_legacy_selinux_module() { :; }
                 check_marker() { :; }
                 confirm() { :; }
                 saved() { cat "$STATE/$1"; }

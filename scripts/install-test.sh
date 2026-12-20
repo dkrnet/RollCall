@@ -48,7 +48,8 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
   Choose repository server, client, or both. Offer local or administrator SSH
   enrollment; a client may instead pause for manual enrollment and later resume.
-  --uninstall stops/removes only this installer's test deployment, preserving
+  --uninstall removes the test deployment and known RollCall-only legacy
+  fapolicyd/SELinux customizations, preserving
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
   Register installed test code with active fapolicyd; no policy-rule changes.
   No PAM, SSH, firewall, or SELinux enforcement changes.
@@ -326,8 +327,12 @@ select_uninstall_apache_layout() {
     PATHS=("${selected[@]}")
 }
 # Context rules are created only after checking exact local customizations.
-# A recorded rule is never replaced; uninstall removes only recorded rules.
-context_line() { semanage fcontext -l -C | RC_FCONTEXT="$1" awk '$1 == ENVIRON["RC_FCONTEXT"] {print $NF}'; }
+# A recorded rule is never replaced; uninstall removes matching test-only rules.
+context_line() {
+    semanage fcontext -l -C | RC_FCONTEXT="$1" RC_ALL_FILES="${2-}" awk '
+        $1 == ENVIRON["RC_FCONTEXT"] &&
+        (ENVIRON["RC_ALL_FILES"] == "" || ($2 == "all" && $3 == "files")) {print $NF}'
+}
 ensure_context() {
     local i=$1 p=${FCONTEXTS[$1]} t=${FTYPES[$1]} current
     current=$(context_line "$p")
@@ -404,11 +409,73 @@ remove_fapolicyd_trust() {
         fapolicyd-cli --update
     fi
 }
+# Compatibility cleanup for the two explicit, RollCall-only manual
+# troubleshooting artifacts used before automated test installer support.
+# Never remove generic trust files or modules with different names/priorities.
+remove_legacy_fapolicyd_trust() {
+    local archive=$1
+    local file="${FAPOLICYD_TRUST%/*}/rollcall-test" dest
+    dest="$archive$file"
+    if exists "$file"; then
+        if [[ ! -f $file || -L $file || $(stat -c %u "$file") != 0 ]] ||
+            ! RC_OPT="$OPT" awk '
+                /^[[:space:]]*($|#)/ {next}
+                NF != 3 || index($1, ENVIRON["RC_OPT"] "/") != 1 ||
+                    $2 !~ /^[0-9]+$/ || length($3) != 64 ||
+                    $3 !~ /^[[:xdigit:]]+$/ {bad=1}
+                END {exit bad}
+            ' "$file"; then
+            printf 'WARNING: legacy fapolicyd trust file contains non-test entries or has unexpected ownership; preserving %s.\n' "$file" >&2
+            return 0
+        fi
+        absent "$dest"
+        mkdir -p "$(dirname "$dest")"
+        mv -T "$file" "$dest"
+        printf 'Archived legacy RollCall fapolicyd trust file: %s\n' "$file"
+    fi
+    # If interrupted after the archive move, refresh again on resume.
+    if exists "$dest" && systemctl is-active --quiet fapolicyd.service; then
+        fapolicyd-cli --update
+    fi
+}
+remove_legacy_selinux_module() {
+    # semodule's default local module priority is 400; keep any other
+    # priority or module name untouched, including distro policy.
+    command -v semodule >/dev/null || return 0
+    local modules
+    modules=$(semodule --list-modules=full) || die "Cannot list SELinux policy modules."
+    if awk '$1 == 400 && $2 == "local_rollcall_test" {found=1} END {exit !found}' <<< "$modules"; then
+        semodule -X 400 -r local_rollcall_test
+        printf 'Removed legacy RollCall SELinux test module.\n'
+    fi
+}
+remove_test_contexts() {
+    local i record
+    for i in "${!FCONTEXTS[@]}"; do
+        if exists "$STATE/context-$i"; then
+            [[ $(saved "context-$i") == "${FCONTEXTS[$i]}" ]] || die "Invalid SELinux record"
+        fi
+        if ! command -v semanage >/dev/null; then
+            if exists "$STATE/context-$i"; then die "Missing semanage for recorded RollCall SELinux context."; fi
+            continue
+        fi
+        record=$(context_line "${FCONTEXTS[$i]}" all)
+        if [[ -n $record ]]; then
+            if [[ $record != *$'\n'* && $record == *":${FTYPES[$i]}:"* ]]; then
+                # These exact path expressions/types are reserved for the
+                # source-test deployment, including older manual setup.
+                semanage fcontext -d "${FCONTEXTS[$i]}"
+            else
+                printf 'WARNING: SELinux context differs from RollCall test policy; preserving %s.\n' "${FCONTEXTS[$i]}" >&2
+            fi
+        fi
+    done
+}
 uninstall() {
     exists "$STATE" || die "No installer-owned deployment found; nothing removed."
     check_marker
     confirm "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
-    local archive unit i name record value path dest
+    local archive unit name value path dest
     if exists "$STATE/role"; then ROLE=$(saved role); role_valid "$ROLE" || die "Invalid saved role."; else ROLE=client; fi
     if ! server_role; then
         UNIT_NAMES=(rollcall-test-client.service)
@@ -440,17 +507,10 @@ uninstall() {
         fi
     done
     if client_role; then systemctl stop rollcall-test-zero-check.timer rollcall-test-zero-check.service 2>/dev/null || :; fi
-    for i in "${!FCONTEXTS[@]}"; do
-        if exists "$STATE/context-$i"; then
-            [[ $(saved "context-$i") == "${FCONTEXTS[$i]}" ]] || die "Invalid SELinux record"
-            record=$(context_line "${FCONTEXTS[$i]}")
-            if [[ -n $record ]]; then
-                [[ $record == *":${FTYPES[$i]}:"* ]] || die "SELinux rule changed; not removing"
-                semanage fcontext -d "${FCONTEXTS[$i]}"
-            fi
-        fi
-    done
+    remove_test_contexts
+    remove_legacy_selinux_module
     remove_fapolicyd_trust
+    remove_legacy_fapolicyd_trust "$archive"
     # Move, rather than delete, everything reserved at installation. The
     # outer archive is root-only, including service-owned DB and private keys.
     for path in "${PATHS[@]}"; do
