@@ -183,6 +183,7 @@ class CLIViewTests(unittest.TestCase):
         out = io.StringIO()
         render_view(result,"list",verbose=False,out=out,width=44)
         text = out.getvalue()
+        self.assertTrue(text.startswith("Coverage: limited (own visible hosts); data as of "))
         self.assertIn("HOST",text)
         self.assertIn("SID",text)
         self.assertNotIn("HOST:",text)

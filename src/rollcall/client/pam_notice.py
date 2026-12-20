@@ -90,7 +90,6 @@ def _render_notice(result, owner, *, width, include_origin=None, originless_out=
         if originless_out is not None:
             print(line, file=originless_out)
 
-    emit("RollCall: your known sessions")
     full_width = render_view(result, "list", verbose=False, out=out, max_rows=MAX_ROWS,
                              max_cell=80, width=width, include_origin=include_origin,
                              originless_out=originless_out)

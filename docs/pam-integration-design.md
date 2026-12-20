@@ -123,7 +123,7 @@ canonical name, UID and primary GID round-trip exactly. No string folding,
 domain stripping, UID-only match or guessed identity. The same canonical
 pair must redeem the token. Default budgets remain 1.5 seconds native and
 0.5 seconds deferred; a small reserve within the first budget allows
-returning the token. The login notice renders the standard list table,
+returning the token. A successful login notice starts directly with the compact coverage/data-as-of line instead of a greeting. It renders the standard list table,
 omitting UID and OS state columns (available with rollcall list --verbose or --json), limited to 20 rows and bounded field lengths with explicit truncation;
 GTK uses monospace text without wrapping to preserve alignment and retains
 ORIGIN. For interactive terminal notices, the reporter prepares two bounded

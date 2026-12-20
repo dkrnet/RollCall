@@ -113,7 +113,7 @@ def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_
               for key,label in labels.items()}
     session_ids = Counter((row.key.host_id,row.key.session_id) for row,_ in sessions)
     width = width if width is not None else shutil.get_terminal_size((80, 24)).columns
-    emit(f"Coverage: {value['coverage']} ({value['scope'].replace('_',' ')}); last-known data as of {timestamp(value['as_of_us'])}")
+    emit(f"Coverage: {value['coverage']} ({value['scope'].replace('_',' ')}); data as of {timestamp(value['as_of_us'])}")
     if command == "list":
         if not sessions:
             emit("No known matching sessions.")
