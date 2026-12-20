@@ -502,6 +502,99 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("non-test entries", result.stderr)
             self.assertEqual(trust.read_text(), contents)
 
+    def test_pam_selinux_scoped_install_resume_and_conflicting_priority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                write_file() {
+                    if [[ -e $1 ]]; then cmp -s "$1" -; else cat > "$1"; fi
+                }
+                semodule() {
+                    if [[ $* == --list-modules=full ]]; then
+                        if [[ -f $STATE/installed ]]; then echo '400 rollcall_test_pam cil'; fi
+                        echo '100 ssh cil'
+                    else
+                        [[ $1 == -X && $2 == 400 && $3 == -i &&
+                           $4 == "$STATE/rollcall_test_pam.cil" ]] || exit 90
+                        touch "$STATE/installed"
+                    fi
+                }
+                ensure_context() {
+                    [[ $1 == 3 || $1 == 4 ]] || exit 91
+                    printf '%s %s\n' "${FCONTEXTS[$1]}" "${FTYPES[$1]}"
+                }
+                ensure_pam_selinux
+                ensure_pam_selinux
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                "/var/run/rollcall-test/pam-hint[.]sock rollcall_test_pam_socket_t",
+                "/var/run/rollcall-test/pam-login[.]sock rollcall_test_pam_socket_t",
+            ] * 2)
+            policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
+            self.assertEqual(policy.splitlines(), [
+                "(type rollcall_test_pam_socket_t)",
+                "(typeattributeset file_type (rollcall_test_pam_socket_t))",
+                "(roletype object_r rollcall_test_pam_socket_t)",
+                "(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))",
+            ])
+            for entry in ("500 rollcall_test_pam cil", "400 rollcall_test_pam pp"):
+                result = shell(r'''
+                    STATE="$1"
+                    semodule() { [[ $* == --list-modules=full ]] || exit 92; echo "$ENTRY"; }
+                    ENTRY="$2"
+                    ensure_pam_selinux
+                ''', tmp, entry)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Conflicting RollCall PAM SELinux module", result.stderr)
+
+    def test_pam_readiness_checks_both_private_socket_types(self):
+        result = shell(r'''
+            HINT=var_run_t LOGIN=var_run_t
+            stat() {
+                [[ $1 == -c && $2 == %C ]] || exit 90
+                case "$3" in
+                    "$RUN/pam-hint.sock") echo "system_u:object_r:$HINT:s0";;
+                    "$RUN/pam-login.sock") echo "system_u:object_r:$LOGIN:s0";;
+                    *) exit 93;;
+                esac
+            }
+            if pam_socket_labels_ready; then exit 91; fi
+            HINT=rollcall_test_pam_socket_t
+            if pam_socket_labels_ready; then exit 92; fi
+            LOGIN=rollcall_test_pam_socket_t
+            pam_socket_labels_ready
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pam_selinux_cleanup_exact_module_and_contexts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                semodule() {
+                    if [[ $* == --list-modules=full ]]; then
+                        printf '100 rollcall_test_pam cil\n400 rollcall_test_pam cil\n400 site_other cil\n'
+                    else
+                        [[ $* == '-X 400 -r rollcall_test_pam' ]] || exit 90
+                        printf 'removed PAM module\n'
+                    fi
+                }
+                semanage() {
+                    if [[ $* == 'fcontext -l -C' ]]; then
+                        printf '%s all files system_u:object_r:rollcall_test_pam_socket_t:s0\n' "${FCONTEXTS[3]}" "${FCONTEXTS[4]}"
+                        printf '/var/run/site/pam-login[.]sock all files system_u:object_r:rollcall_test_pam_socket_t:s0\n'
+                    else
+                        [[ $1 == fcontext && $2 == -d && ( $3 == "${FCONTEXTS[3]}" || $3 == "${FCONTEXTS[4]}" ) ]] || exit 91
+                        printf 'removed PAM context\n'
+                    fi
+                }
+                remove_test_contexts
+                remove_legacy_selinux_module
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("removed PAM context"), 2)
+            self.assertEqual(result.stdout.count("removed PAM module"), 1)
+
     def test_legacy_selinux_module_removes_exact_local_priority_only(self):
         result = shell(r'''
             semodule() {
@@ -869,6 +962,9 @@ CLI
                 KEY=/etc/ssh/ssh_host_rsa_key
                 server_files
                 client_files
+                mv "$DEST/etc/systemd/system/rollcall-test-client.service" "$DEST/client-no-pam.service"
+                PAM_TEST=1
+                client_files
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
             base = Path(tmp)
@@ -878,6 +974,8 @@ CLI
             self.assertEqual(client.repository_origin, "https://repository.example.test:9000")
             self.assertEqual(client.discovery_timeout_seconds, 5)
             units = base / "etc/systemd/system"
+            self.assertNotIn("--restore-pam-contexts", (base / "client-no-pam.service").read_text())
+            self.assertIn("--restore-pam-contexts", (units / "rollcall-test-client.service").read_text())
             proxy = (units / "rollcall-test-proxy.socket").read_text()
             admin = (units / "rollcall-test-admin.socket").read_text()
             self.assertIn("FileDescriptorName=proxy", proxy)
