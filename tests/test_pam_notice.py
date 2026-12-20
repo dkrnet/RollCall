@@ -20,7 +20,7 @@ from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.pam_notice import (
     HEADER, GRAPHICAL_FLAG, GRAPHICAL_ENV, NoticeStore, PamNoticeListener, TOKEN_ENV, UNAVAILABLE,
-    MAX_NOTICES, NOTICE_TTL, render_notice, serve_login, serve_claim,
+    MAX_NOTICES, NOTICE_TTL, render_notice, render_notice_layout, serve_login, serve_claim,
 )
 from rollcall.common import wire
 from rollcall.common.auth_protocol import UserIdentity, AuthenticationError
@@ -75,7 +75,7 @@ class NoticeTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         return data.decode(), resolve, call
 
-    def claim(self, token, owner, *, graphical=False, session=None):
+    def claim(self, token, owner, *, graphical=False, session=None, columns=None):
         client, server = socket.socketpair()
         with patch("rollcall.client.pam_notice.peer_credentials",
                    return_value=PeerCredentials(42, owner.uid, 0)):
@@ -83,7 +83,10 @@ class NoticeTests(unittest.TestCase):
                                       kwargs={"resolve": lambda *_: owner, "session": Mock(return_value=session)})
             thread.start()
             with client:
-                wire.send_frame(client, {"version":1, "operation":"graphical-notice" if graphical else "notice", "body":{"token":token}},
+                body = {"token":token}
+                if columns is not None:
+                    body["columns"] = columns
+                wire.send_frame(client, {"version":1, "operation":"graphical-notice" if graphical else "notice", "body":body},
                                 wire.Deadline(1))
                 try:
                     result = wire.result_of(wire.receive_frame(client, wire.Deadline(1)))
@@ -146,13 +149,53 @@ class NoticeTests(unittest.TestCase):
         result["hosts"][0]["matched_sessions"] = 25
         text = render_notice(result, OWNER)
         self.assertIn("HOST", text)
-        self.assertIn("SESSION", text)
+        self.assertIn("SID", text)
         self.assertEqual(text.splitlines()[2].split(),
-                         ["HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY"])
+                         ["HOST","SID","USER","SERVICE","IDLE","FRESH","TTY/DISP"])
         self.assertIn("Long fields shortened", text)
         self.assertIn("5 more known sessions", text)
         self.assertLess(len(text), 20000)
         self.assertNotIn("Session key:", text)
+
+    def test_terminal_claim_selects_layout_using_columns_not_reporter_terminal(self):
+        projection_with_origin = projection()
+        projection_with_origin["sessions"][0]["session"]["remote_host"] = "long-origin-" * 4
+        layout = render_notice_layout(projection_with_origin, OWNER)
+        lines = layout.wide.splitlines()[2:4]
+        self.assertEqual(layout.full_width, max(map(len, lines)))
+        self.assertGreater(layout.full_width, 80)
+        for columns, visible in ((layout.full_width, True), (layout.full_width-1, False), (None, False)):
+            token, _, _ = self.issue(call=Mock(return_value=projection_with_origin))
+            # A malformed width must not consume an otherwise valid token.
+            self.assertIsNone(self.claim(token, OWNER, columns=True))
+            self.assertIsNone(self.claim(token, OWNER, columns=10001))
+            claimed = self.claim(token, OWNER, columns=columns)["text"]
+            self.assertEqual("ORIGIN" in claimed.splitlines()[2].split(), visible)
+            self.assertEqual("long-origin" in claimed, visible)
+            self.assertIsNone(self.claim(token, OWNER, columns=columns))
+        sid = ("session-a", 200, ("bus", ":1.2"))
+        token, _, _ = self.issue(call=Mock(return_value=projection_with_origin), graphical=True, session=sid)
+        self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid, columns=80))
+        claimed = self.claim(token, OWNER, graphical=True, session=sid)["text"]
+        self.assertIn("ORIGIN", claimed.splitlines()[2].split())
+
+    def test_terminal_helper_reports_actual_pty_columns_with_fallback(self):
+        stdin = Mock()
+        stdin.isatty.return_value = True
+        out = io.StringIO()
+        out.isatty = lambda: True
+        out.fileno = lambda: 42
+        call = Mock(return_value={"text":"fixture"})
+        with patch("rollcall.client.login_notice.os.get_terminal_size",
+                   return_value=os.terminal_size((91, 24))) as size:
+            login_notice.main([], call=call, stdin=stdin, out=out,
+                              environ={TOKEN_ENV:"a"*64})
+            size.assert_any_call(42)
+        self.assertEqual(call.call_args.args[2], {"token":"a"*64,"columns":91})
+        with patch("rollcall.client.login_notice.os.get_terminal_size", side_effect=OSError):
+            login_notice.main([], call=call, stdin=stdin, out=out,
+                              environ={TOKEN_ENV:"a"*64})
+        self.assertEqual(call.call_args.args[2]["columns"], 80)
 
     def test_failure_diagnostics_are_fixed_and_no_identity_or_token_is_logged(self):
         with self.assertLogs("rollcall.client.pam_notice", level="INFO") as logs:
