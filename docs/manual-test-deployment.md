@@ -683,7 +683,7 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
     SSLHonorCipherOrder on
     SSLCertificateFile /etc/pki/tls/certs/rollcall-test.crt
     SSLCertificateKeyFile /etc/pki/tls/private/rollcall-test.key
-    WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy processes=1 threads=8 python-path=/opt/rollcall-test/src listen-backlog=16 connect-timeout=2 socket-timeout=5 queue-timeout=5 request-timeout=10
+    WSGIDaemonProcess rollcall-test user=rollcall-test-proxy group=rollcall-test-proxy home=/opt/rollcall-test processes=1 threads=8 python-path=/opt/rollcall-test/src listen-backlog=16 connect-timeout=2 socket-timeout=5 queue-timeout=5 request-timeout=10
     WSGIProcessGroup rollcall-test
     WSGIApplicationGroup %{GLOBAL}
     WSGIScriptAlias / /opt/rollcall-test/wsgi/rollcall.wsgi
@@ -697,6 +697,10 @@ CONF
 chmod 0644 /etc/httpd/conf/rollcall-test.conf
 restorecon -v /etc/httpd/conf/rollcall-test.conf
 ```
+
+The proxy service account has no login home directory; the
+`home=/opt/rollcall-test` WSGI daemon option explicitly sets its initial
+working directory to the root-owned, read-only application tree.
 
 The explicit `TypesConfig /etc/mime.types` directive uses the MIME
 table provided by the distribution mailcap package instead of the Apache
