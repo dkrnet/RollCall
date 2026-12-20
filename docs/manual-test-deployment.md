@@ -14,7 +14,14 @@ validate the supported RPMs, units, Apache and SELinux policy.
 The temporary [install-test.sh](../scripts/install-test.sh) automates the
 manual setup in §§2–5 on both supported RHEL releases. Use it on fresh,
 disposable test hosts before proceeding to the end-to-end tests in §6.
-It is not the future RPM installer.
+It is not the future RPM installer. On any role, when `fapolicyd.service`
+is active, it registers the installed reviewed Python modules, CLI wrappers
+and (on the server) WSGI entry point in the dedicated trust file
+`/etc/fapolicyd/trust.d/rollcall-test-installer` and refreshes the database
+before starting RollCall. This uses the documented trust file format
+(path, size, SHA-256), not a blanket allow rule. It does nothing when
+fapolicyd is inactive, does not install or disable it, and never adopts
+pre-existing trust files.
 
 1. On the connected checkout, archive the reviewed revision and record its
    checksum:
@@ -200,7 +207,11 @@ sudo bash scripts/install-test.sh --uninstall
 installed by this test utility. Uninstall stops the installer-owned test
 services, archives test files, database, configuration, keys and logs in
 a root-only `/root/rollcall-test-uninstalled.*` directory, and removes
-only the recorded test identities and narrow SELinux customizations. It
+only the recorded test identities, narrow SELinux customizations and its
+unchanged recorded fapolicyd trust file (refreshing the active database).
+Manually created trust files, such as `/etc/fapolicyd/trust.d/rollcall-test`,
+and a trust file modified externally are preserved; remove or review them
+separately if no longer needed. It
 does not remove site SSH keys, site certificates at their original paths,
 system Apache configuration, existing users/groups, or site packages.
 Manually added firewall rules and any external site policy changes must
@@ -1539,6 +1550,17 @@ upgrade/uninstall and production-scale acceptance are not covered by
 this Phase 8 test.
 
 Common checks:
+- CLI fails at Python import with `PermissionError: [Errno 1] Operation not
+  permitted`: check `systemctl is-active fapolicyd` and
+  `sudo ausearch -m FANOTIFY -ts recent -i`. The source installer registers
+  code automatically if fapolicyd is active; rerun the current installer
+  to generate its trust file if prepared with an earlier installer
+  using identical Python source. For an explicitly manual deployment,
+  register only reviewed application files with a site-approved dedicated
+  trust file and run `sudo fapolicyd-cli --update`. Refer to Red Hat's
+  [RHEL 9 security hardening guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/security_hardening/security_hardening)
+  and the installed fapolicyd.trust manual for syntax. Do not disable the
+  daemon or widen policy rules to make imports succeed.
 - Local admin unavailable: verify both named socket units, service
   UID, root socket ownership, config/data permissions. For CLI authorization
   denial check `id`, central `getent` name/UID and role membership; a new login
