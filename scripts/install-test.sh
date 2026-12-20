@@ -27,7 +27,13 @@ for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: sudo bash scripts/install-test.sh [--uninstall]
+Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
+       sudo bash scripts/install-test.sh --uninstall
+  --port PORT              Repository HTTPS port (server prefers free 8443).
+  --allow-existing-apache  Permit an active httpd.service without modifying,
+                           stopping, restarting or upgrading it. All required
+                           RPMs must already be present for this case.
+  Both options apply to installation/resume; the port is saved for later runs.
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
   Choose repository server, client, or both. A client may pause for enrollment;
   run the same command again after repository-local enrollment.
@@ -90,6 +96,148 @@ ip_valid() {
     [[ $1 =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
     IFS=. read -r a b c d <<< "$1"
     (( a > 0 && a < 224 && b < 256 && c < 256 && d < 256 ))
+}
+port_valid() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 ))
+}
+parse_options() {
+    ALLOW_EXISTING_APACHE=0
+    REQUESTED_PORT=
+    ACTION=install
+    while (( $# )); do
+        case "$1" in
+            --allow-existing-apache) ALLOW_EXISTING_APACHE=1 ;;
+            --port)
+                [[ $# -ge 2 && -z $REQUESTED_PORT ]] || die "Specify --port PORT once."
+                port_valid "$2" || die "Invalid port; choose an integer 1–65535."
+                REQUESTED_PORT=$2; shift ;;
+            --port=*)
+                [[ -z $REQUESTED_PORT ]] || die "Specify --port once."
+                REQUESTED_PORT=${1#*=}
+                port_valid "$REQUESTED_PORT" || die "Invalid port; choose an integer 1–65535." ;;
+            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && -z $REQUESTED_PORT ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
+            -h|--help) ACTION=help; return ;;
+            *) usage >&2; die "Unknown argument: $1" ;;
+        esac
+        shift
+    done
+}
+choose_port() {
+    local selected
+    if exists "$STATE/port"; then
+        selected=$(saved port)
+    elif exists "$STATE/source-hash"; then
+        # Legacy installer state used 443 and an origin without an explicit port.
+        # Never silently retarget an already prepared/enrolled client.
+        selected=443
+        printf 'Existing legacy test installation: retaining HTTPS port 443.\n'
+    elif [[ -n $REQUESTED_PORT ]]; then
+        selected=$REQUESTED_PORT
+    elif server_role; then
+        prompt_server_port
+        selected=$REPLY
+    else
+        ask "Repository HTTPS port" 8443
+        selected=$REPLY
+    fi
+    port_valid "$selected" || die "Invalid repository port."
+    [[ -z $REQUESTED_PORT || $REQUESTED_PORT == "$selected" ]] ||
+        die "Requested port differs from the saved deployment. Uninstall before changing it."
+    REPO_PORT=$selected
+    ORIGIN="https://$REPO_DNS"
+    if [[ $REPO_PORT != 443 ]]; then ORIGIN+=":$REPO_PORT"; fi
+}
+# ss includes IPv4 and IPv6. Refuse wildcard, same-address and potentially
+# dual-stack/mapped IPv6 listeners. A different explicit IPv4 address is OK.
+check_listener() {
+    local listeners conflict
+    listeners=$(ss -H -ltn "sport = :$REPO_PORT") || die "Unable to inspect TCP listeners."
+    conflict=$(printf '%s\n' "$listeners" | awk -v ip="$REPO_IP" '
+        NF {
+            addr=$4; sub(/:[0-9]+$/, "", addr)
+            if (addr == "*" || addr == "0.0.0.0" || addr == ip ||
+                addr ~ /:/ || addr !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print
+        }')
+    [[ -z $conflict ]] || die "Selected TCP endpoint $REPO_IP:$REPO_PORT conflicts with an existing listener."
+}
+check_existing_apache() {
+    if systemctl is-active --quiet httpd.service; then
+        (( ALLOW_EXISTING_APACHE )) ||
+            die "Existing Apache is active. Use --allow-existing-apache to permit coexistence."
+        printf 'Existing Apache is active; leaving its service and configuration untouched.\n'
+    fi
+}
+check_apache() {
+    check_existing_apache
+    if ! systemctl is-active --quiet rollcall-test-httpd.service; then check_listener; fi
+}
+# Parse the actual installed policy, including comma-separated ranges. Both
+# the menu and final authorization check use this one read-only parser.
+http_allowed_ports() {
+    local policy
+    policy=$(semanage port -l) || die "Unable to read SELinux port policy."
+    printf '%s\n' "$policy" | awk '
+        $1 == "http_port_t" && $2 == "tcp" {
+            sub(/^[^[:space:]]+[[:space:]]+tcp[[:space:]]+/, "")
+            gsub(/,/, " ")
+            for (i=1; i<=NF; i++) {
+                n=split($i, r, "-")
+                if (r[1] !~ /^[0-9]+$/ || n>2 ||
+                    (n==2 && r[2] !~ /^[0-9]+$/)) exit 1
+                lo=r[1]+0; hi=(n==1 ? lo : r[2]+0)
+                if (lo<1 || hi>65535 || lo>hi) exit 1
+                for (p=lo; p<=hi; p++) print p
+            }
+        }' | sort -nu || die "Unable to parse SELinux HTTP port policy."
+}
+# Suggestions exclude every TCP listener on the host, even on another IP.
+# Explicit --port remains subject to address-specific collision validation.
+unused_http_ports() {
+    local allowed listeners occupied
+    allowed=$(http_allowed_ports) || die "Unable to determine authorized ports."
+    listeners=$(ss -H -ltn) || die "Unable to inspect TCP listeners."
+    occupied=$(printf '%s\n' "$listeners" | awk '
+        NF {
+            if (NF<5 || $4 !~ /:[0-9]+$/) exit 1
+            port=$4; sub(/^.*:/, "", port)
+            print port+0
+        }') || die "Unable to parse TCP listeners."
+    printf '%s\n--\n%s\n' "$occupied" "$allowed" |
+        awk '$0=="--" {allowed=1; next}
+             NF && !allowed {busy[$1]=1}
+             NF && allowed && !($1 in busy) {print $1}'
+}
+# Compress contiguous allowed ranges for readable menus, preserving every
+# possible selection rather than truncating a custom SELinux policy.
+format_ports() {
+    awk 'function emit() {if (start) printf "%s%d%s", (shown++?", ":""), start, (end>start?"-" end:"")}
+         NF {p=$1+0; if (start && p!=end+1) {emit(); start=0}
+             if (!start) start=p; end=p}
+         END {emit(); print ""}'
+}
+prompt_server_port() {
+    local available default
+    available=$(unused_http_ports) || die "Unable to determine available HTTPS ports."
+    [[ -n $available ]] || die "No unused SELinux-authorized TCP ports. Choose an approved free port through site maintenance."
+    if grep -Fxq 8443 <<< "$available"; then
+        default=8443
+    else
+        # Avoid suggesting standard 80/443 when any higher port is free.
+        default=$(awk '$1>=1024 {print; exit}' <<< "$available")
+        if [[ -z $default ]]; then default=${available%%$'\n'*}; fi
+    fi
+    printf 'Available SELinux-authorized TCP ports (no local TCP listeners): %s\n' "$(format_ports <<< "$available")"
+    ask "Repository HTTPS port" "$default"
+    port_valid "$REPLY" && grep -Fxq "$REPLY" <<< "$available" ||
+        die "Select a port from the available list and rerun."
+}
+# Never add, modify or remove a port label; custom ports require site approval.
+check_http_port() {
+    local ports
+    ports=$(http_allowed_ports) || die "Unable to determine authorized ports."
+    if ! grep -Fxq "$REPO_PORT" <<< "$ports"; then
+        die "TCP port $REPO_PORT is not labeled http_port_t. Choose an authorized port or have the site SELinux administrator review it. No port labels changed."
+    fi
 }
 uuid_valid() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
 read_choice() {
@@ -232,7 +380,7 @@ preflight() {
     ROLE=$REPLY; save role "$ROLE"
     read_choice dns 'Repository DNS name (lowercase FQDN)' ''
     dns_valid "$REPLY" || die "Invalid DNS name."
-    REPO_DNS=$REPLY; save dns "$REPO_DNS"; ORIGIN="https://$REPO_DNS"
+    REPO_DNS=$REPLY; save dns "$REPO_DNS"
     read_choice ip 'Repository IPv4 address' ''
     ip_valid "$REPLY" || die "Invalid IPv4 address."
     REPO_IP=$REPLY; save ip "$REPO_IP"
@@ -241,10 +389,7 @@ preflight() {
     if server_role; then
         ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
             die "Repository IP is not assigned locally."
-        ! systemctl is-active --quiet httpd.service || die "Existing default Apache service; not touching it."
-        if ! systemctl is-active --quiet rollcall-test-httpd.service; then
-            [[ -z $(ss -H -ltn 'sport = :443') ]] || die "TCP 443 already in use."
-        fi
+        check_existing_apache
         local existing
         while IFS= read -r existing; do
             [[ -z $existing || $existing == "$WSGI" ]] || die "Conflicting installed mod_wsgi: $existing"
@@ -257,12 +402,20 @@ packages() {
     local missing=() pkg
     for pkg in "${pkgs[@]}"; do rpm -q "$pkg" >/dev/null || missing+=("$pkg"); done
     if (( ${#missing[@]} )); then
+        printf 'Required RPMs: %s\n' "${pkgs[*]}"
         printf 'Missing RPMs: %s\n' "${missing[*]}"
+        if server_role && systemctl is-active --quiet httpd.service; then
+            printf 'For site-approved maintenance (use approved local repositories):\n  sudo dnf install %s\n' "${missing[*]}"
+            die "Install the missing RPMs through the site's normal maintenance procedure before coexistence; no RPM transaction attempted."
+        fi
         dnf repolist --enabled
         ask "Approved local BaseOS repository ID"; local base=$REPLY
         ask "Approved local AppStream repository ID"; local app=$REPLY
         [[ $base =~ ^[A-Za-z0-9_.:-]+$ && $app =~ ^[A-Za-z0-9_.:-]+$ ]] || die "Invalid repository IDs."
         confirm "Install missing vendor RPMs from these repositories (never removed by uninstall)?" || die "Install required RPMs and rerun."
+        if server_role && systemctl is-active --quiet httpd.service; then
+            die "Apache became active; no RPM transaction attempted."
+        fi
         dnf --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
     fi
     "$PY" -c 'import cryptography, sqlite3, ssl, ctypes; ctypes.CDLL("libsystemd.so.0"); assert sqlite3.sqlite_version_info >= (3,24,0)'
@@ -421,7 +574,7 @@ PYTHON
     write_file /etc/httpd/conf/rollcall-test.conf 0644 <<CONF
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
-Listen $REPO_IP:443 https
+Listen $REPO_IP:$REPO_PORT https
 ServerName $REPO_DNS
 User apache
 Group apache
@@ -470,7 +623,7 @@ CustomLog /var/log/httpd/rollcall-test-access.log rollcall_test
 DocumentRoot "/opt/rollcall-test/empty-www"
 WSGIRestrictEmbedded On
 WSGISocketPrefix /run/rollcall-test-httpd/wsgi
-<VirtualHost $REPO_IP:443>
+<VirtualHost $REPO_IP:$REPO_PORT>
     ServerName $REPO_DNS
     SSLEngine on
     SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
@@ -555,7 +708,7 @@ server_pki() {
 smoke() {
     local code response
     response=$(mktemp "$STATE/.probe.XXXXXXXX")
-    code=$(curl --noproxy '*' --silent --show-error --max-time 10 --cacert "$CA" --resolve "$REPO_DNS:443:$REPO_IP" \
+    code=$(curl --noproxy '*' --silent --show-error --max-time 10 --cacert "$CA" --resolve "$REPO_DNS:$REPO_PORT:$REPO_IP" \
         -o "$response" -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$ORIGIN/v1/challenges") ||
         die "TLS/connection check failed. Verify certificate, network and firewall."
     [[ $code == 400 ]] || die "HTTPS challenge expected 400, got $code. Check journal and SELinux AVCs; do not relax enforcement."
@@ -580,6 +733,7 @@ start_server() {
     if runuser -u rollcall-test-proxy -- test -w "$RUN/admin.sock"; then die "Proxy can access admin socket."; fi
     if runuser -u rollcall-test-proxy -- test -r "$DATA/rollcall.sqlite3"; then die "Proxy can read repository database."; fi
     "$OPT/bin/rollcall-admin" hosts --all
+    check_apache
     systemctl start rollcall-test-httpd.service
     smoke
     printf 'Repository ready. No firewall rules added. Enroll clients locally using rollcall-admin.\n'
@@ -709,18 +863,23 @@ start_client() {
     printf 'Reporter started (not enabled). Confirm a complete inventory at repository with rollcall-admin hosts --all --verbose.\n'
 }
 main() {
-    case "${1-}" in -h|--help) usage; return;; ''|--uninstall) ;; *) usage >&2; exit 2;; esac
-    [[ $# -le 1 ]] || die "Unexpected arguments."
+    parse_options "$@"
+    if [[ $ACTION == help ]]; then usage; return; fi
     [[ $EUID == 0 ]] || die "Run as root on an isolated test system."
     [[ -t 0 ]] || die "Interactive terminal required."
     # Serialize install, resume and uninstall using a root-controlled lock.
     if exists /run/rollcall-test-install.lock; then private_file /run/rollcall-test-install.lock; fi
     exec 9>>/run/rollcall-test-install.lock
     flock -n 9 || die "Another installer is running."
-    if [[ ${1-} == --uninstall ]]; then uninstall; return; fi
+    if [[ $ACTION == uninstall ]]; then uninstall; return; fi
     select_os
     preflight
     packages
+    # semanage/ss may have just been installed. Query only on the server,
+    # never use a client's local policy to choose its remote endpoint.
+    choose_port
+    if server_role; then check_http_port; check_apache; fi
+    save port "$REPO_PORT"
     common_files
     if server_role; then start_server; fi
     if client_role; then start_client; fi
