@@ -6,6 +6,7 @@ Live RHEL acceptance remains separate.
 """
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -135,6 +136,97 @@ class TestTemporaryInstaller(unittest.TestCase):
             start_client
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_enrollment_commands_and_manual_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; ROLE=client
+                derivative=$(printf '%064d' 1)
+                confirm() { return 1; }
+                ask() { REPLY=""; }
+                choose_enrollment "$derivative" dedicated 'client.example'
+                [[ $CLIENT_PAUSED == 1 ]]
+                [[ ! -e "$STATE/enrollment-attempted" ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--machine-derivative " + "0"*63 + "1", result.stdout)
+            self.assertIn("--public-key /root/rollcall-enrollment-", result.stdout)
+            self.assertIn("--kind dedicated --hostname=client.example --json", result.stdout)
+
+    def test_combined_enrollment_saves_uuid_and_resume_never_enrolls_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; OPT="$1"; PY="$2"; ROLE=both
+                mkdir -p "$OPT/bin"
+                cat > "$OPT/bin/rollcall-admin" <<'CLI'
+#!/bin/bash
+printf '%s\n' "$@" > "$(dirname "$0")/calls"
+echo '{"ok":true,"result":{"host_id":"4f058d6c-6670-4505-a3d1-f4a2c408ef16"}}'
+CLI
+                chmod +x "$OPT/bin/rollcall-admin"
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                saved() { cat "$STATE/$1"; }
+                confirm() { [[ $* == *local* ]]; }
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ $HOST_ID == 4f058d6c-6670-4505-a3d1-f4a2c408ef16 ]]
+                mv "$OPT/bin/calls" "$OPT/bin/first-call"
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ ! -e "$OPT/bin/calls" ]]
+            ''', tmp, sys.executable)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = (Path(tmp)/"bin/first-call").read_text().splitlines()
+            self.assertIn("ssh_host", args)
+            self.assertIn(str(Path(tmp)/"enrollment.pub"), args)
+            self.assertTrue((Path(tmp)/"host-id").exists())
+
+    def test_remote_enrollment_uses_ssh_admin_and_only_public_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; PY="$2"; ROLE=client; REPO_DNS=repository.example.test
+                printf 'fixture-public-key\n' > "$STATE/enrollment.pub"
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                confirm() { [[ $* == *SSH* ]]; }
+                ask() { REPLY=admin; }
+                timeout() { [[ $1 == 75 ]]; shift; "$@"; }
+                sudo() {
+                    [[ $1 == -n && $2 == /opt/rollcall-test/bin/rollcall-admin && $3 == enroll ]] || exit 31
+                    [[ $4 == --machine-derivative && $6 == --public-key && $8 == --kind && $9 == dedicated ]] || exit 32
+                    [[ $(cat "$7") == fixture-public-key ]] || exit 33
+                    [[ ${10} == --hostname=client.example ]] || exit 34
+                    echo '{"ok":true,"result":{"host_id":"4f058d6c-6670-4505-a3d1-f4a2c408ef16"}}'
+                }
+                export -f sudo
+                ssh() {
+                    [[ " $* " == *" BatchMode=yes "* && " $* " == *" StrictHostKeyChecking=yes "* ]] || exit 35
+                    [[ ${@: -2:1} == admin@repository.example.test ]] || exit 36
+                    bash -c "${@: -1}"
+                }
+                choose_enrollment "$(printf '%064d' 1)" dedicated client.example
+                [[ $HOST_ID == 4f058d6c-6670-4505-a3d1-f4a2c408ef16 ]]
+            ''', tmp, sys.executable)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((Path(tmp)/"host-id").exists())
+
+    def test_failed_automatic_enrollment_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; PY="$2"; ROLE=client; REPO_DNS=repository.example.test
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                ssh_enrollment() { return 4; }
+                automatic_enrollment "$(printf '%064d' 1)" ssh_host client.example admin
+            ''', tmp, sys.executable)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((Path(tmp)/"enrollment-attempted").exists())
+            self.assertFalse((Path(tmp)/"host-id").exists())
+            result = shell(r'''
+                STATE="$1"; ROLE=client
+                confirm() { exit 91; }
+                ask() { REPLY=""; }
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ $CLIENT_PAUSED == 1 ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Previous automatic enrollment attempted", result.stdout)
 
     def test_generated_configurations_parse_and_sockets_remain_separate(self):
         from rollcall.client.config import load_client_config

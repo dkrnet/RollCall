@@ -225,6 +225,38 @@ class CLIInvocationTests(unittest.TestCase):
             self.assertEqual(admin_cli.main(args+["--confirm-independent-verification"],call=call,out=io.StringIO()),0)
             self.assertIsNone(call.call_args.args[2]["expected_prior_boot"])
 
+    def test_routine_enrollment_default_reason_and_conflict_requires_reason(self):
+        with TemporaryDirectory() as directory:
+            key=signer()
+            p=Path(directory)/"public"
+            p.write_text(key.public.canonical_key+"\n")
+            args=["enroll","--machine-derivative",MACHINE_A,"--public-key",str(p),"--json"]
+            call=Mock(return_value={"host_id":fresh_id(),"credential_ref":key.public.credential_ref})
+            with patch("rollcall.server.admin_cli.CryptoPolicy.system",return_value=POLICY):
+                self.assertEqual(admin_cli.main(args,call=call,out=io.StringIO()),0)
+                self.assertEqual(call.call_args.args[2]["reason"],"Initial host enrollment")
+                call.reset_mock()
+                with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    admin_cli.main(args+["--confirm-duplicate-machine"],call=call)
+                call.assert_not_called()
+                self.assertEqual(admin_cli.main(args+["--confirm-duplicate-machine","--reason","verified separate host"],
+                                                call=call,out=io.StringIO()),0)
+                self.assertEqual(call.call_args.args[2]["reason"],"verified separate host")
+                self.assertTrue(call.call_args.args[2]["confirm_duplicate_machine"])
+                call.reset_mock()
+                with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    admin_cli.main(args+["--reason",""],call=call)
+                call.assert_not_called()
+            host_args=["--host",fresh_id()]
+            cases=(["disable"],["enable"],["remove","--all-host","--confirm"],
+                   ["rotate","--public-key",str(p)],["revoke","--credential",key.public.credential_ref],
+                   ["approve-instance","--boot",fresh_id(),"--credential",key.public.credential_ref,
+                    "--no-prior-boot","--confirm-independent-verification"])
+            for command in cases:
+                with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    admin_cli.main(command+host_args,call=call)
+            call.assert_not_called()
+
     def test_regular_file_is_not_a_trusted_socket(self):
         with TemporaryDirectory() as directory:
             path = Path(directory)/"query.sock"

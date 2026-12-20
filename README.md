@@ -44,7 +44,7 @@ Session records are removed only on verified termination, absence from a newer c
 
 ## Host reporter development service
 
-For source-based RHEL 8.10/9 testing before RPM packaging, use the interactive [test installer](scripts/install-test.sh) and [deployment quick start / end-to-end checklist](docs/manual-test-deployment.md#quick-start-recommended-interactive-installer). From the reviewed extracted source, run `sudo bash scripts/install-test.sh` (server, client, or both); rerun after repository-local enrollment. On a server, the HTTPS prompt lists SELinux-authorized TCP ports without local listeners, preferring 8443 when available; select another approved port with `--port PORT`. Clients use the repository’s selected port. `--allow-existing-apache` permits coexistence with active Apache without touching its service or configuration (required RPMs must already be present; collision and SELinux checks still apply). The dedicated configuration in `/etc/httpd/conf/rollcall-test.conf` is loaded only by the RollCall service via `-f`; the test runtime directory is provisioned before Apache config checks. `--uninstall` automatically handles both earlier and current Apache configuration layouts, archives only installer-owned test artifacts and **never removes any RPMs**. No PAM, firewall or SELinux enforcement changes are performed.
+For source-based RHEL 8.10/9 testing before RPM packaging, use the interactive [test installer](scripts/install-test.sh) and [deployment quick start / end-to-end checklist](docs/manual-test-deployment.md#quick-start-recommended-interactive-installer). From the reviewed extracted source, run `sudo bash scripts/install-test.sh` (server, client, or both). The installer offers repository-local enrollment for a combined host and administrator SSH enrollment for a remote client (requires pretrusted SSH host key, existing noninteractive SSH credentials and noninteractive sudo on the repository). Otherwise it prints a ready-to-run manual enrollment command; rerun after manual enrollment with the assigned host UUID. On a server, the HTTPS prompt lists SELinux-authorized TCP ports without local listeners, preferring 8443 when available; select another approved port with `--port PORT`. Clients use the repository’s selected port. `--allow-existing-apache` permits coexistence with active Apache without touching its service or configuration (required RPMs must already be present; collision and SELinux checks still apply). The dedicated configuration in `/etc/httpd/conf/rollcall-test.conf` is loaded only by the RollCall service via `-f`; the test runtime directory is provisioned before Apache config checks. `--uninstall` automatically handles both earlier and current Apache configuration layouts, archives only installer-owned test artifacts and **never removes any RPMs**. No PAM, firewall or SELinux enforcement changes are performed.
 
 The Phase 7 foreground reporter is intended for an explicitly enrolled host
 and an already configured isolated repository HTTPS endpoint. It does not
@@ -104,10 +104,10 @@ For example, on that repository host:
 ```bash
 rollcall-admin enroll --machine-derivative DERIVED_SHA256 \
   --public-key /trusted/path/host.pub --hostname workstation \
-  --reason "verified isolated test host" --json
+  --json
 ```
 
-Use the returned assigned host UUID in the client's protected configuration.
+Routine enrollment defaults the audited reason to "Initial host enrollment"; an explicit reason is required for duplicate-machine enrollment and all other privileged changes. Use the returned assigned host UUID in the client's protected configuration.
 Use `rollcall-admin --help`, and subcommand `--help` for rotation, revocation,
 enable/disable, independently verified boot approval and reasoned inventory
 removal. Bulk removal additionally requires `--confirm`; it never terminates
