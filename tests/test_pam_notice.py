@@ -138,6 +138,20 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(token, "")
         call.assert_not_called()
 
+    def test_compact_notice_starts_with_coverage_and_no_greeting(self):
+        result = projection()
+        for coverage in ("recent", "limited", "incomplete"):
+            result["coverage"] = coverage
+            expected = f"Coverage: {coverage} (own visible hosts); data as of 1970-01-01T00:00:00+00:00"
+            layout = render_notice_layout(result, OWNER)
+            for text in (layout.wide, layout.narrow, render_notice(result, OWNER)):
+                lines = text.splitlines()
+                self.assertEqual(lines[0], expected)
+                self.assertLessEqual(len(lines[0]), 80)
+                self.assertNotIn("RollCall: your known sessions", text)
+                self.assertIn("HOST", lines[1])
+                self.assertIn("Current login may be included.", text)
+
     def test_notice_table_bounded_and_long_fields_explicit(self):
         import copy
         result = projection()
@@ -150,7 +164,7 @@ class NoticeTests(unittest.TestCase):
         text = render_notice(result, OWNER)
         self.assertIn("HOST", text)
         self.assertIn("SID", text)
-        self.assertEqual(text.splitlines()[2].split(),
+        self.assertEqual(text.splitlines()[1].split(),
                          ["HOST","SID","USER","SERVICE","IDLE","FRESH","TTY/DISP"])
         self.assertIn("Long fields shortened", text)
         self.assertIn("5 more known sessions", text)
@@ -161,7 +175,7 @@ class NoticeTests(unittest.TestCase):
         projection_with_origin = projection()
         projection_with_origin["sessions"][0]["session"]["remote_host"] = "long-origin-" * 4
         layout = render_notice_layout(projection_with_origin, OWNER)
-        lines = layout.wide.splitlines()[2:4]
+        lines = layout.wide.splitlines()[1:3]
         self.assertEqual(layout.full_width, max(map(len, lines)))
         self.assertGreater(layout.full_width, 80)
         for columns, visible in ((layout.full_width, True), (layout.full_width-1, False), (None, False)):
@@ -170,14 +184,14 @@ class NoticeTests(unittest.TestCase):
             self.assertIsNone(self.claim(token, OWNER, columns=True))
             self.assertIsNone(self.claim(token, OWNER, columns=10001))
             claimed = self.claim(token, OWNER, columns=columns)["text"]
-            self.assertEqual("ORIGIN" in claimed.splitlines()[2].split(), visible)
+            self.assertEqual("ORIGIN" in claimed.splitlines()[1].split(), visible)
             self.assertEqual("long-origin" in claimed, visible)
             self.assertIsNone(self.claim(token, OWNER, columns=columns))
         sid = ("session-a", 200, ("bus", ":1.2"))
         token, _, _ = self.issue(call=Mock(return_value=projection_with_origin), graphical=True, session=sid)
         self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid, columns=80))
         claimed = self.claim(token, OWNER, graphical=True, session=sid)["text"]
-        self.assertIn("ORIGIN", claimed.splitlines()[2].split())
+        self.assertIn("ORIGIN", claimed.splitlines()[1].split())
 
     def test_terminal_helper_reports_actual_pty_columns_with_fallback(self):
         stdin = Mock()
