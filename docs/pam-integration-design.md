@@ -124,7 +124,7 @@ domain stripping, UID-only match or guessed identity. The same canonical
 pair must redeem the token. Default budgets remain 1.5 seconds native and
 0.5 seconds deferred; a small reserve within the first budget allows
 returning the token. The login notice renders the standard list table,
-limited to 20 rows and bounded field lengths with explicit truncation;
+omitting UID and OS state columns (available with rollcall list --verbose or --json), limited to 20 rows and bounded field lengths with explicit truncation;
 GTK uses monospace text without wrapping to preserve alignment. CLI table
 output remains tabular even on narrow terminals, unless --verbose is used.
 

@@ -150,11 +150,11 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-062** The system shall permit authorized on-demand session queries as well as login-time notification.
 
-**FR-063** Session queries shall include known sessions retained under the removal policy in FR-REMOVE-001, even when information is stale; listings shall indicate OS state including `closing`, session location, and verification freshness when available.
+**FR-063** Session queries shall include known sessions retained under the removal policy in FR-REMOVE-001, even when information is stale; listings shall indicate session location and verification freshness when available; OS state including `closing` remains available in verbose and JSON listings.
 
 **FR-064** Inability to query the repository shall be handled promptly; the system shall not claim a complete current inventory if reporting hosts have stale/unknown status.
 
-**FR-UI-001** Provide concise tabular terminal login notifications and equivalent graphical notifications for GDM/XRDP, with explicit unavailable results on failure. Exclude the current login from the notification only when reliably identified. Clearly distinguish OS session state, idle duration and verification freshness; retain and identify closing/unverified sessions. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
+**FR-UI-001** Provide concise tabular terminal login notifications and equivalent graphical notifications for GDM/XRDP, with explicit unavailable results on failure. Exclude the current login from the notification only when reliably identified. Retain closing and unverified sessions, and distinguish idle duration from verification freshness in the compact login table. Omit UID and OS state columns in compact login and CLI tables; expose these fields in verbose and JSON CLI output. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
 
 **FR-UI-002** Provide interactive CLI session listing (own by default), authorized all-session listing, combinable username, UID and host filters, verbose details, machine-readable JSON, authorized host/status information, help and version. Default to human-readable tables unless verbose or machine-readable output is explicitly requested; support noninteractive use and readable output without color. Separate repository-local administrative commands from ordinary queries.
 

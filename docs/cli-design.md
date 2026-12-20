@@ -65,7 +65,7 @@ is automatically retried after an uncertain response.
   rejected request exit 5. JSON success and error carry version 1 and
   explicit ok/result or ok/error; errors are not empty inventories. Mutation
   response loss is explicitly uncertain; verify state before retrying.
-* Human-readable output defaults to a compact table at every terminal width; wide rows may wrap in the terminal rather than silently switching formats. Explicit --verbose enables detailed output and wrapped labeled rows on narrow terminals. No ANSI/color; escape control/non-ASCII
+* Human-readable session output defaults to a compact table without UID or OS state columns at every terminal width; both fields remain available with --verbose and --json; wide rows may wrap in the terminal rather than silently switching formats. Explicit --verbose enables detailed output and wrapped labeled rows on narrow terminals. No ANSI/color; escape control/non-ASCII
   characters in human-readable fields. --verbose shows full composite key,
   host name, timestamps, remote/terminal/display, state, idle and freshness;
   JSON always contains authorized details, not anonymized diagnostics.

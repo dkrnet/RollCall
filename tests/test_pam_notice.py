@@ -104,7 +104,8 @@ class NoticeTests(unittest.TestCase):
         self.assertIsNone(self.claim(token, UserIdentity("fixture", 1234)))
         self.assertIsNone(self.claim(token, UserIdentity("other", 1000)))
         text = self.claim(token, OWNER)["text"]
-        self.assertIn("closing", text)
+        self.assertIn("sshd", text)
+        self.assertNotIn("closing", text)
         self.assertIn("unverified", text)
         self.assertIn("IDLE", text)
         self.assertNotIn("\x1b", text)
@@ -146,6 +147,8 @@ class NoticeTests(unittest.TestCase):
         text = render_notice(result, OWNER)
         self.assertIn("HOST", text)
         self.assertIn("SESSION", text)
+        self.assertEqual(text.splitlines()[2].split(),
+                         ["HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY"])
         self.assertIn("Long fields shortened", text)
         self.assertIn("5 more known sessions", text)
         self.assertLess(len(text), 20000)
@@ -186,7 +189,8 @@ class NoticeTests(unittest.TestCase):
             self.assertIsNone(self.claim(token, OWNER, graphical=True, session=("session-a", 201, ("bus", ":1.2"))))
             self.assertIsNone(self.claim(token, UserIdentity("other", 1000), graphical=True, session=sid))
             result = self.claim(token, OWNER, graphical=True, session=sid)
-            self.assertIn("closing", result["text"])
+            self.assertIn("sshd", result["text"])
+            self.assertNotIn("closing", result["text"])
             self.assertIs(result["dialog_modal"], modal)
             self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid))
         token, _, _ = self.issue()

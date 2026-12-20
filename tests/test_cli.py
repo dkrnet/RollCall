@@ -113,7 +113,9 @@ class CLIViewTests(unittest.TestCase):
         config = ClientConfig(repository_origin=AUDIENCE, key_path=Path("/fixture"))
         text = login_query(config, self.a[0], UserIdentity("dave", 1000),
                            wire.Deadline(2), call=call)
-        self.assertIn("closing", text)
+        self.assertIn("shared", text)
+        self.assertIn("dave", text)
+        self.assertNotIn("closing", text)
         self.assertIn("IDLE", text)
         self.assertNotIn("other", text)
 
@@ -185,6 +187,16 @@ class CLIViewTests(unittest.TestCase):
         self.assertIn("SESSION",text)
         self.assertNotIn("HOST:",text)
         self.assertNotIn("Session key:",text)
+        header = text.splitlines()[1].split()
+        self.assertEqual(header, ["HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY"])
+        self.assertEqual(len(text.splitlines()), 2 + len(result["sessions"]))
+        detail = io.StringIO()
+        render_view(result,"list",verbose=True,out=detail,width=200)
+        verbose_header = detail.getvalue().splitlines()[1].split()
+        self.assertIn("UID",verbose_header)
+        self.assertIn("STATE",verbose_header)
+        self.assertIn("closing",detail.getvalue())
+        self.assertIn("1000",detail.getvalue())
 
     def test_human_output_narrow_width_escape_and_unknown(self):
         result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))
