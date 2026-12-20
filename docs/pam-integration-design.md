@@ -125,8 +125,19 @@ pair must redeem the token. Default budgets remain 1.5 seconds native and
 0.5 seconds deferred; a small reserve within the first budget allows
 returning the token. The login notice renders the standard list table,
 omitting UID and OS state columns (available with rollcall list --verbose or --json), limited to 20 rows and bounded field lengths with explicit truncation;
-GTK uses monospace text without wrapping to preserve alignment. CLI table
-output remains tabular even on narrow terminals, unless --verbose is used.
+GTK uses monospace text without wrapping to preserve alignment and retains
+ORIGIN. For interactive terminal notices, the reporter prepares two bounded
+text variants from the same authorized rows, using shorter SID, FRESH and
+TTY/DISP headings and computing the full aligned table width including column
+headings and spacing. The terminal helper reads the actual PTY width (80
+columns if unavailable) and includes it as an optional integer columns field
+in the token claim. The reporter chooses the originless variant only when the
+complete table exceeds that width; an exact fit retains ORIGIN. Older claims
+without columns use the fallback. Width is a presentation hint, not an
+identity assertion; invalid values do not consume tokens, and the graphical
+claim does not accept a width. Authorization, one-use redemption and deadlines
+remain unchanged. CLI output follows the same width rule, while explicit
+--verbose and --json retain the full origin.
 
 The owner reported a successful SSH login notice after loading a narrow
 local CIL module and changing both private PAM socket labels from
