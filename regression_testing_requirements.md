@@ -148,7 +148,7 @@
 
 ## 8. PAM integration and user-facing presentation
 
-**RT-PAM-001** Test open_session and close_session handling, identity correlation, repeated/missing callbacks, callbacks before OS session creation or before final removal, and closing-state retention. Verify no duplicate or premature removal and eventual inventory reconciliation.
+**RT-PAM-001** Test open_session and close_session handling, identity correlation, repeated/missing callbacks, callbacks before OS session creation or before final removal, and closing-state retention. Verify no duplicate or premature removal and eventual inventory reconciliation. Phase 9 lifecycle tests/test_pam_hint.py covers exact native open/close callback behavior with mocked syscalls, nonblocking flags, invalid configuration, nonroot sender, absent/full IPC, strict datagram framing and kernel credential checks, ancillary FD rejection/closure, private socket lifecycle and no adoption of unknown paths; test_reporter.py verifies a received close hint cannot remove a still-closing session. Compile the module against genuine Linux-PAM headers in CI and target RHEL build environments. Named datagram tests may skip only when an execution sandbox prohibits socket creation; live PAM acceptance remains required.
 
 **RT-PAM-002** In explicitly authorized isolated RHEL 8 and 9 integration environments, validate PAM configuration and actual user-visible login display for console, SSH, GDM and XRDP. Verify correct user authorization, terminal and graphical delivery, failure/unavailable messaging, and no disclosure on failed authentication.
 

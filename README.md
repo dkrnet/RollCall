@@ -2,7 +2,7 @@
 
 **RollCall** is a planned distributed user-session tracking and reporting system for Red Hat Enterprise Linux 8 and 9, implemented in Python 3.9–3.12. It maintains a centralized, persistent view of sessions across participating hosts and provides login-time notifications, authorized on-demand queries, and reliable inventory reconciliation.
 
-> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter merged; Phase 8 ordinary and administrative CLI implementation candidate; no production deployment, PAM integration or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
+> **Project status:** Development foundation, central SQLite repository and reconciliation engine merged; authentication and authorization core merged; Phase 5 transport merged; Phase 6 standalone local discovery validated on RHEL 8.10 and 9.8; Phase 7 foreground host reporter merged; Phase 8 ordinary and administrative CLI basic live source deployment validated; Phase 9 native lifecycle bridge candidate (login notifications pending); no production deployment or RPMs exist. Do not rely on RollCall as an operational cybersecurity control until implementation and regression/integration tests are complete.
 
 ## Goals
 
@@ -195,6 +195,10 @@ One SPEC file, `packaging/rollcall.spec`, will build three RPMs in Phase 10:
 Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
 Phase 10 will include a separately invoked client setup/enrollment utility in the client RPM. After installing the package, supply the repository hostname (optional HTTPS port) and a repository enrollment administrator account; verified SSH retrieves the public CA and invokes authorized repository-local enrollment with the same streamlined process exercised by the test installer. Interactive SSH/sudo, explicit batch mode and manual recovery will be supported. The package transaction itself will not enroll the host. The exact utility command name and options will be finalized during Phase 10.
+
+## PAM integration (Phase 9, in progress)
+
+The owner-approved minimal native `pam_rollcall.so` sends nonblocking open/close lifecycle hints to the existing Python reporter; the reporter still derives session existence from logind. Build with the target distribution's compiler, make and PAM development headers using `make -C pam`. This stage does not modify PAM stacks, install the module automatically or display login notifications. See the [PAM design and isolated validation plan](docs/pam-integration-design.md). Authenticated terminal and graphical notifications are the next stages.
 
 ## Requirements and project files
 

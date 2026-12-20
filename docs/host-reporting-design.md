@@ -35,8 +35,8 @@ in the configured discovery deadline), followed by a fresh comparison;
 signals are hints only. Root-only SIGUSR1 to the service main process is the
 local lifecycle hint interface: no PID, user, state, or session supplied by
 callers is trusted as evidence. Coalesce repeated hints in one flag; do not
-wait for network in the sender. Phase 8 adds a distinct root-created local query socket and two bounded read workers (see [CLI design](cli-design.md)); they never claim or alter report sequence or generation. Phase 9 will select the approved PAM bridge
-and integrate the hint. Missed signals are repaired by repeated captures and
+wait for network in the sender. Phase 8 adds a distinct root-created local query socket and two bounded read workers (see [CLI design](cli-design.md)); they never claim or alter report sequence or generation. Phase 9 adds an owner-approved native PAM lifecycle bridge via a separate
+root-authenticated nonblocking datagram socket; see the [PAM design](pam-integration-design.md). Missed signals are repaired by repeated captures and
 periodic inventory; no guarantee of observing sub-capture-lifetime sessions.
 
 Assign positive sequences at capture order, not retry or arrival order.
