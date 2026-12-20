@@ -16,6 +16,7 @@ from rollcall.client import cli
 from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.query_helper import QueryListener, serve_query
+from rollcall.client.pam_notice import login_query
 from rollcall.common import wire
 from rollcall.common.auth_protocol import GENERATION_DIGEST, RequestClaim, UserIdentity, payload_digest
 from rollcall.common.cli_output import render_view
@@ -101,6 +102,20 @@ class CLIViewTests(unittest.TestCase):
         self.assertEqual(zero["hosts"],[])
         self.assertEqual(zero["sessions"],[])
         self.assertEqual(zero["coverage"],"limited")
+
+    def test_pam_notice_uses_real_signed_own_scope(self):
+        def call(**kwargs):
+            query = wire.attested_query(kwargs["body"])
+            self.assertEqual(kwargs["purpose"], "read")
+            self.assertFalse(query.query.all_sessions)
+            return wire.result_of(self.signed(self.a, "read", kwargs["body"],
+                                             query.digest(), "/v1/queries"))
+        config = ClientConfig(repository_origin=AUDIENCE, key_path=Path("/fixture"))
+        text = login_query(config, self.a[0], UserIdentity("dave", 1000),
+                           wire.Deadline(2), call=call)
+        self.assertIn("closing", text)
+        self.assertIn("idle=", text)
+        self.assertNotIn("other", text)
 
     def test_host_states_and_no_false_empty(self):
         query = QuerySpec(all_sessions=True,view="status")

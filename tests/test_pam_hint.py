@@ -140,6 +140,7 @@ class NativeHintTests(unittest.TestCase):
             "#include <sys/types.h>\nstatic uid_t user;\n"
             "void set_fixture_uid(uid_t uid) { user=uid; }\n"
             "uid_t fixture_uid(void) { return user; }\n"
+            "void rollcall_login_notice(void *p,int f,int a,const char **v) {(void)p;(void)f;(void)a;(void)v;}\n"
         )
         source = Path(__file__).resolve().parents[1] / "pam/pam_rollcall.c"
         library = base / "fixture.so"
@@ -252,6 +253,7 @@ ssize_t fixture_sendto(int fd, const void *buffer, size_t n, int flags,
     if (fail==2) { errno=EAGAIN; return -1; }
     return 1;
 }
+void rollcall_login_notice(void *p,int f,int a,const char **v) {(void)p;(void)f;(void)a;(void)v;}
 int fixture_close(int fd) { ++closes; if (fd!=8) ++bad; return 0; }
 int calls(void) { return sockets*100 + sends*10 + closes; }
 int errors(void) { return bad; }

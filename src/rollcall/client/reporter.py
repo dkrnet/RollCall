@@ -16,6 +16,7 @@ from rollcall.client.host_identity import HostIdentity, collect_attributes
 from rollcall.client.https import authenticated_call
 from rollcall.client.query_helper import QueryListener
 from rollcall.client.pam_hint import PamHintListener
+from rollcall.client.pam_notice import NoticeStore, PamNoticeListener
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError
 from rollcall.common.config import CLIENT_CONFIG_PATH, ConfigurationError
@@ -220,8 +221,11 @@ def main(argv=None):
         signal.signal(signal.SIGUSR1, reporter.wake)
         signal.signal(signal.SIGTERM, reporter.stop)
         signal.signal(signal.SIGINT, reporter.stop)
+        notices = NoticeStore()
         with QueryListener(config, reporter.identity), PamHintListener(config.runtime_directory, reporter.wake):
-            reporter.run()
+            with PamNoticeListener(config, reporter.identity, notices), PamNoticeListener(
+                    config, reporter.identity, notices, claim=True):
+                reporter.run()
         return 0
     except (OSError, ValueError, AuthenticationError):
         LOG.error("Reporter startup unavailable; check enrollment, permissions and configuration")

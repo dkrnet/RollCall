@@ -65,33 +65,88 @@ installer does not install this artifact or alter PAM.
   Dropped, repeated, premature or reordered hints are repaired by
   repeated authoritative captures and periodic full inventory.
 
-This stage intentionally does not provide login display or attest a PAM
-user. There is no user or session information in the native message.
-Neither terminal output nor graphical delivery is enabled yet.
+Lifecycle messages contain no identity or session information; reporting
+remains independent of the notification request described below.
 
-## 3. Next stages: login notification identity and presentation
+## 3. Implemented second stage: authenticated login query and terminal handoff
 
-Use a separate bounded protected local request/reply interface, not the
-public query socket accepting arbitrary identities. Establish the
-authenticated PAM transaction username via PAM API (not environment);
-the privileged reporter independently checks the exact NSS username/UID
-pair before a fixed own-sessions-only signed query. Current-session
-exclusion requires reliable OS correlation; retain ambiguous matches.
-The existing reporter's CLI formatting and authorization remain in use.
+The optional notice path acts only on open_session for login and sshd;
+PAM_SILENT suppresses notices, and close_session still sends only a
+nonblocking lifecycle datagram. The native bridge retrieves PAM_USER
+and PAM_SERVICE through the PAM API, never from the environment.
+A root-only, mode-0600 Unix stream socket (pam-login.sock) accepts
+a bounded binary frame: big-endian u16 username byte length (1–256),
+u32 remaining milliseconds, then UTF-8 username. The native client uses
+nonblocking connect/read/write with one monotonic deadline and verifies
+the root peer with SO_PEERCRED before sending the username. The reporter
+checks root peer credentials before parsing, independently resolves the
+exact username and UID via a bounded NSS worker, and submits a fixed
+own-sessions-only signed read. No caller-selected query scope or operation.
+It rejects mismatching usernames, identities and repository projections,
+including any other user's record. Current-login exclusion is deliberately
+omitted until reliable OS correlation is available.
 
-The configured display deadline (default 2 seconds) must bound
-synchronous identity resolution, IPC and query. A PAM application's
-conversation callback is outside RollCall control: do not claim an
-arbitrary callback can be forcibly timed out safely inside the login
-process. Confirm console/SSH conversation behavior and noninteractive
-SSH/SCP/SFTP silence before enabling presentation; use only information
-messages and never require acknowledgment. Logout remains one-way.
+The root listener and separate user notice-claim listener each have two
+worker slots and no pending executor queue; both are independent of
+ordinary CLI queries and reporting. The reporter renders bounded escaped
+plain text showing known session host, ID, service, state, idle hint,
+freshness and origin, with explicit coverage limitation and a last-known
+timestamp. It retains closing/unverified sessions and reports additional
+rows rather than silently omitting them. Query failure yields an unavailable
+notice, never an empty inventory. A response contains only a 64-character
+random opaque token. The reporter retains at most 128 notices in memory
+for at most 60 seconds of accessibility, keyed by token and the exact
+verified username/UID. Expired entries are discarded on access/issue;
+no disk spool, session data, credential or signing API is exposed through
+PAM. The native bridge sets ROLLCALL_LOGIN_TOKEN in PAM's environment,
+or the non-sensitive unavailable marker on failure.
 
-GDM and XRDP presentation must run outside PAM as the logged-in user,
-with bounded deferred delivery, exact session association, and
-nonmodal default. A modal dialog must not delay desktop initialization.
-The GUI toolkit, per-session handoff and timing remain next-stage design
-and live acceptance work; no GUI dependencies selected by this stage.
+A separate mode-0666 pam-notice.sock accepts only the fixed notice operation
+with that token. It authenticates the connected Unix peer UID and verifies
+the exact NSS identity again; wrong UID/name, unknown, expired, or already
+consumed tokens disclose nothing. The token selects a notice, not an
+identity or scope. Successful redemption consumes it once. A same-UID
+user could intentionally transfer their own token between sessions; that
+is not proof of OS session identity and cannot expose another account.
+Current session exclusion is not attempted. The token may be lost if a
+login application does not propagate PAM environment to its user process.
+
+### Terminal delivery, deadlines and current limits
+
+Do not call arbitrary PAM conversation callbacks from a privileged
+module: the login application's callback cannot safely be forced to
+return by a RollCall timeout. The user-side login_notice Python module
+instead claims the token after login, only on an interactive terminal
+(stdin and stdout are TTYs), and writes best-effort to a nonblocking
+controlling terminal. No terminal text is sent through PAM, printed to
+a redirected stream, or transmitted by SCP/SFTP. The example profile
+fragment in config/pam/rollcall-terminal.sh.example invokes this helper
+only for interactive shells and clears the token afterward. A production
+launcher and profile packaging remain to be finalized; shell-specific
+and SSH environment propagation must be verified in live tests.
+
+The default native notice budget is 1,500 ms (within the configured
+2-second login display budget); the example profile confines helper
+execution, including Python startup and local claim, to at most 500 ms
+using coreutils timeout with a 400-ms TERM/100-ms KILL interval.
+Neither step waits for acknowledgment. The reporter honors the lesser
+of its configured display deadline and the native request budget;
+individual network/NSS calls use the remaining time. PAM module option
+timeout_ms can override the native budget (1–60,000 ms). For a nondefault
+deployment budget, keep the module timeout and profile helper timeout
+within the configured aggregate; production packaging must align these
+settings. This bounds RollCall-controlled active waits, not OS scheduling,
+shell startup, or arbitrary application behavior. If either budget expires
+there may be only an unavailable marker or no notice. The optional
+query can run even for authenticated noninteractive SSH, because the
+PAM hook may precede PTY allocation; no output is emitted into those
+sessions. Live measurements and visibility are not established by
+mock tests.
+
+GDM and XRDP presentation remains next-stage work. Their user-side
+notification must be deferred outside PAM with bounded delivery,
+identity/session association and nonmodal default. No GUI library
+or desktop autostart mechanism has been selected by this stage.
 
 ## 4. Isolated live validation plan
 
@@ -108,7 +163,13 @@ test stack, using an administrator-installed root-protected module:
 session optional /absolute/path/to/pam_rollcall.so socket=/run/rollcall-test/pam-hint.sock
 ```
 
-The example is for lifecycle-only validation, not production deployment.
+This example is lifecycle-only. The optional terminal notice test adds
+`notice_socket=/run/rollcall-test/pam-login.sock timeout_ms=1500` to the
+login and sshd test stack lines and an explicitly installed interactive
+profile helper invoking rollcall.client.login_notice with
+`--socket /run/rollcall-test/pam-notice.sock`. Select the existing approved
+Python interpreter and protected source path. Do not enable this in GDM
+or XRDP yet; do not deploy the example to production.
 No live PAM changes are required for ordinary CI. Test console, sshd,
 GDM password login and xrdp-sesman independently on RHEL 8 and 9. Check
 that opening, closing, overlapping, repeated and premature callbacks
@@ -118,6 +179,7 @@ verify successful normal login/logout and no extra output or delay.
 Test noninteractive SSH, SCP/SFTP, repeated XRDP reconnect, and restore
 each original service configuration after testing. With SELinux enforcing,
 record any denial rather than bypassing policy. Production PAM packaging
-and rollback remain Phase 10/11 gates. The subsequent notification stage
-adds the two-second presentation, authorization, desktop readiness and
-modal/nonmodal live tests required by FR-PAM-002/004 and RT-UI-001.
+and rollback remain Phase 10/11 gates. Validate login/SSH token propagation and terminal visibility,
+normal login with unavailable repository, noninteractive/SCP/SFTP
+silence, identity-bound redemption, and measured deadline. Desktop
+readiness and modal/nonmodal tests remain subsequent work.
