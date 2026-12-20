@@ -246,6 +246,118 @@ class TestTemporaryInstaller(unittest.TestCase):
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_ssh_ca_retrieval_and_streamlined_enrollment_reuse_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                            "-keyout", str(base/"fixture.key"), "-out", str(base/"fixture.pem"),
+                            "-nodes", "-days", "1", "-subj", "/CN=fixture-ca"],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = shell(r'''
+                STATE="$1"; CA="$1/ca.pem"; REPO_DNS=repository.example.test; ROLE=client
+                QUICK_REPOSITORY=$REPO_DNS; QUICK_SUDO=0
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                saved() { cat "$STATE/$1"; }
+                write_file() { cat > "$1"; }
+                ask() { printf '%s\n' "$1" >> "$STATE/prompts"; REPLY=admin@example.test; }
+                timeout() { [[ $1 == --foreground && $2 == 300 ]] || exit 31; shift 2; "$@"; }
+                ssh() {
+                    [[ " $* " == *" -T -n "* && " $* " == *" StrictHostKeyChecking=ask "* &&
+                       " $* " == *" -l admin@example.test "* && " $* " == *" ControlMaster=auto "* &&
+                       ${@: -2:1} == repository.example.test &&
+                       ${@: -1} == 'cat /etc/rollcall-test/ca.pem' ]] || exit 32
+                    cat "$STATE/fixture.pem"
+                }
+                confirm() { exit 33; }
+                automatic_enrollment() {
+                    [[ $4 == admin@example.test && $5 == direct ]] || exit 34
+                    echo "enrollment via same account"
+                }
+                client_ca
+                [[ $(saved ca-hash) == $(sha256sum < "$CA" | cut -d' ' -f1) ]]
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                client_ca
+                [[ $(wc -l < "$STATE/prompts") == 1 ]]
+                cmp "$CA" "$STATE/fixture.pem"
+                [[ -z $(find "$STATE" -name '.ca-retrieval.*' -print) ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("enrollment via same account", result.stdout)
+            self.assertEqual((base/"ca.pem").read_bytes(), (base/"fixture.pem").read_bytes())
+            (base/"bundled-private.pem").write_bytes((base/"fixture.pem").read_bytes() +
+                                                     (base/"fixture.key").read_bytes())
+            result = shell('validate_public_ca "$1"', str(base/"bundled-private.pem"))
+            self.assertNotEqual(result.returncode, 0)
+            result = shell(r'''
+                STATE="$1"; REPO_DNS=repository.example.test; BATCH_ENROLLMENT=1
+                timeout() { [[ $1 == --foreground && $2 == 75 ]] || exit 31; shift 2; "$@"; }
+                ssh() {
+                    [[ " $* " == *" BatchMode=yes "* && " $* " == *" StrictHostKeyChecking=yes "* ]] || exit 32
+                    cat "$STATE/fixture.pem"
+                }
+                fetch_repository_ca admin "$STATE/batch.pem"
+                cmp "$STATE/batch.pem" "$STATE/fixture.pem"
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ssh_ca_failure_falls_back_to_independently_verified_manual_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"fixture.pem").write_text("fixture-public-certificate")
+            result = shell(r'''
+                STATE="$1"; CA="$1/ca.pem"; REPO_DNS=repository.example.test; ROLE=client
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                saved() { cat "$STATE/$1"; }
+                write_file() { cat > "$1"; }
+                ask() {
+                    case "$1" in
+                        *retrieval*) REPLY=ssh ;;
+                        *account*) REPLY=admin ;;
+                        *transferred*) REPLY="$STATE/fixture.pem" ;;
+                        *SHA-256*) REPLY=$(sha256sum < "$STATE/fixture.pem" | cut -d' ' -f1) ;;
+                        *) exit 35 ;;
+                    esac
+                }
+                fetch_repository_ca() { printf 'partial' > "$2"; return 1; }
+                validate_public_ca() { [[ $1 == "$STATE/fixture.pem" ]]; }
+                client_ca
+                cmp "$CA" "$STATE/fixture.pem"
+                [[ -z $(find "$STATE" -name '.ca-retrieval.*' -print) ]]
+                printf 'tampered' >> "$CA"
+                client_ca
+            ''', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SSH CA retrieval failed", result.stderr)
+            self.assertIn("CA has changed", result.stderr)
+
+    def test_streamlined_endpoint_uses_dns_and_default_port_without_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                parse_options --client-repository repository.example.test
+                save() {
+                    if [[ -e $STATE/$1 && $(cat "$STATE/$1") != "$2" ]]; then die "saved value changed"; fi
+                    printf '%s\n' "$2" > "$STATE/$1"
+                }
+                getent() { printf '192.0.2.10 STREAM repository.example.test\n192.0.2.10 DGRAM\n'; }
+                ask() { exit 90; }
+                configure_endpoint
+                choose_port
+                [[ $ROLE == client && $REPO_IP == 192.0.2.10 && $ORIGIN == https://repository.example.test:8443 ]]
+                parse_options --client-repository repository.example.test --port 9000 --sudo-enrollment
+                configure_endpoint
+                choose_port
+                [[ $REPO_PORT == 9000 && $QUICK_SUDO == 1 ]]
+                parse_options --client-repository other.example.test
+                configure_endpoint
+            ''', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("saved value changed", result.stderr)
+        for args in (("--client-repository", "bad;id"), ("--sudo-enrollment",),
+                     ("--client-repository", "repo.example.test", "--allow-existing-apache")):
+            result = shell('parse_options "$@"', *args)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+
     def test_enrollment_commands_and_manual_pause(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = shell(r'''
@@ -325,7 +437,7 @@ CLI
                         else
                             [[ " $* " == *" BatchMode=no "* && " $* " == *" StrictHostKeyChecking=ask "* && " $* " == *" -tt "* ]] || exit 35
                         fi
-                        [[ ${@: -2:1} == admin@repository.example.test ]] || exit 36
+                        [[ ${@: -2:1} == repository.example.test && " $* " == *" -l admin "* ]] || exit 36
                         local remote="${@: -1}"
                         remote=${remote//\/opt\/rollcall-test\/bin\/rollcall-admin/fixture_admin}
                         if [[ $METHOD == direct && $remote == *'sudo '* ]]; then exit 37; fi

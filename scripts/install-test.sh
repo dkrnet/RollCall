@@ -32,12 +32,17 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache] [--batch-enrollment]
+       sudo bash scripts/install-test.sh --client-repository FQDN [--port PORT] [--sudo-enrollment]
        sudo bash scripts/install-test.sh --uninstall
   --port PORT              Repository HTTPS port (server prefers free 8443).
   --allow-existing-apache  Permit an active httpd.service without modifying,
                            stopping, restarting or upgrading it. All required
                            RPMs must already be present for this case.
-  --batch-enrollment       Use noninteractive SSH and sudo for enrollment.
+  --batch-enrollment       Use noninteractive SSH for CA retrieval and enrollment,
+                           and noninteractive sudo for enrollment.
+  --client-repository FQDN  Streamlined client setup: default port 8443,
+                           CA retrieval and enrollment over SSH.
+  --sudo-enrollment        Use sudo rather than direct enrollment in streamlined mode.
   By default SSH enrollment allows interactive authentication.
   Options apply to installation/resume; the port is saved for later runs.
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
@@ -110,12 +115,19 @@ port_valid() {
 parse_options() {
     ALLOW_EXISTING_APACHE=0
     BATCH_ENROLLMENT=0
+    QUICK_REPOSITORY=
+    QUICK_SUDO=0
     REQUESTED_PORT=
     ACTION=install
     while (( $# )); do
         case "$1" in
             --allow-existing-apache) ALLOW_EXISTING_APACHE=1 ;;
             --batch-enrollment) BATCH_ENROLLMENT=1 ;;
+            --client-repository)
+                [[ $# -ge 2 && -z $QUICK_REPOSITORY ]] || die "Specify --client-repository FQDN once."
+                dns_valid "$2" || die "Invalid repository DNS name."
+                QUICK_REPOSITORY=$2; shift ;;
+            --sudo-enrollment) QUICK_SUDO=1 ;;
             --port)
                 [[ $# -ge 2 && -z $REQUESTED_PORT ]] || die "Specify --port PORT once."
                 port_valid "$2" || die "Invalid port; choose an integer 1–65535."
@@ -124,12 +136,14 @@ parse_options() {
                 [[ -z $REQUESTED_PORT ]] || die "Specify --port once."
                 REQUESTED_PORT=${1#*=}
                 port_valid "$REQUESTED_PORT" || die "Invalid port; choose an integer 1–65535." ;;
-            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
+            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT && -z $QUICK_REPOSITORY && $QUICK_SUDO == 0 ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
             -h|--help) ACTION=help; return ;;
             *) usage >&2; die "Unknown argument: $1" ;;
         esac
         shift
     done
+    [[ $QUICK_SUDO == 0 || -n $QUICK_REPOSITORY ]] || die "--sudo-enrollment requires --client-repository."
+    [[ -z $QUICK_REPOSITORY || $ALLOW_EXISTING_APACHE == 0 ]] || die "--client-repository is client-only."
 }
 choose_port() {
     local selected
@@ -142,6 +156,8 @@ choose_port() {
         printf 'Existing legacy test installation: retaining HTTPS port 443.\n'
     elif [[ -n $REQUESTED_PORT ]]; then
         selected=$REQUESTED_PORT
+    elif [[ -n ${QUICK_REPOSITORY:-} ]]; then
+        selected=8443
     elif server_role; then
         prompt_server_port
         selected=$REPLY
@@ -475,6 +491,27 @@ select_os() {
         *) die "Unsupported release; use RHEL 8.10 or 9." ;;
     esac
 }
+configure_endpoint() {
+    if [[ -n ${QUICK_REPOSITORY:-} ]]; then
+        ROLE=client; REPO_DNS=$QUICK_REPOSITORY
+        REPO_IP=$(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) ||
+            die "Repository DNS lookup failed."
+        ip_valid "$REPO_IP" || die "Repository DNS must resolve to one IPv4 address."
+        save role "$ROLE"; save dns "$REPO_DNS"; save ip "$REPO_IP"
+    else
+        read_choice role 'Role (server/client/both)' client
+        role_valid "$REPLY" || die "Choose server, client or both."
+        ROLE=$REPLY; save role "$ROLE"
+        read_choice dns 'Repository DNS name (lowercase FQDN)' ''
+        dns_valid "$REPLY" || die "Invalid DNS name."
+        REPO_DNS=$REPLY; save dns "$REPO_DNS"
+        read_choice ip 'Repository IPv4 address' ''
+        ip_valid "$REPLY" || die "Invalid IPv4 address."
+        REPO_IP=$REPLY; save ip "$REPO_IP"
+        [[ $(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) == "$REPO_IP" ]] ||
+            die "Repository DNS must resolve to the selected single IPv4 address."
+    fi
+}
 preflight() {
     [[ $(getenforce) == Enforcing ]] || die "SELinux must be Enforcing."
     [[ -d $SOURCE/src/rollcall && ! -L $SOURCE/src ]] || die "Run from the reviewed RollCall source archive."
@@ -494,24 +531,16 @@ preflight() {
         for name in "${USERS_TEST[@]}"; do
             if getent passwd "$name" >/dev/null; then die "Existing user: $name"; fi
         done
-        confirm "Install on this disposable test host using reserved rollcall-test paths?" || exit 0
+        if [[ -z ${QUICK_REPOSITORY:-} ]]; then
+            confirm "Install on this disposable test host using reserved rollcall-test paths?" || exit 0
+        fi
         install -d -m 0700 -o root -g root "$STATE"
         save format rollcall-test-installer-v1
     else
         check_marker
         ! exists "$STATE/archive" || die "Uninstall is in progress; resume --uninstall first."
     fi
-    read_choice role 'Role (server/client/both)' client
-    role_valid "$REPLY" || die "Choose server, client or both."
-    ROLE=$REPLY; save role "$ROLE"
-    read_choice dns 'Repository DNS name (lowercase FQDN)' ''
-    dns_valid "$REPLY" || die "Invalid DNS name."
-    REPO_DNS=$REPLY; save dns "$REPO_DNS"
-    read_choice ip 'Repository IPv4 address' ''
-    ip_valid "$REPLY" || die "Invalid IPv4 address."
-    REPO_IP=$REPLY; save ip "$REPO_IP"
-    [[ $(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) == "$REPO_IP" ]] ||
-        die "Repository DNS must resolve to the selected single IPv4 address."
+    configure_endpoint
     if server_role; then
         prepare_apache_layout
         ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
@@ -838,7 +867,7 @@ server_pki() {
     write_file "$CRT" 0644 < "$stage/server.crt"
     write_file "$TLSKEY" 0600 < "$stage/server.key"
     write_file "$CA" 0644 < "$stage/ca.pem"
-    printf 'Transfer only public CA file %s via trusted channel; SHA-256:\n' "$CA"
+    printf 'Clients can retrieve the public CA %s over verified SSH. For manual transfer, SHA-256:\n' "$CA"
     sha256sum "$CA"
 }
 smoke() {
@@ -884,18 +913,86 @@ start_server() {
     smoke
     printf 'Repository ready. No firewall rules added. Enroll clients locally using rollcall-admin.\n'
 }
+# SSH authenticates the repository before trusting its public CA bytes.
+# -T/-n leave SSH authentication on the controlling terminal without
+# feeding stdin to a remote shell or needing a repository sudo account.
+ssh_login_valid() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*$ ]]; }
+close_repository_ssh() {
+    if [[ -n ${SSH_CA_ACCOUNT:-} ]]; then
+        timeout 5 ssh -O exit -o "ControlPath=$STATE/.ssh-%C" -l "$SSH_CA_ACCOUNT" \
+            -- "$REPO_DNS" >/dev/null 2>&1 || :
+        SSH_CA_ACCOUNT=
+    fi
+}
+fetch_repository_ca() {
+    local login=$1 target=$2 deadline
+    ssh_login_valid "$login" || { printf 'Invalid repository SSH account.\n' >&2; return 1; }
+    SSH_CA_ACCOUNT=$login
+    local -a options=(-T -n -o "ControlPath=$STATE/.ssh-%C" -o ControlMaster=auto -o ControlPersist=60
+                      -o ConnectTimeout=10 -o ServerAliveInterval=5
+                      -o ServerAliveCountMax=2 -o ForwardAgent=no -o ClearAllForwardings=yes)
+    if (( ${BATCH_ENROLLMENT:-0} )); then
+        options+=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
+        deadline=75
+    else
+        options+=(-o BatchMode=no -o StrictHostKeyChecking=ask)
+        deadline=300
+        printf 'If SSH asks to trust a new host key, verify its fingerprint independently before accepting.\n'
+    fi
+    # Bound the untrusted transfer independently of the connection deadline.
+    # The file is public; no private key/configuration or elevated read is needed.
+    ( ulimit -f 2048
+      timeout --foreground "$deadline" ssh "${options[@]}" -l "$login" -- "$REPO_DNS" \
+          'cat /etc/rollcall-test/ca.pem' 9>&- > "$target"
+    )
+}
+validate_public_ca() {
+    local file=$1 size
+    [[ -f $file && -s $file ]] || return 1
+    size=$(stat -c %s -- "$file") || return 1
+    (( size <= 1048576 )) || return 1
+    # Only public certificates may be accepted, never a private-key bundle.
+    if grep -q -- '-----BEGIN .*PRIVATE KEY-----' "$file"; then return 1; fi
+    openssl x509 -in "$file" -noout
+}
 client_ca() {
     if server_role; then return; fi
-    local source fingerprint actual
+    local source= fingerprint actual stage= login
     if ! exists "$CA"; then
-        ask "Path to independently transferred public CA PEM"; source=$REPLY
-        ask "Trusted SHA-256 of the CA file (64 hex digits)"; fingerprint=${REPLY,,}
-        [[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || die "Invalid CA fingerprint."
-        actual=$(sha256sum -- "$source" | cut -d' ' -f1)
-        [[ $actual == "$fingerprint" ]] || die "CA file hash mismatch."
-        openssl x509 -in "$source" -noout
+        if [[ -n ${QUICK_REPOSITORY:-} ]]; then REPLY=ssh; else ask "Repository public CA retrieval (ssh/manual)" ssh; fi
+        case $REPLY in
+            ssh)
+                if [[ -n ${QUICK_REPOSITORY:-} ]]; then
+                    ask "Repository enrollment administrator SSH account"
+                else
+                    ask "Repository SSH account (ordinary or administrator)"
+                fi
+                login=$REPLY
+                stage=$(mktemp "$STATE/.ca-retrieval.XXXXXXXX")
+                if fetch_repository_ca "$login" "$stage" && validate_public_ca "$stage"; then
+                    source=$stage
+                    fingerprint=$(sha256sum < "$source" | cut -d' ' -f1)
+                    SSH_ENROLLMENT_ACCOUNT=$login
+                    printf 'Retrieved public CA over verified SSH; SHA-256: %s\n' "$fingerprint"
+                else
+                    rm -f "$stage"; stage=
+                    printf 'SSH CA retrieval failed; use manual transfer or rerun to try SSH again.\n' >&2
+                fi
+                ;;
+            manual) ;;
+            *) die "Choose ssh or manual CA retrieval." ;;
+        esac
+        if [[ -z $source ]]; then
+            ask "Path to independently transferred public CA PEM"; source=$REPLY
+            ask "Trusted SHA-256 of the CA file (64 hex digits)"; fingerprint=${REPLY,,}
+            [[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || die "Invalid CA fingerprint."
+            actual=$(sha256sum < "$source" | cut -d' ' -f1)
+            [[ $actual == "$fingerprint" ]] || die "CA file hash mismatch."
+            validate_public_ca "$source" || die "Invalid public CA certificate."
+        fi
         save ca-hash "$fingerprint"
         write_file "$CA" 0644 < "$source"
+        if [[ -n $stage ]]; then rm -f "$stage"; fi
     fi
     [[ $(sha256sum "$CA" | cut -d' ' -f1) == "$(saved ca-hash)" ]] || die "CA has changed."
 }
@@ -954,10 +1051,13 @@ ssh_enrollment() {
     local -a ssh_options=(-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2
                           -o ForwardAgent=no -o ClearAllForwardings=yes)
     local deadline
+    if [[ $login == "${SSH_CA_ACCOUNT:-}" ]]; then
+        ssh_options+=(-o "ControlPath=$STATE/.ssh-%C" -o ControlMaster=auto -o ControlPersist=60)
+    fi
     # Values interpolated into the remote POSIX shell are strictly allowlisted.
     [[ $derivative =~ ^[0-9a-f]{64}$ && $kind =~ ^(ssh_host|dedicated)$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
         die "Invalid SSH enrollment metadata; use manual enrollment."
-    [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "Invalid repository SSH account."
+    ssh_login_valid "$login" || die "Invalid repository SSH account."
     [[ -s $STATE/enrollment.pub && $(stat -c %s "$STATE/enrollment.pub") -le 65536 ]] ||
         die "Missing or oversized enrollment public key."
     encoded=$(base64 -w0 "$STATE/enrollment.pub") || return 1
@@ -982,7 +1082,7 @@ ssh_enrollment() {
     remote+="printf '%s' '$encoded' | base64 -d > \"\$key\" || exit 1; "
     remote+="result=\$($privilege /opt/rollcall-test/bin/rollcall-admin enroll --machine-derivative $derivative --public-key \"\$key\" --kind $kind --hostname=$name --reason 'Initial host enrollment' --json); "
     remote+='status=$?; printf "\nROLLCALL_ENROLLMENT_RESULT=%s\n" "$result"; exit "$status"'
-    timeout --foreground "$deadline" ssh "${ssh_options[@]}" -- "$login@$REPO_DNS" "$remote" |
+    timeout --foreground "$deadline" ssh "${ssh_options[@]}" -l "$login" -- "$REPO_DNS" "$remote" 9>&- |
         relay_enrollment_result "$result_file"
 }
 automatic_enrollment() {
@@ -1026,13 +1126,21 @@ choose_enrollment() {
                     attempted=1
                     if automatic_enrollment "$derivative" "$kind" "$name"; then return; fi
                 fi
-            elif confirm "Confirm this host identity and enroll now via administrator SSH?"; then
-                ask "Repository administrator SSH account"
-                local login=$REPLY
-                ask "Repository enrollment authorization (sudo/direct)" sudo
-                local method=$REPLY
+            elif [[ -n ${QUICK_REPOSITORY:-} ]] || confirm "Confirm this host identity and enroll now via administrator SSH?"; then
+                local login method
+                if [[ -n ${QUICK_REPOSITORY:-} ]]; then
+                    login=${SSH_ENROLLMENT_ACCOUNT:-}
+                    if [[ -z $login ]]; then ask "Repository enrollment administrator SSH account"; login=$REPLY; fi
+                    method=direct
+                    if (( ${QUICK_SUDO:-0} )); then method=sudo; fi
+                else
+                    ask "Repository administrator SSH account" "${SSH_ENROLLMENT_ACCOUNT:-}"
+                    login=$REPLY
+                    ask "Repository enrollment authorization (sudo/direct)" sudo
+                    method=$REPLY
+                fi
                 [[ $method == sudo || $method == direct ]] || die "Choose sudo or direct enrollment."
-                [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
+                ssh_login_valid "$login" && [[ $name =~ ^[A-Za-z0-9._-]+$ ]] ||
                     die "Invalid SSH enrollment account or hostname; use manual enrollment."
                 attempted=1
                 if automatic_enrollment "$derivative" "$kind" "$name" "$login" "$method"; then return; fi
@@ -1056,11 +1164,28 @@ client_prepare() {
     client_ca
     smoke
     local key kind
-    read_choice key-choice 'Use existing SSH host key or dedicated test key? (ssh/dedicated)' ssh
+    if [[ -n ${QUICK_REPOSITORY:-} ]] && ! exists "$STATE/key-choice"; then
+        if PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$PY" -c '
+from pathlib import Path
+from rollcall.common.host_keys import HostSigner, CryptoPolicy
+HostSigner.from_private_file(Path("/etc/ssh/ssh_host_rsa_key"), CryptoPolicy.system())
+' >/dev/null 2>&1; then
+            REPLY=ssh
+        else
+            REPLY=dedicated
+            printf 'Existing default SSH key unsuitable; using a dedicated RollCall test key.\n'
+        fi
+    else
+        read_choice key-choice 'Use existing SSH host key or dedicated test key? (ssh/dedicated)' ssh
+    fi
     [[ $REPLY == ssh || $REPLY == dedicated ]] || die "Choose ssh or dedicated."
     local choice=$REPLY
     if [[ $choice == ssh ]]; then
-        read_choice key-path 'SSH host private key path' /etc/ssh/ssh_host_rsa_key
+        if [[ -n ${QUICK_REPOSITORY:-} ]] && ! exists "$STATE/key-path"; then
+            REPLY=/etc/ssh/ssh_host_rsa_key
+        else
+            read_choice key-path 'SSH host private key path' /etc/ssh/ssh_host_rsa_key
+        fi
         KEY=$REPLY
         [[ $KEY =~ ^/etc/ssh/ssh_host_[A-Za-z0-9_-]+_key$ ]] || die "Use a standard SSH host private key path, or choose dedicated."
         printf 'Existing key must be root-owned and not group/other accessible. If unsuitable, rerun and choose dedicated; no SSH permissions will be changed.\n'
@@ -1174,10 +1299,12 @@ main() {
     common_files
     if server_role; then start_server; else ensure_fapolicyd_trust; fi
     if client_role; then start_client; fi
+    close_repository_ssh
     printf 'See docs/manual-test-deployment.md for enrollment, tests and troubleshooting.\n'
 }
 # Sourceable only for unprivileged tests of pure validation functions.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     trap 'printf "Installer stopped at line %s. Correct the failure and rerun, or use --uninstall. No security bypass is attempted.\n" "$LINENO" >&2' ERR
+    trap close_repository_ssh EXIT
     main "$@"
 fi

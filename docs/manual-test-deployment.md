@@ -89,18 +89,50 @@ pre-existing trust files.
    modifies firewall rules. If necessary, arrange a site-approved
    network ACL as described in §4.4. Do not bypass TLS verification.
 
-3. Transfer just the repository's public
-   `/etc/rollcall-test/ca.pem` and its separately verified SHA-256 to
-   each client. On each client run the same installer, choose **client**,
-   specify the same DNS/IP/port, give the public CA path and trusted hash,
-   then choose an existing SSH host key or a dedicated test key. The
+3. On each client, with the required vendor RPMs already installed, the
+   streamlined invocation is:
+
+   ```bash
+   sudo bash scripts/install-test.sh --client-repository repository.example.test
+   ```
+
+   Substitute the repository DNS name; the installer resolves the IPv4
+   address and uses port 8443 unless you supply `--port PORT`. The explicit
+   client option authorizes setup and enrollment on this isolated test
+   host. Enter a repository enrollment administrator SSH account when
+   prompted (normal SSH password authentication is supported). The
+   installer fetches the public CA over verified SSH, automatically chooses
+   a compatible existing RSA host key or dedicated RollCall key, runs the
+   repository-local enrollment CLI directly as that account, saves the
+   host UUID and starts the reporter. Use `--sudo-enrollment` if the
+   chosen account requires sudo rather than direct enrollment privileges.
+   A short-lived root-controlled SSH connection is reused for CA retrieval
+   and enrollment when the account matches. It is closed on exit and
+   expires after 60 seconds idle if interrupted. If SSH requests acceptance
+   of an unfamiliar host key, verify its fingerprint independently first.
+   Passwords are handled by SSH/sudo, never saved by RollCall. Missing
+   RPMs, unknown enrollment outcomes, or other exceptions may require
+   additional operator input. Successful normal setup needs no manually
+   copied CA, digest, public key, or host UUID.
+
+   For custom key selection or manual enrollment, run the original
+   interactive installer, choose **client**, and specify the matching
+   DNS/IP/port. The default CA retrieval method is SSH: enter a repository
+   SSH account (any account that can read its public CA file), verify the
+   SSH host key if prompted, and the installer downloads
+   `/etc/rollcall-test/ca.pem` and pins the retrieved file's digest locally.
+   If SSH cannot be used, select manual transfer and give the independently
+   verified CA file path and SHA-256 hash. Existing installed CA data is
+   reused only if it matches the stored digest. Choose an existing SSH
+   host key or a dedicated test key. The
    script displays the derived machine ID and the fingerprint of the
    verified public key, and stores enrollment information under
    `/var/lib/rollcall-test-install/`. If an existing SSH host key has
    group/other access or is not compatible with RollCall, choose a
    dedicated test key instead; never change the existing key permissions.
 
-4. Choose how to enroll the host:
+4. If using the full interactive installer rather than the streamlined
+   client command, choose how to enroll the host:
 
    - **Combined server/client:** confirm the local enrollment prompt. The
      installer uses the protected local admin CLI, saves the assigned UUID
@@ -128,7 +160,7 @@ pre-existing trust files.
      existing noninteractive SSH authentication and, if selecting sudo,
      permission to run the repository CLI via `sudo -n`. The enrollment
      operation times out after five minutes in interactive mode or 75
-     seconds in batch mode. The installer does not capture authentication
+     seconds in batch mode. `--batch-enrollment` also selects batch SSH for CA retrieval. The installer does not capture authentication
      passwords or save a terminal transcript. Only the client's public key
      is passed to the repository and decoded into a temporary private file,
      removed when the remote command exits. Enrollment happens through
