@@ -194,6 +194,8 @@ One SPEC file, `packaging/rollcall.spec`, will build three RPMs in Phase 10:
 
 Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
+Phase 10 will include a separately invoked client setup/enrollment utility in the client RPM. After installing the package, supply the repository hostname (optional HTTPS port) and a repository enrollment administrator account; verified SSH retrieves the public CA and invokes authorized repository-local enrollment with the same streamlined process exercised by the test installer. Interactive SSH/sudo, explicit batch mode and manual recovery will be supported. The package transaction itself will not enroll the host. The exact utility command name and options will be finalized during Phase 10.
+
 ## Requirements and project files
 
 - [development_roadmap.md](development_roadmap.md): implementation phases, approved design, unresolved gates and acceptance criteria.
