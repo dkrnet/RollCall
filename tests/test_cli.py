@@ -184,11 +184,11 @@ class CLIViewTests(unittest.TestCase):
         render_view(result,"list",verbose=False,out=out,width=44)
         text = out.getvalue()
         self.assertIn("HOST",text)
-        self.assertIn("SESSION",text)
+        self.assertIn("SID",text)
         self.assertNotIn("HOST:",text)
         self.assertNotIn("Session key:",text)
         header = text.splitlines()[1].split()
-        self.assertEqual(header, ["HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY"])
+        self.assertEqual(header, ["HOST","SID","USER","SERVICE","IDLE","FRESH","TTY/DISP"])
         self.assertEqual(len(text.splitlines()), 2 + len(result["sessions"]))
         detail = io.StringIO()
         render_view(result,"list",verbose=True,out=detail,width=200)
@@ -197,6 +197,32 @@ class CLIViewTests(unittest.TestCase):
         self.assertIn("STATE",verbose_header)
         self.assertIn("closing",detail.getvalue())
         self.assertIn("1000",detail.getvalue())
+
+    def test_origin_column_fits_header_and_aligned_rows(self):
+        result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))
+        result["sessions"][0]["session"]["remote_host"] = "x"
+        # Header ORIGIN is wider than the cell; count headers, alignment
+        # and separators rather than summing the raw session field lengths.
+        wide = io.StringIO()
+        full_width = render_view(result,"list",verbose=False,out=wide,width=1000)
+        table_lines = wide.getvalue().splitlines()[1:]
+        self.assertEqual(full_width, max(map(len, table_lines)))
+        self.assertIn("ORIGIN", table_lines[0].split())
+        for width, visible in ((full_width, True), (full_width-1, False)):
+            out = io.StringIO()
+            render_view(result,"list",verbose=False,out=out,width=width)
+            lines = out.getvalue().splitlines()[1:]
+            self.assertEqual("ORIGIN" in lines[0].split(), visible)
+            self.assertLessEqual(max(map(len, lines)), width)
+        result["sessions"][0]["session"]["remote_host"] = "long-origin-" * 10
+        out = io.StringIO()
+        render_view(result,"list",verbose=False,out=out,width=80)
+        self.assertNotIn("ORIGIN",out.getvalue().splitlines()[1].split())
+        self.assertNotIn("long-origin",out.getvalue())
+        verbose = io.StringIO()
+        render_view(result,"list",verbose=True,out=verbose,width=80)
+        self.assertIn("ORIGIN:",verbose.getvalue())
+        self.assertIn("long-origin",verbose.getvalue())
 
     def test_human_output_narrow_width_escape_and_unknown(self):
         result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))

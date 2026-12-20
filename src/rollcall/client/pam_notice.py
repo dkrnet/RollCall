@@ -6,13 +6,15 @@ import secrets
 import struct
 import threading
 import time
+from dataclasses import dataclass
 
 from rollcall.client.https import authenticated_call
 from rollcall.client.graphical_session import verify_session
 from rollcall.client.query_helper import QueryListener
 from rollcall.client.identity_worker import ResolvedName, resolve_name, resolve_uid
 from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, GRAPHICAL_ENV, UNAVAILABLE,
-                                             TOKEN_BYTES, CLAIM_TIMEOUT, valid_token, unavailable)
+                                             TOKEN_BYTES, CLAIM_TIMEOUT, valid_token, unavailable,
+                                             DEFAULT_TERMINAL_COLUMNS, MAX_TERMINAL_COLUMNS)
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier
 from rollcall.common.cli_output import validate_view, render_view
@@ -26,6 +28,17 @@ NOTICE_TTL = 60
 MAX_NOTICES = 128
 MAX_ROWS = 20
 HEADER = struct.Struct("!HI")
+
+
+@dataclass(frozen=True)
+class NoticeLayout:
+    # Store only the two bounded, already-authorized text projections.
+    wide: str
+    narrow: str
+    full_width: int
+
+    def select(self, columns):
+        return self.wide if self.full_width <= columns else self.narrow
 
 
 class NoticeStore:
@@ -52,17 +65,19 @@ class NoticeStore:
             self.items[token] = (now + NOTICE_TTL, owner, text, graphical_session, modal)
             return token
 
-    def claim(self, token, owner, *, graphical_session=None):
+    def claim(self, token, owner, *, graphical_session=None, columns=DEFAULT_TERMINAL_COLUMNS):
         with self.lock:
             self._purge(self.clock())
             item = self.items.get(token)
             if item is None or item[1] != owner or item[3] != graphical_session:
                 return None
             del self.items[token]
-            return item[2] if graphical_session is None else {"text": item[2], "dialog_modal": item[4]}
+            if graphical_session is None:
+                return item[2].select(columns) if isinstance(item[2], NoticeLayout) else item[2]
+            return {"text": item[2], "dialog_modal": item[4]}
 
 
-def render_notice(result, owner):
+def _render_notice(result, owner, *, width, include_origin=None, originless_out=None):
     _, sessions = validate_view(result)
     if (result["scope"] != "own_visible_hosts"
             or any((row.username, row.uid) != (owner.username, owner.uid)
@@ -70,14 +85,35 @@ def render_notice(result, owner):
         raise AuthenticationError("Unexpected login query scope")
     # Same table as the ordinary CLI, bounded to keep login messages concise.
     out = io.StringIO()
-    print("RollCall: your known sessions", file=out)
-    render_view(result, "list", verbose=False, out=out, max_rows=MAX_ROWS, max_cell=80)
+    def emit(line):
+        print(line, file=out)
+        if originless_out is not None:
+            print(line, file=originless_out)
+
+    emit("RollCall: your known sessions")
+    full_width = render_view(result, "list", verbose=False, out=out, max_rows=MAX_ROWS,
+                             max_cell=80, width=width, include_origin=include_origin,
+                             originless_out=originless_out)
     if sessions:
-        print("Current login may be included.", file=out)
-    return out.getvalue().rstrip("\n")
+        emit("Current login may be included.")
+    return out.getvalue().rstrip("\n"), full_width or 0
 
 
-def login_query(config, identity, owner, deadline, *, call=authenticated_call):
+def render_notice(result, owner, *, width=DEFAULT_TERMINAL_COLUMNS, include_origin=None):
+    return _render_notice(result, owner, width=width, include_origin=include_origin)[0]
+
+
+def render_notice_layout(result, owner):
+    # The terminal is not available to the root reporter. Render both bounded
+    # layouts from the same authorized result; the claim selects exactly one.
+    narrow = io.StringIO()
+    wide, full_width = _render_notice(result, owner, width=DEFAULT_TERMINAL_COLUMNS,
+                                      include_origin=True, originless_out=narrow)
+    return NoticeLayout(wide, narrow.getvalue().rstrip("\n"), full_width)
+
+
+def login_query(config, identity, owner, deadline, *, call=authenticated_call,
+                terminal_layout=False, graphical=False):
     # Leave a small part of the same deadline for rendering and returning the token.
     remaining = deadline.remaining() - .025
     if remaining < .001:
@@ -87,7 +123,9 @@ def login_query(config, identity, owner, deadline, *, call=authenticated_call):
                   machine_derivative=identity.machine_derivative, purpose="read",
                   body=wire.normalized(AttestedQuery(owner, QuerySpec(view="list"))),
                   timeout=remaining, connection_timeout=min(config.connection_timeout_seconds, remaining))
-    return render_notice(result, owner)
+    if terminal_layout:
+        return render_notice_layout(result, owner)
+    return render_notice(result, owner, include_origin=True if graphical else None)
 
 
 def serve_login(connection, config, identity, store, deadline, *, resolve=resolve_name, call=authenticated_call, session=verify_session):
@@ -128,7 +166,8 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
                     return
             stage = "repository query"
             try:
-                text = login_query(config, identity, owner, deadline, call=call)
+                text = login_query(config, identity, owner, deadline, call=call,
+                                   terminal_layout=not graphical, graphical=graphical)
             except TimeoutError:
                 LOG.info("PAM notice: repository query deadline")
                 text = unavailable("repository query deadline")
@@ -162,9 +201,19 @@ def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=ver
         try:
             request = wire.object_fields(wire.receive_frame(connection, deadline, maximum=4096),
                                          ("version", "operation", "body"))
-            body = wire.object_fields(request["body"], ("token",))
             if (type(request["version"]) is not int or request["version"] != 1
-                    or request["operation"] not in ("notice", "graphical-notice") or not valid_token(body["token"])):
+                    or request["operation"] not in ("notice", "graphical-notice")):
+                return
+            body = request["body"]
+            columns = DEFAULT_TERMINAL_COLUMNS
+            if request["operation"] == "notice" and type(body) is dict and "columns" in body:
+                body = wire.object_fields(body, ("token", "columns"))
+                columns = body["columns"]
+                if type(columns) is not int or not 1 <= columns <= MAX_TERMINAL_COLUMNS:
+                    return
+            else:
+                body = wire.object_fields(body, ("token",))
+            if not valid_token(body["token"]):
                 return
             peer = peer_credentials(connection)
             user = peer.uid
@@ -176,7 +225,7 @@ def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=ver
                 graphical_session = session(peer.pid, owner.uid, deadline)
                 if graphical_session is None or user == 0:
                     return
-            text = store.claim(body["token"], owner, graphical_session=graphical_session)
+            text = store.claim(body["token"], owner, graphical_session=graphical_session, columns=columns)
             if text is None:
                 return
             wire.send_frame(connection, {"status": 200, "body": wire.success({"text": text} if graphical_session is None else text)}, deadline)
