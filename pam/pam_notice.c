@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #define TOKEN_VAR "ROLLCALL_LOGIN_TOKEN"
+#define GRAPHICAL_VAR "ROLLCALL_GRAPHICAL_TOKEN"
 #define TOKEN_LEN 64
 #define DEFAULT_MS 1500 /* reserve 500 ms for the deferred terminal helper */
 
@@ -77,16 +78,17 @@ static int timeout_value(const char *s)
 
 void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
-    const char *path = NULL, *name, *service;
+    const char *path = NULL, *name, *service, *token_var;
     const void *item = NULL;
     int timeout = DEFAULT_MS, seen_timeout = 0, fd = -1, ms, error = 0;
     int64_t end;
-    size_t length, i;
+    size_t length, i, prefix;
+    int graphical = 0;
     struct sockaddr_un address = {0};
     struct ucred peer;
     socklen_t peerlen = sizeof(peer), errlen = sizeof(error);
     unsigned char request[6 + 256], token[TOKEN_LEN];
-    char environment[sizeof(TOKEN_VAR) + TOKEN_LEN + 1];
+    char environment[sizeof(GRAPHICAL_VAR) + TOKEN_LEN + 1];
 
     if (pamh == NULL || getuid() != 0 || geteuid() != 0 || (flags & PAM_SILENT))
         return;
@@ -112,11 +114,19 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
     if (pam_get_item(pamh, PAM_SERVICE, &item) != PAM_SUCCESS || item == NULL)
         return;
     service = item;
-    /* Only terminal login services until graphical delivery is implemented. */
-    if (strcmp(service, "login") != 0 && strcmp(service, "sshd") != 0)
+    if (strcmp(service, "login") == 0 || strcmp(service, "sshd") == 0)
+        token_var = TOKEN_VAR;
+    else if (strcmp(service, "gdm-password") == 0 ||
+             strcmp(service, "xrdp-sesman") == 0 || strcmp(service, "xrdp") == 0) {
+        token_var = GRAPHICAL_VAR;
+        graphical = 1;
+    } else
         return;
     /* Overwrite any pre-existing value; this marker discloses no session data. */
-    if (pam_putenv(pamh, TOKEN_VAR "=unavailable") != PAM_SUCCESS)
+    prefix = strlen(token_var);
+    memcpy(environment, token_var, prefix);
+    memcpy(environment + prefix, "=unavailable", sizeof("=unavailable"));
+    if (pam_putenv(pamh, environment) != PAM_SUCCESS)
         return;
     if (pam_get_item(pamh, PAM_USER, &item) != PAM_SUCCESS || item == NULL)
         return;
@@ -143,7 +153,7 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
     ms = remaining(end);
     if (ms == 0)
         goto done;
-    request[0] = (unsigned char)(length >> 8);
+    request[0] = (unsigned char)((length >> 8) | (graphical ? 0x80 : 0));
     request[1] = (unsigned char)length;
     request[2] = (unsigned char)((unsigned)ms >> 24);
     request[3] = (unsigned char)((unsigned)ms >> 16);
@@ -158,9 +168,9 @@ void rollcall_login_notice(pam_handle_t *pamh, int flags, int argc, const char *
               (token[i] >= 'a' && token[i] <= 'f')))
             goto done;
     if (remaining(end) > 0) {
-        memcpy(environment, TOKEN_VAR "=", sizeof(TOKEN_VAR));
-        memcpy(environment + sizeof(TOKEN_VAR), token, sizeof(token));
-        environment[sizeof(TOKEN_VAR) + sizeof(token)] = '\0';
+        environment[prefix] = '=';
+        memcpy(environment + prefix + 1, token, sizeof(token));
+        environment[prefix + 1 + sizeof(token)] = '\0';
         (void)pam_putenv(pamh, environment);
     }
 done:

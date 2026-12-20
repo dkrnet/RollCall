@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=RollCall login notice
+Exec=/usr/libexec/rollcall/graphical-notice
+Terminal=false
+NoDisplay=true

@@ -13,11 +13,11 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from rollcall.client import login_notice
+from rollcall.client import login_notice, graphical_notice, gtk_notice, graphical_session
 from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.pam_notice import (
-    HEADER, NoticeStore, PamNoticeListener, TOKEN_ENV, UNAVAILABLE,
+    HEADER, GRAPHICAL_FLAG, GRAPHICAL_ENV, NoticeStore, PamNoticeListener, TOKEN_ENV, UNAVAILABLE,
     MAX_NOTICES, NOTICE_TTL, render_notice, serve_login, serve_claim,
 )
 from rollcall.common import wire
@@ -47,7 +47,7 @@ class NoticeTests(unittest.TestCase):
         self.identity = HostIdentity(fresh_id(), fresh_id(), MACHINE_A)
         self.store = NoticeStore()
 
-    def issue(self, *, peer=0, username=b"fixture", resolve=None, call=None, ms=1000):
+    def issue(self, *, peer=0, username=b"fixture", resolve=None, call=None, ms=1000, graphical=False, session=None):
         resolve = resolve or Mock(return_value=OWNER)
         call = call or Mock(return_value=projection())
         client, server = socket.socketpair()
@@ -55,10 +55,10 @@ class NoticeTests(unittest.TestCase):
                    return_value=PeerCredentials(42, peer, 0)):
             thread = threading.Thread(target=serve_login, args=(server, self.config,
                 self.identity, self.store, wire.Deadline(1)),
-                kwargs={"resolve": resolve, "call": call})
+                kwargs={"resolve": resolve, "call": call, "session": Mock(return_value=session)})
             with client:
                 client.settimeout(2)
-                client.sendall(HEADER.pack(len(username), ms) + username)
+                client.sendall(HEADER.pack(len(username) | (GRAPHICAL_FLAG if graphical else 0), ms) + username)
                 thread.start()
                 data = bytearray()
                 while True:
@@ -73,15 +73,15 @@ class NoticeTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         return data.decode(), resolve, call
 
-    def claim(self, token, owner):
+    def claim(self, token, owner, *, graphical=False, session=None):
         client, server = socket.socketpair()
         with patch("rollcall.client.pam_notice.peer_credentials",
                    return_value=PeerCredentials(42, owner.uid, 0)):
             thread = threading.Thread(target=serve_claim, args=(server, self.store, wire.Deadline(1)),
-                                      kwargs={"resolve": lambda *_: owner})
+                                      kwargs={"resolve": lambda *_: owner, "session": Mock(return_value=session)})
             thread.start()
             with client:
-                wire.send_frame(client, {"version":1, "operation":"notice", "body":{"token":token}},
+                wire.send_frame(client, {"version":1, "operation":"graphical-notice" if graphical else "notice", "body":{"token":token}},
                                 wire.Deadline(1))
                 try:
                     result = wire.result_of(wire.receive_frame(client, wire.Deadline(1)))
@@ -107,6 +107,95 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("idle=", text)
         self.assertNotIn("\x1b", text)
         self.assertIsNone(self.claim(token, OWNER))
+
+    def test_graphical_requires_same_os_session_and_channel(self):
+        sid = ("session-a", 200, ("bus", ":1.2"))
+        token, _, call = self.issue(graphical=True)
+        self.assertEqual(token, "")
+        call.assert_not_called()
+        for modal in (False, True):
+            from dataclasses import replace
+            self.config = replace(self.config, dialog_modal=modal)
+            token, _, _ = self.issue(graphical=True, session=sid)
+            self.assertEqual(len(token), 64)
+            self.assertIsNone(self.claim(token, OWNER))
+            self.assertIsNone(self.claim(token, OWNER, graphical=True))
+            self.assertIsNone(self.claim(token, OWNER, graphical=True, session=("session-b", 200, ("bus", ":1.2"))))
+            self.assertIsNone(self.claim(token, OWNER, graphical=True, session=("session-a", 201, ("bus", ":1.2"))))
+            self.assertIsNone(self.claim(token, UserIdentity("other", 1000), graphical=True, session=sid))
+            result = self.claim(token, OWNER, graphical=True, session=sid)
+            self.assertIn("closing", result["text"])
+            self.assertIs(result["dialog_modal"], modal)
+            self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid))
+        token, _, _ = self.issue()
+        self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid))
+        self.assertIsNotNone(self.claim(token, OWNER))
+
+    def test_graphical_helper_bounded_and_no_data_in_arguments(self):
+        for modal in (False, True):
+            call = Mock(return_value={"text":"private fixture", "dialog_modal":modal})
+            run = Mock(side_effect=subprocess.TimeoutExpired("fixture", 120))
+            env = {GRAPHICAL_ENV:"a"*64, "WAYLAND_DISPLAY":"fixture"}
+            graphical_notice.main([], call=call, run=run, environ=env, uid=lambda:1000, euid=lambda:1000)
+            self.assertNotIn(GRAPHICAL_ENV, env)
+            self.assertEqual(call.call_args.args[1], "graphical-notice")
+            args, kwargs = run.call_args
+            self.assertNotIn("private fixture", str(args))
+            self.assertEqual(wire.decode(kwargs["input"]), call.return_value)
+            self.assertEqual(kwargs["timeout"], 120)
+        for env, uid in (({"DISPLAY":"fixture"},1000), ({GRAPHICAL_ENV:"a"*64},1000),
+                         ({GRAPHICAL_ENV:"a"*64,"DISPLAY":"fixture"},0)):
+            call = Mock()
+            graphical_notice.main([], call=call, run=Mock(), environ=env, uid=lambda:uid,euid=lambda:uid)
+            call.assert_not_called()
+        for result in ({"text":"\x1b", "dialog_modal":False}, {"text":"safe","dialog_modal":1},
+                       {"text":"safe"}):
+            run = Mock()
+            graphical_notice.main([], call=Mock(return_value=result), run=run,
+                environ={GRAPHICAL_ENV:"a"*64,"DISPLAY":"fixture"},uid=lambda:1000,euid=lambda:1000)
+            run.assert_not_called()
+
+    def test_session_worker_validates_and_times_out(self):
+        with patch("rollcall.client.graphical_session.subprocess.run") as run:
+            run.return_value.stdout = wire.encode({"session":"session-a","start":10,"epoch":["bus",":1.2"]})
+            self.assertEqual(graphical_session.verify_session(42,1000,wire.Deadline(.5)),
+                             ("session-a",10,("bus",":1.2")))
+            self.assertLessEqual(run.call_args.kwargs["timeout"], .5)
+            run.side_effect = subprocess.TimeoutExpired("fixture", .5)
+            self.assertIsNone(graphical_session.verify_session(42,1000,wire.Deadline(.5)))
+
+    def test_session_lookup_requires_authoritative_properties_and_stability(self):
+        from rollcall.client.sd_bus import ListedSession
+        from unittest.mock import MagicMock
+        props = {"Id":"s1","User":(1000,"/fixture"),"Timestamp":10,"Service":"gdm-password",
+                 "Class":"user","Type":"wayland","State":"active"}
+        bus = MagicMock()
+        bus.__enter__.return_value = bus
+        bus.epoch.return_value = ("bus",":1.2")
+        bus.list_sessions.return_value = [ListedSession("s1",1000,"fixture","seat","/fixture")]
+        bus.properties.return_value = props
+        factory = Mock(return_value=bus)
+        lookup = graphical_session._lookup
+        self.assertEqual(lookup(42,1000,pid_session=lambda _:"s1",bus_factory=factory),
+                         {"session":"s1","start":10,"epoch":["bus",":1.2"]})
+        for bad in ({"Class":"greeter"}, {"Service":"sshd"}, {"Type":"tty"}, {"State":"closing"},
+                    {"Timestamp":0}, {"User":(1001,"/fixture")}):
+            bus.properties.return_value = dict(props, **bad)
+            self.assertIsNone(lookup(42,1000,pid_session=lambda _:"s1",bus_factory=factory))
+        bus.properties.return_value = props
+        self.assertIsNone(lookup(42,1000,pid_session=Mock(side_effect=["s1","s2"]),bus_factory=factory))
+        bus.epoch.side_effect = [("bus",":1.2"),("bus",":1.3")]
+        self.assertIsNone(lookup(42,1000,pid_session=lambda _:"s1",bus_factory=factory))
+
+    def test_gtk_respects_modality_and_plain_text(self):
+        gtk, gobject = Mock(), Mock()
+        for modal in (False, True):
+            gtk_notice.show({"text":"<fixture>", "dialog_modal":modal},
+                load=lambda name: gtk if name == "libgtk-3.so.0" else gobject)
+            self.assertEqual(gtk.gtk_window_set_modal.call_args.args[1], int(modal))
+            self.assertEqual(gtk.gtk_text_buffer_set_text.call_args.args[1:], (b"<fixture>",9))
+            gtk.gtk_dialog_run.assert_not_called()
+        gtk.gtk_main.assert_called()
 
     def test_nonroot_malformed_and_mismatch_never_sign(self):
         for options in ({"peer":1000}, {"username":b"\x00"}, {"ms":0},
@@ -192,6 +281,8 @@ int pam_putenv(pam_handle_t *, const char *);
 #include "security/pam_modules.h"
 static char value[128];
 static int privileged_peer=1, endpoint=-1;
+static const char *service="sshd";
+void set_service(const char *name) { service=name; }
 void set_endpoint(int fd) { endpoint=fd; }
 int fixture_socket(int domain,int type,int protocol) {
     (void)domain; (void)type; (void)protocol; return dup(endpoint);
@@ -204,7 +295,7 @@ void reset(int peer) { privileged_peer=peer; value[0]=0; }
 const char *environment(void) { return value; }
 int pam_get_item(const pam_handle_t *p,int kind,const void **item) {
     (void)p;
-    *item = kind == PAM_SERVICE ? "sshd" : "fixture";
+    *item = kind == PAM_SERVICE ? service : "fixture";
     return PAM_SUCCESS;
 }
 int pam_putenv(pam_handle_t *p,const char *str) {
@@ -257,6 +348,27 @@ int fixture_getsockopt(int fd,int level,int option,void *data,socklen_t *len) {
                 lib.reset(1)
                 fn(1, 32768, 2, args)
                 self.assertEqual(lib.environment(), b"")
+            for service in (b"gdm-password", b"xrdp-sesman", b"xrdp"):
+                lib.set_service(service)
+                left, right = socket.socketpair()
+                with left, right:
+                    lib.set_endpoint(left.fileno())
+                    def graphical_responder():
+                        deadline = wire.Deadline(1)
+                        size, ms = HEADER.unpack(wire._read_exact(right, HEADER.size, deadline))
+                        if size == GRAPHICAL_FLAG | 7 and ms and wire._read_exact(right, 7, deadline) == b"fixture":
+                            right.sendall(b"a"*64)
+                    thread = threading.Thread(target=graphical_responder)
+                    thread.start()
+                    lib.reset(1)
+                    fn(1, 0, 2, args)
+                    thread.join(2)
+                    self.assertEqual(lib.environment(), b"ROLLCALL_GRAPHICAL_TOKEN="+b"a"*64)
+            lib.set_service(b"gdm-launch-environment")
+            lib.reset(1)
+            fn(1, 0, 2, args)
+            self.assertEqual(lib.environment(), b"")
+            lib.set_service(b"sshd")
             left, right = socket.socketpair()
             with left, right:
                 lib.set_endpoint(left.fileno())
