@@ -51,10 +51,14 @@ is automatically retried after an uncertain response.
   never a private key. Exact host UUIDs are mandatory for writes. Bulk removal
   requires an explicit scope (--all-host or --user + --uid) and explicit --confirm
   in interactive and scripted use; there is no blocking confirmation prompt.
-  Individual removal requires --boot and --session. Every write requires
-  --reason. Boot approval requires --prior-boot or --no-prior-boot and explicit
+  Individual removal requires --boot and --session. Routine enrollment
+  defaults the audit reason to "Initial host enrollment" when --reason is
+  omitted. Duplicate-machine enrollment and every other write require an
+  explicit --reason. Boot approval requires --prior-boot or --no-prior-boot and explicit
   --confirm-independent-verification (operator/provisioning must actually
-  verify continuity). No OS termination or enrollment automation.
+  verify continuity). No OS termination or network enrollment API. The temporary test installer
+  can offer explicitly confirmed enrollment using the same local CLI,
+  directly on the repository or via administrator SSH.
 * Success exit 0; invalid CLI arguments exit 2; authentication/authorization
   denied exit 3; unavailable, timeout or uncertain remote result exit 4;
   rejected request exit 5. JSON success and error carry version 1 and

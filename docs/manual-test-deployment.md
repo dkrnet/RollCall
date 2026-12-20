@@ -89,32 +89,56 @@ It is not the future RPM installer.
    then choose an existing SSH host key or a dedicated test key. The
    script displays the derived machine ID and the fingerprint of the
    verified public key, and stores enrollment information under
-   `/var/lib/rollcall-test-install/`. Press Enter at the host UUID
-   prompt to pause without starting the reporter. If an existing SSH host
-   key has group/other access or is not compatible with RollCall, choose a
+   `/var/lib/rollcall-test-install/`. If an existing SSH host key has
+   group/other access or is not compatible with RollCall, choose a
    dedicated test key instead; never change the existing key permissions.
 
-4. Independently verify the client identity and transfer **only** its
-   public `enrollment.pub` file to the repository. On the repository
-   itself, run (replace the placeholders with the verified values;
-   use `dedicated` instead of `ssh_host` if selected):
+4. Choose how to enroll the host:
 
-   ```bash
-   sudo /opt/rollcall-test/bin/rollcall-admin enroll \
-     --machine-derivative DERIVED_MACHINE_ID \
-     --public-key /path/to/verified-client.pub --kind ssh_host \
-     --hostname CLIENT_NAME --reason 'verified isolated test client' --json
-   ```
+   - **Combined server/client:** confirm the local enrollment prompt. The
+     installer uses the protected local admin CLI, saves the assigned UUID
+     and starts the reporter in the same run.
+   - **Remote client:** confirm the SSH enrollment prompt if you have
+     independently verified the client identity and the repository SSH
+     host key. Enter the repository administrator SSH account. This uses
+     the installer's existing root SSH credentials (or available agent)
+     in batch mode, with a previously verified repository host key in
+     known_hosts, and requires noninteractive `sudo -n` for the repository
+     admin CLI. The SSH account must have the necessary authorized access;
+     the installer does not change SSH configuration, sudo rules or keys.
+     Only the public key is streamed to a temporary private file on the
+     repository, removed when the command exits. Enrollment happens
+     through the same repository-local protected admin interface, not HTTPS.
+     The UUID is saved and the reporter starts in the same run.
+   - **Manual:** decline automatic enrollment and press Enter at the UUID
+     prompt to pause without starting the reporter. The installer prints
+     a complete command with the actual derivative, hostname, key kind and
+     a derivative-named destination file. Independently verify the client and
+     transfer only its public `enrollment.pub` to that destination on the
+     repository (no transfer is needed on a combined host). Run the
+     displayed command on the repository. For example:
 
-   The result contains the assigned `host_id` (UUID). Enrollment is not
-   an installer operation, even when server and client share a host.
-   Verify the result before proceeding; do not retry an uncertain
-   enrollment blindly (see §5.2).
+     ```bash
+     sudo /opt/rollcall-test/bin/rollcall-admin enroll \
+       --machine-derivative DERIVED_MACHINE_ID \
+       --public-key /path/to/verified-client.pub --kind ssh_host \
+       --hostname CLIENT_NAME --json
+     ```
 
-5. Rerun `sudo bash scripts/install-test.sh` on the client (or the
-   combined host) from the same reviewed archive. The saved choices
-   are reused (including the port; repeat the coexistence flag on a combined
-   host if applicable). Enter the assigned UUID to start the reporter.
+   Routine enrollment defaults the audit reason to "Initial host enrollment";
+   supply `--reason` to override it. Duplicate-machine enrollment and other
+   privileged changes still require an explicit reason. If automatic enrollment
+   fails or the result is uncertain, check repository state before retrying:
+   the installer records the attempt and will not automatically repeat it.
+   If no enrollment occurred, use the printed manual command; if it did,
+   use the existing assigned UUID (see §5.2).
+
+5. For manual enrollment (or recovery of a committed enrollment), rerun
+   `sudo bash scripts/install-test.sh` on the client or combined host
+   using the same reviewed archive. The saved choices are reused
+   (including the port; repeat the coexistence flag on a combined host if
+   applicable). Enter the assigned UUID to start the reporter. Successful
+   automatic enrollment does not require a second installer run.
    On the repository check:
 
    ```bash
@@ -979,8 +1003,12 @@ CLIENT_NAME='replace-with-client-display-hostname'
 KEY_KIND=ssh_host
 "$ADMIN" enroll --machine-derivative "$DERIVATIVE" --public-key "$PUBLIC_KEY" \
   --kind "$KEY_KIND" --hostname "$CLIENT_NAME" \
-  --reason 'independently verified isolated test client' --json
+  --json
 ```
+
+The optional `--reason` defaults to "Initial host enrollment" for routine
+enrollment. An explicit reason remains mandatory for duplicate-machine
+enrollment and all other privileged mutations.
 
 Expect `ok:true`, a central `result.host_id` and
 `result.credential_ref`. Record them privately per client. Do not retry

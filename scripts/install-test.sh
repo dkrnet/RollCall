@@ -38,8 +38,8 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
                            RPMs must already be present for this case.
   Both options apply to installation/resume; the port is saved for later runs.
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
-  Choose repository server, client, or both. A client may pause for enrollment;
-  run the same command again after repository-local enrollment.
+  Choose repository server, client, or both. Offer local or administrator SSH
+  enrollment; a client may instead pause for manual enrollment and later resume.
   --uninstall stops/removes only this installer's test deployment, preserving
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
   No PAM, SSH, firewall, or SELinux enforcement changes.
@@ -827,6 +827,80 @@ client_ca() {
     fi
     [[ $(sha256sum "$CA" | cut -d' ' -f1) == "$(saved ca-hash)" ]] || die "CA has changed."
 }
+# The command is executed only on the repository. A remote client may use
+# an already trusted SSH connection as an administrator, not the HTTPS API.
+print_enrollment_command() {
+    local derivative=$1 kind=$2 name=$3 destination
+    if server_role; then
+        destination="$STATE/enrollment.pub"
+    else
+        destination="/root/rollcall-enrollment-$derivative.pub"
+        printf 'Independently verify the client identity and copy only %s/enrollment.pub to %s on the repository.\n' "$STATE" "$destination"
+    fi
+    printf 'Run on the repository:\n'
+    printf 'sudo %q enroll --machine-derivative %q --public-key %q --kind %q --hostname=%q --json\n' \
+        "$OPT/bin/rollcall-admin" "$derivative" "$destination" "$kind" "$name"
+}
+ssh_enrollment() {
+    local derivative=$1 kind=$2 name=$3 login=$4 remote
+    # Values interpolated into the remote POSIX shell are strictly allowlisted.
+    [[ $derivative =~ ^[0-9a-f]{64}$ && $kind =~ ^(ssh_host|dedicated)$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
+        die "Invalid SSH enrollment metadata; use manual enrollment."
+    [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "Invalid repository SSH account."
+    remote='umask 077; key=$(mktemp /tmp/rollcall-enrollment.XXXXXXXX) || exit 1; trap '\''rm -f "$key"'\'' EXIT; cat > "$key" || exit 1; '
+    remote+="sudo -n /opt/rollcall-test/bin/rollcall-admin enroll --machine-derivative $derivative --public-key \"\$key\" --kind $kind --hostname=$name --reason 'Initial host enrollment' --json"
+    timeout 75 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ForwardAgent=no -o ClearAllForwardings=yes -- "$login@$REPO_DNS" "$remote" < "$STATE/enrollment.pub"
+}
+automatic_enrollment() {
+    local derivative=$1 kind=$2 name=$3 login=${4-} result
+    # A lost acknowledgment may mean a committed enrollment. Do not issue a
+    # second automatic write on resume; the operator can supply its UUID.
+    save enrollment-attempted yes
+    if [[ -z $login ]]; then
+        result=$("$OPT/bin/rollcall-admin" enroll --machine-derivative "$derivative" \
+            --public-key "$STATE/enrollment.pub" --kind "$kind" --hostname="$name" --json) ||
+            { printf '%s\n' "$result"; die "Enrollment failed or outcome unknown. Check repository and resume with the assigned UUID."; }
+    else
+        result=$(ssh_enrollment "$derivative" "$kind" "$name" "$login") ||
+            { printf '%s\n' "$result"; die "SSH enrollment failed or outcome unknown. Check repository and use manual enrollment if no host was created."; }
+    fi
+    printf '%s\n' "$result"
+    HOST_ID=$(printf '%s\n' "$result" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); sys.exit(1) if r["ok"] is not True else print(r["result"]["host_id"])') ||
+        die "Cannot read enrollment result. Check repository and resume with the assigned UUID."
+    uuid_valid "$HOST_ID" || die "Invalid returned host UUID. Check repository before retrying."
+    save host-id "$HOST_ID"
+    printf 'Enrolled host: %s\n' "$HOST_ID"
+}
+choose_enrollment() {
+    local derivative=$1 kind=$2 name=$3
+    if ! exists "$STATE/host-id"; then
+        print_enrollment_command "$derivative" "$kind" "$name"
+        if exists "$STATE/enrollment-attempted"; then
+            printf 'Previous automatic enrollment attempted. Verify repository state before repeating enrollment manually.\n'
+        elif server_role; then
+            if confirm "Confirm this host identity and enroll now using the local repository administrator interface?"; then
+                automatic_enrollment "$derivative" "$kind" "$name"
+                return
+            fi
+        elif confirm "Confirm this host identity and enroll now via SSH (requires trusted repository SSH host key, administrator SSH credentials and noninteractive sudo)?"; then
+            ask "Repository administrator SSH account"
+            local login=$REPLY
+            [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
+                die "Invalid SSH enrollment account or hostname; use manual enrollment."
+            automatic_enrollment "$derivative" "$kind" "$name" "$login"
+            return
+        fi
+    fi
+    read_choice host-id 'Assigned host UUID (leave empty to pause until enrollment)' ''
+    if [[ -z $REPLY ]]; then
+        printf 'Client prepared; no reporter started. Rerun this installer after enrollment.\n'
+        CLIENT_PAUSED=1
+        return 0
+    fi
+    uuid_valid "$REPLY" || die "Invalid host UUID."
+    HOST_ID=$REPLY; save host-id "$HOST_ID"
+}
 client_prepare() {
     client_ca
     smoke
@@ -867,15 +941,7 @@ client_prepare() {
     printf 'Derived machine ID for enrollment: %s\n' "$derivative"
     printf 'Enrollment information (private): %s/enrollment.json\nVerified public key: %s/enrollment.pub\nKey kind: %s\n' "$STATE" "$STATE" "$kind"
     ssh-keygen -lf "$STATE/enrollment.pub"
-    printf 'On repository, run rollcall-admin enroll with independently verified derived machine ID and PUBLIC key.\n'
-    read_choice host-id 'Assigned host UUID (leave empty to pause until enrollment)' ''
-    if [[ -z $REPLY ]]; then
-        printf 'Client prepared; no reporter started. Rerun this installer after enrollment.\n'
-        CLIENT_PAUSED=1
-        return 0
-    fi
-    uuid_valid "$REPLY" || die "Invalid host UUID."
-    HOST_ID=$REPLY; save host-id "$HOST_ID"
+    choose_enrollment "$derivative" "$kind" "$(hostname)"
 }
 client_files() {
     write_file /etc/rollcall-test/client.conf 0600 <<CONF

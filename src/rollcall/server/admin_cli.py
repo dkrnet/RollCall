@@ -29,21 +29,24 @@ def public_key(path):
 
 def _parser():
     parser, sub = parser_for("rollcall-admin", RUNTIME_DIRECTORY / LOCAL_SOCKET)
-    def command(name, *, host=True, write=True):
+    def command(name, *, host=True, write=True, optional_reason=False):
         p = sub.add_parser(name)
         if host:
             p.add_argument("--host", required=True,type=host_uuid)
         if write:
-            p.add_argument("--reason",required=True)
+            p.add_argument("--reason",required=not optional_reason,
+                           help="Audit reason (default for routine enrollment: Initial host enrollment)"
+                           if optional_reason else "Required administrative audit reason")
         p.add_argument("--json",dest="as_json",action="store_true")
         return p
-    enroll = command("enroll",host=False)
+    enroll = command("enroll",host=False,optional_reason=True)
     enroll.add_argument("--machine-derivative",required=True)
     enroll.add_argument("--hostname")
     enroll.add_argument("--fqdn")
     enroll.add_argument("--ip",action="append",default=[])
     enroll.add_argument("--mac",action="append",default=[])
-    enroll.add_argument("--confirm-duplicate-machine",action="store_true")
+    enroll.add_argument("--confirm-duplicate-machine",action="store_true",
+                        help="Confirm independently verified separate identity; requires explicit --reason")
     rotate = command("rotate")
     for p in (enroll,rotate):
         p.add_argument("--public-key",type=Path,required=True)
@@ -74,7 +77,12 @@ def _request(args):
     command = args.command
     if command == "enrollment-status":
         return "enrollment_status", {"host_id":args.host}
-    reason = identifier(args.reason)
+    if command == "enroll" and args.reason is None:
+        if args.confirm_duplicate_machine:
+            raise ValueError("Duplicate machine enrollment requires an explicit reason")
+        reason = "Initial host enrollment"
+    else:
+        reason = identifier(args.reason)
     body = {"reason":reason}
     if command == "enroll":
         attrs = HostAttributes(args.hostname,args.fqdn,tuple(
