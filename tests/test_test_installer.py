@@ -178,6 +178,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("SocketGroup=rollcall-test-local", admin)
             self.assertNotIn("SocketGroup=rollcall-test-proxy", admin)
             apache = (base / "etc/httpd/conf.d/rollcall-test.conf").read_text()
+            self.assertIn("IncludeOptional conf.modules.d/*.conf\nTypesConfig /etc/mime.types\n", apache)
             self.assertIn("Listen 192.0.2.10:9000 https", apache)
             self.assertIn("<VirtualHost 192.0.2.10:9000>", apache)
             directives = [line.strip() for line in apache.splitlines()
@@ -299,6 +300,7 @@ class TestTemporaryInstaller(unittest.TestCase):
         self.assertIn("Required RPMs: python3 python3-cryptography", result.stdout)
         self.assertIn("Missing RPMs: python3 python3-cryptography", result.stdout)
         self.assertIn("sudo dnf install python3 python3-cryptography", result.stdout)
+        self.assertIn("httpd mod_ssl python3-mod_wsgi audit mailcap", result.stdout)
         self.assertNotIn("unexpected-dnf", result.stdout)
 
     def test_server_port_menu_lists_only_unused_authorized_ports(self):

@@ -445,7 +445,7 @@ preflight() {
 }
 packages() {
     local pkgs=("$PY_RPM" "$CRYPTO" systemd-libs iproute openssl curl openssh-clients policycoreutils-python-utils)
-    if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit); fi
+    if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit mailcap); fi
     local missing=() pkg
     for pkg in "${pkgs[@]}"; do rpm -q "$pkg" >/dev/null || missing+=("$pkg"); done
     if (( ${#missing[@]} )); then
@@ -464,6 +464,9 @@ packages() {
             die "Apache became active; no RPM transaction attempted."
         fi
         dnf --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
+    fi
+    if server_role; then
+        [[ -r /etc/mime.types ]] || die "Missing /etc/mime.types; verify the mailcap RPM."
     fi
     "$PY" -c 'import cryptography, sqlite3, ssl, ctypes; ctypes.CDLL("libsystemd.so.0"); assert sqlite3.sqlite_version_info >= (3,24,0)'
 }
@@ -624,6 +627,7 @@ PYTHON
 <IfDefine ROLLCALL_TEST_STANDALONE>
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
+TypesConfig /etc/mime.types
 Listen $REPO_IP:$REPO_PORT https
 ServerName $REPO_DNS
 User apache

@@ -279,8 +279,9 @@ run a package transaction against an active Apache workload for this test:
 rpm -qa | grep -E '(^|-)mod_wsgi' || :
 systemctl is-active httpd.service || :
 ss -ltn
-"${DNF[@]}" install httpd mod_ssl "$WSGI_RPM" audit
-rpm -q httpd mod_ssl "$WSGI_RPM" selinux-policy-targeted
+"${DNF[@]}" install httpd mod_ssl "$WSGI_RPM" audit mailcap
+rpm -q httpd mod_ssl "$WSGI_RPM" mailcap selinux-policy-targeted
+test -r /etc/mime.types
 rpm -ql "$WSGI_RPM" | grep -E 'conf(\.modules)?\.d|mod_wsgi\.so'
 ```
 
@@ -626,6 +627,7 @@ cat > /etc/httpd/conf.d/rollcall-test.conf <<CONF
 <IfDefine ROLLCALL_TEST_STANDALONE>
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
+TypesConfig /etc/mime.types
 Listen $REPO_IP:$REPO_PORT https
 ServerName $REPO_DNS
 User apache
@@ -698,6 +700,11 @@ CONF
 chmod 0644 /etc/httpd/conf.d/rollcall-test.conf
 restorecon -v /etc/httpd/conf.d/rollcall-test.conf
 ```
+
+The explicit `TypesConfig /etc/mime.types` directive uses the MIME
+table provided by the distribution mailcap package instead of the Apache
+upstream relative default `conf/mime.types`. The isolated configuration
+does not load the standard httpd.conf.
 
 Use a stricter site TLS protocol restriction if applicable; never broaden
 site crypto policy. The module files loaded from `conf.modules.d` must
