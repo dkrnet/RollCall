@@ -14,8 +14,8 @@ UNITS=/etc/systemd/system
 CA=$ETC/ca.pem
 CRT=/etc/pki/tls/certs/rollcall-test.crt
 TLSKEY=/etc/pki/tls/private/rollcall-test.key
-APACHE=/etc/httpd/conf.d/rollcall-test.conf
-LEGACY_APACHE=/etc/httpd/conf/rollcall-test.conf
+APACHE=/etc/httpd/conf/rollcall-test.conf
+GUARDED_APACHE=/etc/httpd/conf.d/rollcall-test.conf
 HTTPD_RUNTIME=/run/rollcall-test-httpd
 HTTPD_TMPFILES=/etc/tmpfiles.d/rollcall-test-httpd.conf
 SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -252,43 +252,52 @@ check_marker() {
     [[ $(stat -c '%a' "$STATE") == 700 && $(saved format) == rollcall-test-installer-v1 ]] ||
         die "Unrecognized installer state. No changes made."
 }
-# The original installer used conf/, not conf.d/. Never adopt a config
-# at the new path that might belong to the site's standard Apache instance.
+# The standalone Apache config is deliberately outside the standard
+# conf.d include glob. Older test deployments can be removed by this script.
 check_apache_layout() {
     if exists "$STATE/apache-layout"; then
-        [[ $(saved apache-layout) == conf.d-guarded-v1 ]] || die "Unknown Apache config layout."
+        case "$(saved apache-layout)" in
+            conf-standalone-v2) ;;
+            conf.d-guarded-v1) die "Earlier conf.d deployment detected. Run this installer with --uninstall before redeploying." ;;
+            *) die "Unknown Apache config layout." ;;
+        esac
     else
-        if exists "$LEGACY_APACHE"; then
-            die "Earlier conf/ deployment detected. Run this installer with --uninstall before redeploying."
+        if exists "$APACHE" || exists "$GUARDED_APACHE"; then
+            die "Earlier or existing Apache test config detected. Run --uninstall before redeploying."
         fi
-        absent "$APACHE"
         absent "$HTTPD_TMPFILES"
     fi
 }
 prepare_apache_layout() {
     check_apache_layout
-    save apache-layout conf.d-guarded-v1
+    save apache-layout conf-standalone-v2
 }
-# The original server installer reserved conf/ and did not reserve the new
-# conf.d and HTTP tmpfiles paths. Use its original cleanup scope automatically;
-# newer deployments record their layout before writing either new file.
+# Three installer layouts exist: original conf/ (no marker or HTTP tmpfiles),
+# guarded conf.d/ (with marker and tmpfiles), and current standalone conf/.
+# Only archive the config and tmpfiles location reserved by that deployment.
 select_uninstall_apache_layout() {
-    local path
+    local path layout=original-conf
     local selected=()
-    if exists "$STATE/apache-layout"; then
-        [[ $(saved apache-layout) == conf.d-guarded-v1 ]] || die "Unknown Apache config layout."
-        return
-    fi
+    if exists "$STATE/apache-layout"; then layout=$(saved apache-layout); fi
+    case "$layout" in
+        conf-standalone-v2) return ;;
+        conf.d-guarded-v1|original-conf) ;;
+        *) die "Unknown Apache config layout." ;;
+    esac
     printf 'Cleaning up the earlier Apache configuration layout.\n'
     for path in "${PATHS[@]}"; do
         case "$path" in
             "$APACHE")
-                # An earlier installer could only write this file after its
-                # source-hash marker. An interrupted first-run preflight is
-                # not evidence that a pre-existing config belongs to us.
-                if exists "$STATE/source-hash"; then selected+=("$LEGACY_APACHE"); fi
+                if [[ $layout == conf.d-guarded-v1 ]]; then
+                    selected+=("$GUARDED_APACHE")
+                elif exists "$STATE/source-hash"; then
+                    # The original installer wrote this file after source install.
+                    selected+=("$APACHE")
+                fi
                 ;;
-            "$HTTPD_TMPFILES") ;; # never reserved by the earlier installer
+            "$HTTPD_TMPFILES")
+                if [[ $layout == conf.d-guarded-v1 ]]; then selected+=("$path"); fi
+                ;;
             *) selected+=("$path") ;;
         esac
     done
@@ -445,7 +454,7 @@ preflight() {
 }
 packages() {
     local pkgs=("$PY_RPM" "$CRYPTO" systemd-libs iproute openssl curl openssh-clients policycoreutils-python-utils)
-    if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit); fi
+    if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit mailcap); fi
     local missing=() pkg
     for pkg in "${pkgs[@]}"; do rpm -q "$pkg" >/dev/null || missing+=("$pkg"); done
     if (( ${#missing[@]} )); then
@@ -464,6 +473,9 @@ packages() {
             die "Apache became active; no RPM transaction attempted."
         fi
         dnf --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
+    fi
+    if server_role; then
+        [[ -r /etc/mime.types ]] || die "Missing /etc/mime.types; verify the mailcap RPM."
     fi
     "$PY" -c 'import cryptography, sqlite3, ssl, ctypes; ctypes.CDLL("libsystemd.so.0"); assert sqlite3.sqlite_version_info >= (3,24,0)'
 }
@@ -619,11 +631,10 @@ from rollcall.server.wsgi import create_application
 application = create_application("/run/rollcall-test/https-proxy.sock", listener_uid=0)
 PYTHON
     write_file "$APACHE" 0644 <<CONF
-# Only the separate RollCall httpd invocation defines this flag.
-# Normal Apache includes conf.d/*.conf but must ignore this entire block.
-<IfDefine ROLLCALL_TEST_STANDALONE>
+# Standalone configuration loaded only by the dedicated RollCall service.
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
+TypesConfig /etc/mime.types
 Listen $REPO_IP:$REPO_PORT https
 ServerName $REPO_DNS
 User apache
@@ -691,7 +702,6 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
         Require all granted
     </Directory>
 </VirtualHost>
-</IfDefine>
 CONF
     write_file "$HTTPD_TMPFILES" 0644 <<'CONF'
 d /run/rollcall-test-httpd 0755 root root -
@@ -709,8 +719,8 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-test-httpd
 ExecStartPre=/usr/sbin/restorecon /run/rollcall-test/https-proxy.sock
-ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
-ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
+ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
