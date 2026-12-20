@@ -1,10 +1,9 @@
 # RollCall — manual deployment and end-to-end tests (RHEL 8 and 9)
 
-**Scope:** Phase 8 source checkout (PR #36), before RPM packaging and PAM
-integration. Use disposable, isolated test hosts and approved air-gap transfer
+**Scope:** Phase 8/9 source checkout, before RPM packaging; optional PAM integration candidate. Use disposable, isolated test hosts and approved air-gap transfer
 procedures. This guide is a proposed test configuration, not an installed
 production configuration or a claim of successful live RHEL validation.
-Keep SELinux enforcing, the site's cryptographic policy, SSH and PAM unchanged.
+Keep SELinux enforcing and the site's cryptographic policy and SSH unchanged. PAM is unchanged unless explicitly testing the Phase 9 opt-in below.
 Do not use an existing production Apache server, repository database, or host
 credentials belonging to another machine. Phase 10 must still deliver and
 validate the supported RPMs, units, Apache and SELinux policy.
@@ -215,6 +214,81 @@ pre-existing trust files.
    The services are started but not enabled for automatic boot startup;
    follow the explicit reboot test instructions when needed.
 
+### Phase 9 — optional PAM login-notification testing
+
+On a disposable RHEL 8.10 or RHEL 9 client (or combined repository/client),
+use the reviewed current source. Keep an independent root console or recovery
+session available throughout the test. Normal installation still does **not**
+modify PAM. To test login notifications, use:
+
+```bash
+sudo bash scripts/install-test.sh --pam-test
+```
+
+For a remote client, the streamlined enrollment workflow is unchanged:
+
+```bash
+sudo bash scripts/install-test.sh --client-repository repository.example.test --pam-test
+```
+
+Add `--port PORT` if needed. Uninstall an earlier source-test deployment before
+installing this revision (source integrity is pinned; RPMs remain installed).
+The opt-in adds vendor gcc, make and pam-devel, and gtk3 only when a supported
+graphical service exists. Existing active Apache still prevents an automatic
+RPM transaction. The installer detects existing login, sshd, gdm-password
+and xrdp-sesman (or xrdp if xrdp-sesman is absent) service files; it never
+creates missing PAM service files or changes shared authselect stacks.
+Review the listed service stacks and confirm only if the proposed optional
+session entry is after normal session initialization including pam_systemd.
+The installer retains original copies under /var/lib/rollcall-test-install,
+installs the distinctly named pam_rollcall_test.so in the vendor PAM library
+directory, a terminal profile fragment in /etc/profile.d/rollcall-test.sh,
+and (if applicable) /etc/xdg/autostart/rollcall-test.desktop. The module and
+hooks are registered with active fapolicyd alongside the launchers. Standard
+SELinux file labels are applied; no speculative policy allowances are added.
+After enrollment and reporter listener readiness, a separate confirmation
+enables the entries. There is no restart of SSH, GDM or XRDP. A declined
+activation or paused enrollment leaves stacks untouched. Rerun the same
+installer to resume.
+
+Repeat the following on each RHEL version, with another test client or
+repository reporting known sessions for the same user. Keep identifiers and
+session contents on the air-gapped hosts.
+
+| Test | Action | Expected |
+|---|---|---|
+| Terminal SSH | Log in interactively over SSH with a PTY | Own known sessions or explicit unavailable notice; normal prompt |
+| Console | Log in at a text console | Same as SSH; no repeated notice in a subshell |
+| Noninteractive | Run `ssh HOST true`, SCP and SFTP | No RollCall output or corrupted transfers |
+| GDM | Fresh graphical login (Wayland and X11 if available) | Own-session dialog, nonmodal by default; desktop usable |
+| XRDP | Fresh login; disconnect/reconnect to same desktop | Own-session dialog on new login, no repeated consumed notice on reconnect |
+| Isolation | Log in as a second user; use same user on separate hosts | Only exact matching username/UID sessions, no other user's records |
+| Failure | Stop test reporter, try each login/logout, then restart | Normal login/logout still works, unavailable or no notice; no false termination |
+| Timing | Compare several fresh logins with/without reporter, including an unavailable repository | Default RollCall terminal active-wait budget 2 s; no wait for GUI dismissal |
+| Modality | Set `dialog_modal = true` in the installed client INI; restart test reporter, fresh GUI login | Modal hint without blocking PAM or desktop startup |
+| Cleanup | Restore modality false; run `--uninstall` | Original PAM behavior; module, hooks and installer trust removed; all RPMs retained |
+
+Check service and listener readiness before logging in:
+
+```bash
+sudo systemctl status rollcall-test-client.service
+sudo ls -l /run/rollcall-test/pam-{hint,login,notice}.sock
+sudo journalctl -u rollcall-test-client.service -b --no-pager
+```
+
+For failure after a fresh login, inspect local SELinux denials with
+`sudo ausearch -m AVC,USER_AVC -ts recent` and, if applicable, the local
+fapolicyd audit log. Do not disable enforcement or install broad allow rules.
+Record the OS release, login type, whether the notice appeared, whether
+login succeeded, approximate additional delay, and whether there is a
+RollCall-related denial (source/target **types** and denied permission only).
+Do not export session lists, tokens, UID, username, IP, audit paths or
+unredacted logs. A missing graphical dialog **is** a delivery test failure:
+GNOME's shared user manager may not inherit the PAM token or belong to the
+new session; XRDP may establish its session type after PAM. Do not weaken
+identity checks or use a different session as a fallback. If confirmation
+is needed, report these minimal outcomes rather than a wall of JSON.
+
 ### Resume and uninstall
 
 Rerunning the installer with the **same source, role and port** resumes completed
@@ -239,6 +313,8 @@ host in one operation). Run from the current extracted source (either layout is 
 ```bash
 sudo bash scripts/install-test.sh --uninstall
 ```
+
+For an opt-in PAM deployment, uninstall first removes its exact optional service entries, preserving later unrelated site edits, and archives its recorded module and hooks. If a managed entry was modified or manually added elsewhere, remove that test entry and rerun uninstall before the module is removed. Original service files are retained in the private archive for recovery.
 
 **No RPMs are uninstalled** — neither pre-existing packages nor packages
 installed by this test utility. Uninstall stops the installer-owned test
@@ -1194,7 +1270,7 @@ increase as first remedy.
 
 Start commands are runtime only. Do not enable automatic startup on a
 normal host. Reboot test §6.7 contains the explicit test-only enable/disable
-steps. **No PAM stack modifications or login notification tests yet.**
+steps. **For PAM and login notification tests, use the separate Phase 9 opt-in checklist above.**
 The reporter observes existing OS sessions asynchronously.
 
 ## 6. End-to-end test checklist (repeat on both RHEL client versions)
