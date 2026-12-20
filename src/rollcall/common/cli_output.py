@@ -37,9 +37,19 @@ def idle(row, now):
     return "yes (%ds)" % ((now - row.idle_since_us) // 1_000_000)
 
 
+def _column_widths(headers, rows):
+    return [max(len(header), *(len(row[i]) for row in rows)) if rows else len(header)
+            for i, header in enumerate(headers)]
+
+
+def _table_width(headers, rows):
+    # Escaped cells are ASCII. Every heading and row participates in the
+    # alignment, including the longest final column and inter-column spaces.
+    return sum(_column_widths(headers, rows)) + 2 * (len(headers) - 1)
+
+
 def _table(headers, rows, width, out, *, verbose=False):
-    widths = [max(len(header), *(len(row[i]) for row in rows)) if rows else len(header)
-              for i, header in enumerate(headers)]
+    widths = _column_widths(headers, rows)
     if not verbose or sum(widths) + 2*(len(widths)-1) <= width:
         for row in [headers, *rows]:
             print("  ".join(value.ljust(n) for value,n in zip(row,widths)).rstrip(), file=out)
@@ -82,20 +92,33 @@ def validate_view(value):
     return hosts, sessions
 
 
-def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_cell=None):
+def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_cell=None,
+                include_origin=None, originless_out=None):
+    """Render a view; return the full compact table width for a session listing.
+
+    include_origin=None adapts to width; callers preparing terminal notice
+    variants can explicitly request either layout and render the originless
+    variant into a second stream from the same prepared rows. Verbose is never
+    reduced.
+    """
+    def emit(line):
+        print(line, file=out)
+        if originless_out is not None:
+            print(line, file=originless_out)
+
     hosts, sessions = validate_view(value)
     labels = {key: host["hostname"] or host["fqdn"] or key for key, host in hosts.items()}
     duplicates = Counter(labels.values())
     labels = {key: label + " [" + key + "]" if duplicates[label] > 1 else label
               for key,label in labels.items()}
     session_ids = Counter((row.key.host_id,row.key.session_id) for row,_ in sessions)
-    width = width if width is not None else shutil.get_terminal_size((100, 24)).columns
-    print(f"Coverage: {value['coverage']} ({value['scope'].replace('_',' ')}); last-known data as of {timestamp(value['as_of_us'])}", file=out)
+    width = width if width is not None else shutil.get_terminal_size((80, 24)).columns
+    emit(f"Coverage: {value['coverage']} ({value['scope'].replace('_',' ')}); last-known data as of {timestamp(value['as_of_us'])}")
     if command == "list":
         if not sessions:
-            print("No known matching sessions.", file=out)
+            emit("No known matching sessions.")
             return
-        headers = ("HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
+        headers = ("HOST","SID","USER","SERVICE","IDLE","FRESH","ORIGIN","TTY/DISP")
         if verbose:
             headers = ("HOST","SESSION","USER","UID","SERVICE","STATE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
         rows = []
@@ -123,11 +146,22 @@ def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_
                     return cell[:max_cell-3] + "..."
                 cells = tuple(map(compact, cells))
             rows.append(cells)
+        full_width = _table_width(headers, rows)
+        omit = not verbose and (include_origin is False or
+                                (include_origin is None and full_width > width))
+        if omit or originless_out is not None:
+            index = headers.index("ORIGIN")
+            narrow_headers = headers[:index] + headers[index+1:]
+            narrow_rows = [row[:index] + row[index+1:] for row in rows]
+            if originless_out is not None:
+                _table(narrow_headers, narrow_rows, width, originless_out)
+            if omit:
+                headers, rows = narrow_headers, narrow_rows
         _table(headers, rows, width, out, verbose=verbose)
         if shortened:
-            print("Long fields shortened; use rollcall list for full values.", file=out)
+            emit("Long fields shortened; use rollcall list for full values.")
         if max_rows is not None and len(sessions) > max_rows:
-            print(f"{len(sessions)-max_rows} more known sessions; use rollcall list.", file=out)
+            emit(f"{len(sessions)-max_rows} more known sessions; use rollcall list.")
         if verbose:
             for row, freshness in sessions[:max_rows]:
                 print(f"Session key: {safe(row.key.host_id)}/{safe(row.key.boot_id)}/{safe(row.key.session_id)}", file=out)
@@ -140,6 +174,7 @@ def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_
                           ("Repository receipt",timestamp(row.received_us)),("Freshness",freshness))
                 for name,v in fields:
                     print(textwrap.fill(f"  {name}: {safe(v)}", width=max(20,width), subsequent_indent="    "), file=out)
+        return full_width
     else:
         if not hosts:
             print("No visible matching hosts; reporting status is not established by this result.", file=out)
