@@ -177,18 +177,19 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("FileDescriptorName=local", admin)
             self.assertIn("SocketGroup=rollcall-test-local", admin)
             self.assertNotIn("SocketGroup=rollcall-test-proxy", admin)
-            apache = (base / "etc/httpd/conf.d/rollcall-test.conf").read_text()
+            apache = (base / "etc/httpd/conf/rollcall-test.conf").read_text()
             self.assertIn("IncludeOptional conf.modules.d/*.conf\nTypesConfig /etc/mime.types\n", apache)
             self.assertIn("Listen 192.0.2.10:9000 https", apache)
             self.assertIn("<VirtualHost 192.0.2.10:9000>", apache)
             directives = [line.strip() for line in apache.splitlines()
                           if line.strip() and not line.lstrip().startswith("#")]
-            self.assertEqual(directives[0], "<IfDefine ROLLCALL_TEST_STANDALONE>")
-            self.assertEqual(directives[-1], "</IfDefine>")
-            self.assertEqual(apache.count("<IfDefine ROLLCALL_TEST_STANDALONE>"), 1)
+            self.assertEqual(directives[0], 'ServerRoot "/etc/httpd"')
+            self.assertEqual(directives[-1], "</VirtualHost>")
+            self.assertNotIn("<IfDefine", apache)
+            self.assertFalse((base / "etc/httpd/conf.d/rollcall-test.conf").exists())
             unit = (units / "rollcall-test-httpd.service").read_text()
-            self.assertIn("ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf", unit)
-            self.assertIn("ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf", unit)
+            self.assertIn("ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf", unit)
+            self.assertIn("ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf", unit)
             self.assertIn("RuntimeDirectoryPreserve=yes", unit)
             self.assertEqual((base / "etc/tmpfiles.d/rollcall-test-httpd.conf").read_text(),
                              "d /run/rollcall-test-httpd 0755 root root -\n")
@@ -374,7 +375,7 @@ class TestTemporaryInstaller(unittest.TestCase):
                 result = shell(r'''
                     STATE="$1"
                     APACHE="$1/new"
-                    LEGACY_APACHE="$1/old"
+                    GUARDED_APACHE="$1/old"
                 HTTPD_TMPFILES="$1/httpd-tmpfiles"
                     saved() { cat "$STATE/$1"; }
                     save() { printf '%s\n' "$2" > "$STATE/$1"; }
@@ -389,7 +390,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             result = shell(r'''
                 STATE="$1"
                 APACHE="$1/new"
-                LEGACY_APACHE="$1/old"
+                GUARDED_APACHE="$1/old"
                 HTTPD_TMPFILES="$1/httpd-tmpfiles"
                 saved() { cat "$STATE/$1"; }
                 save() { printf '%s\n' "$2" > "$STATE/$1"; }
@@ -397,7 +398,7 @@ class TestTemporaryInstaller(unittest.TestCase):
                 printf 'installer-owned config\n' > "$APACHE"
                 prepare_apache_layout
                 check_apache_layout
-                [[ $(saved apache-layout) == conf.d-guarded-v1 ]]
+                [[ $(saved apache-layout) == conf-standalone-v2 ]]
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -435,8 +436,8 @@ class TestTemporaryInstaller(unittest.TestCase):
                 (base / name).write_text(value)
             result = shell(r'''
                 STATE="$1/state"
-                APACHE="$1/new.conf"
-                LEGACY_APACHE="$1/legacy.conf"
+                APACHE="$1/legacy.conf"
+                GUARDED_APACHE="$1/new.conf"
                 HTTPD_TMPFILES="$1/httpd-tmpfiles.conf"
                 PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/test-config")
                 GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
@@ -465,17 +466,57 @@ class TestTemporaryInstaller(unittest.TestCase):
             result = shell(r'''
                 STATE="$1"
                 APACHE="$1/new"
-                LEGACY_APACHE="$1/old"
+                GUARDED_APACHE="$1/old"
                 HTTPD_TMPFILES="$1/httpd-tmpfiles"
                 saved() { cat "$STATE/$1"; }
                 PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/common")
                 # Marker but no source installed: don't assume old config owned.
                 select_uninstall_apache_layout
                 [[ "${PATHS[*]}" == "$1/common" ]]
-                # New layout retains its own config and dedicated tmpfiles.
+                # Guarded layout keeps its distinct config and dedicated tmpfiles.
                 printf 'conf.d-guarded-v1\n' > "$STATE/apache-layout"
+                PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/common")
+                select_uninstall_apache_layout
+                [[ "${PATHS[*]}" == "$GUARDED_APACHE $HTTPD_TMPFILES $1/common" ]]
+                # Current standalone layout retains its own config and tmpfiles.
+                printf 'conf-standalone-v2\n' > "$STATE/apache-layout"
                 PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/common")
                 select_uninstall_apache_layout
                 [[ "${PATHS[*]}" == "$APACHE $HTTPD_TMPFILES $1/common" ]]
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_uninstall_guarded_layout_preserves_standalone_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "state").mkdir()
+            (base / "state" / "role").write_text("both\n")
+            (base / "state" / "apache-layout").write_text("conf.d-guarded-v1\n")
+            (base / "standalone.conf").write_text("unowned standalone")
+            (base / "guarded.conf").write_text("guarded RollCall")
+            (base / "httpd-tmpfiles.conf").write_text("test tmpfiles")
+            result = shell(r'''
+                STATE="$1/state"
+                APACHE="$1/standalone.conf"
+                GUARDED_APACHE="$1/guarded.conf"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles.conf"
+                PATHS=("$APACHE" "$HTTPD_TMPFILES")
+                GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
+                check_marker() { :; }
+                confirm() { :; }
+                saved() { cat "$STATE/$1"; }
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                mktemp() { command mktemp -d "$BASE/archive.XXXXXXXX"; }
+                systemctl() { :; }
+                dnf() { exit 90; }
+                rpm() { exit 91; }
+                BASE="$1"
+                uninstall
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((base / "standalone.conf").read_text(), "unowned standalone")
+            self.assertFalse((base / "guarded.conf").exists())
+            self.assertFalse((base / "httpd-tmpfiles.conf").exists())
+            archive = next(base.glob("archive.*"))
+            self.assertEqual((archive / str(base).lstrip("/") / "guarded.conf").read_text(),
+                             "guarded RollCall")

@@ -137,11 +137,12 @@ names before creating its ownership marker, it stops rather than adopting
 an earlier installation. A failed or interrupted identity/SELinux creation
 whose ownership cannot be confirmed also stops for manual review. Do not
 delete the marker to bypass such a guard. If an earlier repository
-installation used `/etc/httpd/conf/rollcall-test.conf`, run the **current**
-installer with `--uninstall` before redeploying. It automatically selects
-the earlier or current Apache layout from the installer state, archives
-the corresponding test configuration, and leaves unrelated Apache files
-untouched. No older script or source archive is necessary.
+installation used the earlier guarded `/etc/httpd/conf.d/rollcall-test.conf`
+or original standalone config, run the **current** installer with
+`--uninstall` before redeploying. It automatically selects the earlier
+or current Apache layout from installer state, archives the corresponding
+test configuration, and leaves unrelated Apache files untouched. No older
+script or source archive is necessary.
 
 When done, first stop/uninstall clients, then the repository (or a combined
 host in one operation). Run from the current extracted source (either layout is supported):
@@ -606,12 +607,11 @@ wildcard/dual-stack listeners. An established Apache service may coexist on
 a different nonconflicting endpoint if its compatible vendor modules are
 already installed and its configuration is left unchanged. Do not stop,
 reload or restart another Apache service to make room. The dedicated
-configuration is stored at `/etc/httpd/conf.d/rollcall-test.conf`. Standard
-Apache includes conf.d fragments, so the **entire** RollCall configuration
-is enclosed in `<IfDefine ROLLCALL_TEST_STANDALONE>`. Only the dedicated
-service and its diagnostic commands supply that flag; never define it
-for the site's default Apache service. Do not copy or append these
-standalone settings into the default virtual host configuration.
+configuration is stored at `/etc/httpd/conf/rollcall-test.conf`, outside
+the standard Apache conf.d include directory. Only the dedicated service
+and its diagnostic commands load it with `-f`. No conditional defines are
+needed. Do not copy or append these standalone settings into the default
+virtual host configuration.
 
 ```bash
 install -d -o root -g root -m 0755 /opt/rollcall-test/wsgi /opt/rollcall-test/empty-www
@@ -621,10 +621,8 @@ application = create_application("/run/rollcall-test/https-proxy.sock", listener
 PYTHON
 chmod 0644 /opt/rollcall-test/wsgi/rollcall.wsgi
 
-cat > /etc/httpd/conf.d/rollcall-test.conf <<CONF
-# Only the separate RollCall httpd invocation defines this flag.
-# Normal Apache includes conf.d/*.conf but must ignore this entire block.
-<IfDefine ROLLCALL_TEST_STANDALONE>
+cat > /etc/httpd/conf/rollcall-test.conf <<CONF
+# Standalone configuration loaded only by the dedicated RollCall service.
 ServerRoot "/etc/httpd"
 IncludeOptional conf.modules.d/*.conf
 TypesConfig /etc/mime.types
@@ -695,10 +693,9 @@ WSGISocketPrefix /run/rollcall-test-httpd/wsgi
         Require all granted
     </Directory>
 </VirtualHost>
-</IfDefine>
 CONF
-chmod 0644 /etc/httpd/conf.d/rollcall-test.conf
-restorecon -v /etc/httpd/conf.d/rollcall-test.conf
+chmod 0644 /etc/httpd/conf/rollcall-test.conf
+restorecon -v /etc/httpd/conf/rollcall-test.conf
 ```
 
 The explicit `TypesConfig /etc/mime.types` directive uses the MIME
@@ -781,8 +778,8 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-test-httpd
 ExecStartPre=/usr/sbin/restorecon /run/rollcall-test/https-proxy.sock
-ExecStartPre=/usr/sbin/httpd -t -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
-ExecStart=/usr/sbin/httpd -DFOREGROUND -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf
+ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall-test.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall-test.conf
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -794,7 +791,7 @@ systemd-analyze verify /etc/systemd/system/rollcall-test-httpd.service
 systemctl daemon-reload
 systemctl start rollcall-test-httpd.service
 systemctl status --no-pager rollcall-test-httpd.service
-/usr/sbin/httpd -M -D ROLLCALL_TEST_STANDALONE -f /etc/httpd/conf.d/rollcall-test.conf | grep -E 'mpm_|wsgi|ssl|reqtimeout'
+/usr/sbin/httpd -M -f /etc/httpd/conf/rollcall-test.conf | grep -E 'mpm_|wsgi|ssl|reqtimeout'
 ss -ltnp
 ps -eZ | grep -E 'httpd|rollcall|wsgi'
 ```
@@ -1477,9 +1474,8 @@ approved free port), and repeat those checks after installation, after a
 RollCall-only restart, and after uninstall. The existing site must remain
 reachable with the original service and configuration intact, while the
 RollCall HTTPS probe succeeds during deployment. Check the default
-Apache configuration with its normal flags (without
-`ROLLCALL_TEST_STANDALONE`): its configuration test and virtual host
-listing must not activate the guarded RollCall fragment. Do not restart
+Apache configuration with its normal flags: its configuration test and
+virtual host listing must not include the standalone RollCall configuration. Do not restart
 the existing service just to check it. A deliberately occupied
 selected endpoint must be refused even with the flag. Do not conduct this
 test against a production service.
@@ -1553,7 +1549,7 @@ actual expressions recorded, including any canonical prefix adjustment):
 semanage fcontext -d '/opt/rollcall-test(/.*)?'
 semanage fcontext -d '/var/run/rollcall-test-httpd(/.*)?'
 semanage fcontext -d '/var/run/rollcall-test/https-proxy\.sock'
-rm -f /etc/httpd/conf.d/rollcall-test.conf /etc/tmpfiles.d/rollcall-test-httpd.conf
+rm -f /etc/httpd/conf/rollcall-test.conf /etc/tmpfiles.d/rollcall-test-httpd.conf
 # Only after the dedicated service has stopped; do not remove other runtimes:
 rmdir /run/rollcall-test-httpd 2>/dev/null || :
 # Test-specific leaf only, never remove site CA or existing SSH material:
