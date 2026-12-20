@@ -58,7 +58,7 @@ is automatically retried after an uncertain response.
   --confirm-independent-verification (operator/provisioning must actually
   verify continuity). No OS termination or network enrollment API. The temporary test installer
   can offer explicitly confirmed enrollment using the same local CLI,
-  directly on the repository or via administrator SSH.
+  directly on the repository or via administrator SSH with interactive SSH/sudo or explicit batch authentication, and authorized direct execution without sudo.
 * Success exit 0; invalid CLI arguments exit 2; authentication/authorization
   denied exit 3; unavailable, timeout or uncertain remote result exit 4;
   rejected request exit 5. JSON success and error carry version 1 and

@@ -100,15 +100,32 @@ It is not the future RPM installer.
      and starts the reporter in the same run.
    - **Remote client:** confirm the SSH enrollment prompt if you have
      independently verified the client identity and the repository SSH
-     host key. Enter the repository administrator SSH account. This uses
-     the installer's existing root SSH credentials (or available agent)
-     in batch mode, with a previously verified repository host key in
-     known_hosts, and requires noninteractive `sudo -n` for the repository
-     admin CLI. The SSH account must have the necessary authorized access;
-     the installer does not change SSH configuration, sudo rules or keys.
-     Only the public key is streamed to a temporary private file on the
-     repository, removed when the command exits. Enrollment happens
-     through the same repository-local protected admin interface, not HTTPS.
+     host key. Enter the repository administrator SSH account and select
+     `sudo` (default) or `direct`. SSH and sudo can prompt normally for
+     passwords in the terminal; neither direct root SSH nor passwordless
+     sudo is required. If SSH asks to trust an unfamiliar repository host
+     key, compare its fingerprint with an independently verified copy
+     before accepting. The installer runs SSH as local root and uses its
+     existing SSH configuration/credentials (or available agent).
+     For direct enrollment without sudo, the repository account must be
+     root or a member of both `rollcall-test-enrollment` and
+     `rollcall-test-local` (start a new SSH login after group changes).
+     `rollcall-test-admins` is the separate session-administration role.
+     An account authorized through ordinary sudo may use the default
+     `sudo` selection instead. The installer does not change SSH
+     configuration, sudo rules or group membership.
+
+     To retain noninteractive SSH and sudo for an already configured
+     administrator account, pass `--batch-enrollment` to the interactive
+     installer. This requires a preverified SSH host key in known_hosts,
+     existing noninteractive SSH authentication and, if selecting sudo,
+     permission to run the repository CLI via `sudo -n`. The enrollment
+     operation times out after five minutes in interactive mode or 75
+     seconds in batch mode. The installer does not capture authentication
+     passwords or save a terminal transcript. Only the client's public key
+     is passed to the repository and decoded into a temporary private file,
+     removed when the remote command exits. Enrollment happens through
+     the same protected repository-local admin interface, not HTTPS.
      The UUID is saved and the reporter starts in the same run.
    - **Manual:** decline automatic enrollment and press Enter at the UUID
      prompt to pause without starting the reporter. The installer prints
@@ -122,7 +139,7 @@ It is not the future RPM installer.
      sudo /opt/rollcall-test/bin/rollcall-admin enroll \
        --machine-derivative DERIVED_MACHINE_ID \
        --public-key /path/to/verified-client.pub --kind ssh_host \
-       --hostname CLIENT_NAME --json
+       --hostname CLIENT_NAME --reason "Initial host enrollment" --json
      ```
 
    Routine enrollment defaults the audit reason to "Initial host enrollment";
@@ -130,8 +147,12 @@ It is not the future RPM installer.
    privileged changes still require an explicit reason. If automatic enrollment
    fails or the result is uncertain, check repository state before retrying:
    the installer records the attempt and will not automatically repeat it.
-   If no enrollment occurred, use the printed manual command; if it did,
-   use the existing assigned UUID (see §5.2).
+   It displays manual enrollment instructions only after automatic enrollment
+   is declined or fails. If no enrollment occurred, rerun the installer and
+   confirm that you verified the previous attempt did not create a host, or
+   use the manual command. If enrollment did occur, use the existing assigned
+   UUID (see §5.2). The printed manual command supplies a routine reason for
+   compatibility with older repository installations.
 
 5. For manual enrollment (or recovery of a committed enrollment), rerun
    `sudo bash scripts/install-test.sh` on the client or combined host

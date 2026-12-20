@@ -30,13 +30,15 @@ for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
+Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache] [--batch-enrollment]
        sudo bash scripts/install-test.sh --uninstall
   --port PORT              Repository HTTPS port (server prefers free 8443).
   --allow-existing-apache  Permit an active httpd.service without modifying,
                            stopping, restarting or upgrading it. All required
                            RPMs must already be present for this case.
-  Both options apply to installation/resume; the port is saved for later runs.
+  --batch-enrollment       Use noninteractive SSH and sudo for enrollment.
+  By default SSH enrollment allows interactive authentication.
+  Options apply to installation/resume; the port is saved for later runs.
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
   Choose repository server, client, or both. Offer local or administrator SSH
   enrollment; a client may instead pause for manual enrollment and later resume.
@@ -105,11 +107,13 @@ port_valid() {
 }
 parse_options() {
     ALLOW_EXISTING_APACHE=0
+    BATCH_ENROLLMENT=0
     REQUESTED_PORT=
     ACTION=install
     while (( $# )); do
         case "$1" in
             --allow-existing-apache) ALLOW_EXISTING_APACHE=1 ;;
+            --batch-enrollment) BATCH_ENROLLMENT=1 ;;
             --port)
                 [[ $# -ge 2 && -z $REQUESTED_PORT ]] || die "Specify --port PORT once."
                 port_valid "$2" || die "Invalid port; choose an integer 1–65535."
@@ -118,7 +122,7 @@ parse_options() {
                 [[ -z $REQUESTED_PORT ]] || die "Specify --port once."
                 REQUESTED_PORT=${1#*=}
                 port_valid "$REQUESTED_PORT" || die "Invalid port; choose an integer 1–65535." ;;
-            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && -z $REQUESTED_PORT ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
+            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
             -h|--help) ACTION=help; return ;;
             *) usage >&2; die "Unknown argument: $1" ;;
         esac
@@ -838,59 +842,138 @@ print_enrollment_command() {
         printf 'Independently verify the client identity and copy only %s/enrollment.pub to %s on the repository.\n' "$STATE" "$destination"
     fi
     printf 'Run on the repository:\n'
-    printf 'sudo %q enroll --machine-derivative %q --public-key %q --kind %q --hostname=%q --json\n' \
-        "$OPT/bin/rollcall-admin" "$derivative" "$destination" "$kind" "$name"
+    printf 'sudo %q enroll --machine-derivative %q --public-key %q --kind %q --hostname=%q --reason %q --json\n' \
+        "$OPT/bin/rollcall-admin" "$derivative" "$destination" "$kind" "$name" "Initial host enrollment"
+}
+# Relay terminal output immediately (including prompts without newlines),
+# retaining only the structured enrollment result, not an SSH/sudo transcript.
+relay_enrollment_result() {
+    "$PY" -c '
+import json, os, sys
+prefix = b"ROLLCALL_ENROLLMENT_RESULT="
+pending = b""
+discard = False
+results = 0
+with open(sys.argv[1], "wb") as output:
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        for index, part in enumerate(data.split(b"\n")):
+            if index:
+                if not discard and pending.startswith(prefix):
+                    value = pending[len(prefix):].rstrip(b"\r")
+                    try:
+                        result = json.loads(value)
+                        if isinstance(result, dict):
+                            results += 1
+                            if results == 1:
+                                output.write(value)
+                    except (ValueError, UnicodeError):
+                        pass
+                pending, discard = b"", False
+            if not discard:
+                pending += part
+                if len(pending) > 16384:
+                    pending, discard = b"", True
+sys.exit(0 if results == 1 else 1)
+' "$1"
 }
 ssh_enrollment() {
-    local derivative=$1 kind=$2 name=$3 login=$4 remote
+    local derivative=$1 kind=$2 name=$3 login=$4 method=$5 result_file=$6 remote encoded privilege
+    local -a ssh_options=(-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2
+                          -o ForwardAgent=no -o ClearAllForwardings=yes)
+    local deadline
     # Values interpolated into the remote POSIX shell are strictly allowlisted.
     [[ $derivative =~ ^[0-9a-f]{64}$ && $kind =~ ^(ssh_host|dedicated)$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
         die "Invalid SSH enrollment metadata; use manual enrollment."
     [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "Invalid repository SSH account."
-    remote='umask 077; key=$(mktemp /tmp/rollcall-enrollment.XXXXXXXX) || exit 1; trap '\''rm -f "$key"'\'' EXIT; cat > "$key" || exit 1; '
-    remote+="sudo -n /opt/rollcall-test/bin/rollcall-admin enroll --machine-derivative $derivative --public-key \"\$key\" --kind $kind --hostname=$name --reason 'Initial host enrollment' --json"
-    timeout 75 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
-        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ForwardAgent=no -o ClearAllForwardings=yes -- "$login@$REPO_DNS" "$remote" < "$STATE/enrollment.pub"
+    [[ -s $STATE/enrollment.pub && $(stat -c %s "$STATE/enrollment.pub") -le 65536 ]] ||
+        die "Missing or oversized enrollment public key."
+    encoded=$(base64 -w0 "$STATE/enrollment.pub") || return 1
+    [[ $encoded =~ ^[A-Za-z0-9+/=]+$ ]] || return 1
+    case $method in
+        sudo) privilege=sudo ;;
+        direct) privilege= ;;
+        *) die "Choose sudo or direct enrollment." ;;
+    esac
+    if (( ${BATCH_ENROLLMENT:-0} )); then
+        ssh_options+=(-T -n -o BatchMode=yes -o StrictHostKeyChecking=yes)
+        [[ -z $privilege ]] || privilege="sudo -n"
+        deadline=75
+    else
+        # BUGFIX: a remote PTY is necessary for interactive sudo. Do not
+        # consume the SSH stdin with key data, or hide its authentication prompts.
+        ssh_options+=(-tt -o BatchMode=no -o StrictHostKeyChecking=ask)
+        deadline=300
+        printf 'If SSH asks to trust a new host key, verify its fingerprint independently before accepting.\n'
+    fi
+    remote='umask 077; key=$(mktemp /tmp/rollcall-enrollment.XXXXXXXX) || exit 1; trap '\''rm -f "$key"'\'' EXIT; '
+    remote+="printf '%s' '$encoded' | base64 -d > \"\$key\" || exit 1; "
+    remote+="result=\$($privilege /opt/rollcall-test/bin/rollcall-admin enroll --machine-derivative $derivative --public-key \"\$key\" --kind $kind --hostname=$name --reason 'Initial host enrollment' --json); "
+    remote+='status=$?; printf "\nROLLCALL_ENROLLMENT_RESULT=%s\n" "$result"; exit "$status"'
+    timeout --foreground "$deadline" ssh "${ssh_options[@]}" -- "$login@$REPO_DNS" "$remote" |
+        relay_enrollment_result "$result_file"
 }
 automatic_enrollment() {
-    local derivative=$1 kind=$2 name=$3 login=${4-} result
-    # A lost acknowledgment may mean a committed enrollment. Do not issue a
-    # second automatic write on resume; the operator can supply its UUID.
-    save enrollment-attempted yes
+    local derivative=$1 kind=$2 name=$3 login=${4-} method=${5-sudo} result result_file
+    # A lost acknowledgment may mean a committed enrollment. Never
+    # automatically issue a second write on resume.
+    save enrollment-attempted yes || return 1
     if [[ -z $login ]]; then
         result=$("$OPT/bin/rollcall-admin" enroll --machine-derivative "$derivative" \
-            --public-key "$STATE/enrollment.pub" --kind "$kind" --hostname="$name" --json) ||
-            { printf '%s\n' "$result"; die "Enrollment failed or outcome unknown. Check repository and resume with the assigned UUID."; }
+            --public-key "$STATE/enrollment.pub" --kind "$kind" --hostname="$name" --reason "Initial host enrollment" --json) ||
+            { printf '%s\n' "$result"; return 1; }
+        printf '%s\n' "$result"
     else
-        result=$(ssh_enrollment "$derivative" "$kind" "$name" "$login") ||
-            { printf '%s\n' "$result"; die "SSH enrollment failed or outcome unknown. Check repository and use manual enrollment if no host was created."; }
+        result_file=$(mktemp "$STATE/.enrollment-result.XXXXXXXX") || return 1
+        if ssh_enrollment "$derivative" "$kind" "$name" "$login" "$method" "$result_file"; then
+            result=$(cat "$result_file") || { rm -f "$result_file"; return 1; }
+            rm -f "$result_file" || return 1
+        else
+            rm -f "$result_file"
+            return 1
+        fi
     fi
-    printf '%s\n' "$result"
     HOST_ID=$(printf '%s\n' "$result" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); sys.exit(1) if r["ok"] is not True else print(r["result"]["host_id"])') ||
-        die "Cannot read enrollment result. Check repository and resume with the assigned UUID."
-    uuid_valid "$HOST_ID" || die "Invalid returned host UUID. Check repository before retrying."
-    save host-id "$HOST_ID"
+        return 1
+    uuid_valid "$HOST_ID" || return 1
+    save host-id "$HOST_ID" || return 1
     printf 'Enrolled host: %s\n' "$HOST_ID"
 }
 choose_enrollment() {
-    local derivative=$1 kind=$2 name=$3
+    local derivative=$1 kind=$2 name=$3 retry_allowed=1 attempted=0
     if ! exists "$STATE/host-id"; then
-        print_enrollment_command "$derivative" "$kind" "$name"
         if exists "$STATE/enrollment-attempted"; then
-            printf 'Previous automatic enrollment attempted. Verify repository state before repeating enrollment manually.\n'
-        elif server_role; then
-            if confirm "Confirm this host identity and enroll now using the local repository administrator interface?"; then
-                automatic_enrollment "$derivative" "$kind" "$name"
-                return
+            printf 'Previous automatic enrollment attempted. Check repository host list for an existing enrollment.\n'
+            if ! confirm "Have you verified that the previous attempt did not create a host enrollment?"; then
+                retry_allowed=0
             fi
-        elif confirm "Confirm this host identity and enroll now via SSH (requires trusted repository SSH host key, administrator SSH credentials and noninteractive sudo)?"; then
-            ask "Repository administrator SSH account"
-            local login=$REPLY
-            [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
-                die "Invalid SSH enrollment account or hostname; use manual enrollment."
-            automatic_enrollment "$derivative" "$kind" "$name" "$login"
-            return
         fi
+        if (( retry_allowed )); then
+            if server_role; then
+                if confirm "Confirm this host identity and enroll now using the local repository administrator interface?"; then
+                    attempted=1
+                    if automatic_enrollment "$derivative" "$kind" "$name"; then return; fi
+                fi
+            elif confirm "Confirm this host identity and enroll now via administrator SSH?"; then
+                ask "Repository administrator SSH account"
+                local login=$REPLY
+                ask "Repository enrollment authorization (sudo/direct)" sudo
+                local method=$REPLY
+                [[ $method == sudo || $method == direct ]] || die "Choose sudo or direct enrollment."
+                [[ $login =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ && $name =~ ^[A-Za-z0-9._-]+$ ]] ||
+                    die "Invalid SSH enrollment account or hostname; use manual enrollment."
+                attempted=1
+                if automatic_enrollment "$derivative" "$kind" "$name" "$login" "$method"; then return; fi
+            fi
+        fi
+        if (( attempted )); then
+            printf 'Enrollment failed or outcome unknown. Verify repository state before manual enrollment or retry.\n' >&2
+        fi
+        print_enrollment_command "$derivative" "$kind" "$name"
     fi
     read_choice host-id 'Assigned host UUID (leave empty to pause until enrollment)' ''
     if [[ -z $REPLY ]]; then

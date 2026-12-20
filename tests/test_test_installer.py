@@ -5,6 +5,8 @@ No actual RPM transaction, services, SELinux changes, identities or /etc writes.
 Live RHEL acceptance remains separate.
 """
 from pathlib import Path
+import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -151,7 +153,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("--machine-derivative " + "0"*63 + "1", result.stdout)
             self.assertIn("--public-key /root/rollcall-enrollment-", result.stdout)
-            self.assertIn("--kind dedicated --hostname=client.example --json", result.stdout)
+            self.assertIn("--kind dedicated --hostname=client.example --reason", result.stdout)
 
     def test_combined_enrollment_saves_uuid_and_resume_never_enrolls_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,34 +180,102 @@ CLI
             self.assertIn("ssh_host", args)
             self.assertIn(str(Path(tmp)/"enrollment.pub"), args)
             self.assertTrue((Path(tmp)/"host-id").exists())
+            self.assertNotIn("Run on the repository:", result.stdout)
 
-    def test_remote_enrollment_uses_ssh_admin_and_only_public_key(self):
+    def test_remote_enrollment_uses_interactive_or_batch_ssh_and_direct_or_sudo(self):
+        for batch, method in ((0, "sudo"), (0, "direct"), (1, "sudo"), (1, "direct")):
+            with self.subTest(batch=batch, method=method), tempfile.TemporaryDirectory() as tmp:
+                result = shell(r'''
+                    STATE="$1"; PY="$2"; ROLE=client; REPO_DNS=repository.example.test
+                    BATCH_ENROLLMENT=$3; METHOD=$4
+                    printf 'fixture-public-key\n' > "$STATE/enrollment.pub"
+                    save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                    confirm() { [[ $* == *SSH* ]]; }
+                    ask() { if [[ $1 == *authorization* ]]; then REPLY=$METHOD; else REPLY=admin; fi; }
+                    timeout() {
+                        [[ $1 == --foreground ]] || exit 30
+                        if (( BATCH_ENROLLMENT )); then [[ $2 == 75 ]] || exit 30; else [[ $2 == 300 ]] || exit 30; fi
+                        shift 2; "$@"
+                    }
+                    fixture_admin() {
+                        [[ $1 == enroll && $2 == --machine-derivative && $4 == --public-key &&
+                           $6 == --kind && $7 == dedicated && $8 == --hostname=client.example ]] || exit 32
+                        [[ $(cat "$5") == fixture-public-key ]] || exit 33
+                        echo '{"ok":true,"result":{"host_id":"4f058d6c-6670-4505-a3d1-f4a2c408ef16"}}'
+                    }
+                    sudo() {
+                        [[ $METHOD == sudo ]] || exit 31
+                        if (( BATCH_ENROLLMENT )); then [[ $1 == -n ]] || exit 31; shift; fi
+                        [[ $1 == fixture_admin ]] || exit 31
+                        printf 'sudo password prompt (mock): ' >&2
+                        "$@"
+                    }
+                    export -f sudo fixture_admin
+                    export BATCH_ENROLLMENT METHOD
+                    ssh() {
+                        if (( BATCH_ENROLLMENT )); then
+                            [[ " $* " == *" BatchMode=yes "* && " $* " == *" StrictHostKeyChecking=yes "* && " $* " == *" -T "* ]] || exit 35
+                        else
+                            [[ " $* " == *" BatchMode=no "* && " $* " == *" StrictHostKeyChecking=ask "* && " $* " == *" -tt "* ]] || exit 35
+                        fi
+                        [[ ${@: -2:1} == admin@repository.example.test ]] || exit 36
+                        local remote="${@: -1}"
+                        remote=${remote//\/opt\/rollcall-test\/bin\/rollcall-admin/fixture_admin}
+                        if [[ $METHOD == direct && $remote == *'sudo '* ]]; then exit 37; fi
+                        printf 'SSH banner and password prompt (mock): '
+                        bash -c "$remote"
+                    }
+                    choose_enrollment "$(printf '%064d' 1)" dedicated client.example
+                    [[ $HOST_ID == 4f058d6c-6670-4505-a3d1-f4a2c408ef16 ]]
+                ''', tmp, sys.executable, str(batch), method)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((Path(tmp)/"host-id").exists())
+                self.assertIn("SSH banner and password prompt (mock): ", result.stdout)
+                self.assertNotIn("Run on the repository:", result.stdout)
+                self.assertFalse(list(Path(tmp).glob(".enrollment-result.*")))
+
+    def test_enrollment_relay_keeps_only_structured_result_and_rejects_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = shell(r'''
-                STATE="$1"; PY="$2"; ROLE=client; REPO_DNS=repository.example.test
-                printf 'fixture-public-key\n' > "$STATE/enrollment.pub"
-                save() { printf '%s\n' "$2" > "$STATE/$1"; }
-                confirm() { [[ $* == *SSH* ]]; }
-                ask() { REPLY=admin; }
-                timeout() { [[ $1 == 75 ]]; shift; "$@"; }
-                sudo() {
-                    [[ $1 == -n && $2 == /opt/rollcall-test/bin/rollcall-admin && $3 == enroll ]] || exit 31
-                    [[ $4 == --machine-derivative && $6 == --public-key && $8 == --kind && $9 == dedicated ]] || exit 32
-                    [[ $(cat "$7") == fixture-public-key ]] || exit 33
-                    [[ ${10} == --hostname=client.example ]] || exit 34
-                    echo '{"ok":true,"result":{"host_id":"4f058d6c-6670-4505-a3d1-f4a2c408ef16"}}'
-                }
-                export -f sudo
-                ssh() {
-                    [[ " $* " == *" BatchMode=yes "* && " $* " == *" StrictHostKeyChecking=yes "* ]] || exit 35
-                    [[ ${@: -2:1} == admin@repository.example.test ]] || exit 36
-                    bash -c "${@: -1}"
-                }
-                choose_enrollment "$(printf '%064d' 1)" dedicated client.example
-                [[ $HOST_ID == 4f058d6c-6670-4505-a3d1-f4a2c408ef16 ]]
+                PY="$2"
+                printf 'prompt: ' | relay_enrollment_result "$1/result"
+            ''', tmp, sys.executable)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "prompt: ")
+            self.assertEqual((Path(tmp)/"result").read_text(), "")
+            result = shell(r'''
+                PY="$2"
+                printf 'prompt: \r\nROLLCALL_ENROLLMENT_RESULT={"ok":true}\r\n' | relay_enrollment_result "$1/result"
             ''', tmp, sys.executable)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue((Path(tmp)/"host-id").exists())
+            self.assertEqual((Path(tmp)/"result").read_text(), '{"ok":true}')
+            result = shell(r'''
+                PY="$2"
+                printf 'ROLLCALL_ENROLLMENT_RESULT={"ok":true}\nROLLCALL_ENROLLMENT_RESULT={"ok":true}\n' | relay_enrollment_result "$1/result"
+            ''', tmp, sys.executable)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_enrollment_relay_shows_password_prompt_before_newline_or_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            process = subprocess.Popen(
+                ["bash", "-c", 'source "$1"; PY="$2"; relay_enrollment_result "$3"',
+                 "test", str(SCRIPT), sys.executable, str(Path(tmp)/"result")],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                process.stdin.write(b"Password: ")
+                process.stdin.flush()
+                ready, _, _ = select.select([process.stdout], [], [], 3)
+                self.assertTrue(ready, "Authentication prompt must be visible before Enter")
+                self.assertEqual(os.read(process.stdout.fileno(), 4096), b"Password: ")
+                process.stdin.write(b'\r\nROLLCALL_ENROLLMENT_RESULT={"ok":true}\r\n')
+                process.stdin.flush()
+                process.communicate(timeout=3)
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual((Path(tmp)/"result").read_text(), '{"ok":true}')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
 
     def test_failed_automatic_enrollment_is_not_retried(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -220,13 +290,22 @@ CLI
             self.assertFalse((Path(tmp)/"host-id").exists())
             result = shell(r'''
                 STATE="$1"; ROLE=client
-                confirm() { exit 91; }
+                confirm() { [[ $* == *previous* ]] || return 91; return 1; }
                 ask() { REPLY=""; }
                 choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
                 [[ $CLIENT_PAUSED == 1 ]]
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Previous automatic enrollment attempted", result.stdout)
+            result = shell(r'''
+                STATE="$1"; ROLE=client
+                confirm() { return 0; }
+                ask() { if [[ $1 == *authorization* ]]; then REPLY=direct; else REPLY=admin; fi; }
+                automatic_enrollment() { [[ $4 == admin && $5 == direct ]] || return 1; echo 'confirmed retry'; }
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("confirmed retry", result.stdout)
 
     def test_generated_configurations_parse_and_sockets_remain_separate(self):
         from rollcall.client.config import load_client_config
