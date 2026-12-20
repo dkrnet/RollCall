@@ -172,7 +172,7 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-TIME-001** Login display is best effort with a configurable end-to-end deadline defaulting to 2 seconds. Login/logout must succeed independently of RollCall availability. Logout shall not wait for network communication. If session information is unavailable, provide a brief login notification where feasible within the deadline. Reporting shall be asynchronous. Staleness and prolonged closing thresholds are informational only and shall never cause removal.
 
-**FR-PKG-001** Provide independently installable server and client RPM packages with a shared common package, built from a single SPEC file, supporting RHEL 8 and 9. Preserve configuration and repository data on upgrades. Installation shall not automatically modify PAM configuration, enroll hosts or modify firewall rules. Provide deployment and recovery documentation and sample PAM configurations.
+**FR-PKG-001** Provide independently installable server and client RPM packages with a shared common package, built from a single SPEC file, supporting RHEL 8 and 9. Preserve configuration and repository data on upgrades. RPM installation shall not automatically modify PAM configuration, enroll hosts or modify firewall rules. On explicitly authorized isolated test clients, the temporary source-test installer may offer opt-in PAM integration after separate confirmation, limited to service-specific optional session entries with reversible cleanup. Provide deployment and recovery documentation and sample PAM configurations.
 
 ## 9. Design decision register (remaining implementation gates and resolved items)
 

@@ -37,7 +37,7 @@ and SELinux policy on the target. The above only builds an artifact in the
 checkout; it neither installs nor modifies PAM. CI compiles the bridge
 against distribution Linux-PAM development headers; native fixtures also
 exercise callbacks without an actual PAM transaction. The source-test
-installer does not install this artifact or alter PAM.
+installer installs this artifact and enables PAM entries only with explicit --pam-test opt-in and confirmation.
 
 ## 2. Implemented first stage: lifecycle notifications
 
@@ -191,14 +191,14 @@ does not deliver, and the eventual deployment must use a verified
 session-local startup hook rather than weakening the correlation check.
 A copied token, ambiguous association, missing toolkit, exhausted budget,
 unavailable display or slow dialog must not block login or cause repeated
-delivery. The example is not installed automatically and actual GDM/XRDP
+delivery. The example is installed only by explicit source-test opt-in, and actual GDM/XRDP
 visibility has not yet been established. A new desktop is not the same as
 a reconnect to an existing XRDP session; verify reconnect does not repeat
 a consumed notice.
 
 ## 4. Isolated live validation plan
 
-No automatic PAM changes. Before any manual isolated test, keep an
+No PAM changes by default. The source-test installer now supports explicit --pam-test and separate activation confirmation; see [the live checklist](manual-test-deployment.md#phase-9--optional-pam-login-notification-testing). Before any isolated test, keep an
 independent access/recovery path and back up the specific service
 configuration; review the local stack and the systemd-logind integration.
 Use the module as an optional **session** entry only, after required

@@ -48,6 +48,102 @@ class TestTemporaryInstaller(unittest.TestCase):
         ''')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_pam_test_is_explicit_and_uninstall_is_exclusive(self):
+        for options, expected in (("", "0"), ("--pam-test", "1"),
+                                  ("--client-repository repo.example.test --pam-test", "1")):
+            result = shell(f"parse_options {options}; echo $PAM_TEST")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+        result = shell("parse_options --pam-test --uninstall")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_pam_service_selection_only_supported_existing_stacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("login", "sshd", "gdm-password", "gdm-launch-environment",
+                         "xrdp", "xrdp-sesman", "password-auth", "system-auth", "sudo"):
+                (Path(tmp)/name).touch()
+            result = shell('PAM_DIR="$1"; pam_services', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["login","sshd","gdm-password","xrdp-sesman"])
+
+    def test_pam_activation_and_rollback_preserve_site_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"pam.d").mkdir()
+            (base/"state").mkdir()
+            (base/"archive").mkdir()
+            original = "#%PAM-1.0\nauth required pam_unix.so\nsession include system-auth\n"
+            (base/"pam.d/login").write_text(original)
+            (base/"pam.d/system-auth").write_text(original)
+            (base/"pam.d/login").chmod(0o640)
+            (base/"state/pam-services").write_text("login\n")
+            (base/"state/pam-module-path").write_text("/usr/lib64/security/pam_rollcall_test.so\n")
+            result = shell(r"""
+                STATE="$1/state"; PAM_DIR="$1/pam.d"
+                saved() { cat "$STATE/$1"; }
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                root_dir() { [[ -d $1 && ! -L $1 ]]; }
+                pam_regular() { [[ -f $1 && ! -L $1 ]] || die unsafe; }
+                write_file() { cat > "$1"; }
+                pam_listeners_ready() { :; }
+                confirm() { :; }
+                activate_pam_test
+                activate_pam_test
+                [[ $(grep -Fc pam_rollcall_test.so "$PAM_DIR/login") == 1 ]]
+                grep -Fxq "$(pam_line)" "$PAM_DIR/login"
+                printf '# later administrator edit\n' >> "$PAM_DIR/login"
+                rollback_pam_test "$1/archive"
+                rollback_pam_test "$1/archive"
+            """, tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((base/"pam.d/login").read_text(), original+"# later administrator edit\n")
+            self.assertEqual((base/"pam.d/login").stat().st_mode & 0o777, 0o640)
+            self.assertEqual((base/"pam.d/system-auth").read_text(), original)
+            self.assertEqual((base/"state/pam-original-login").read_text(), original)
+
+    def test_pam_refuses_unowned_and_changed_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"pam.d").mkdir()
+            (base/"state").mkdir()
+            (base/"archive").mkdir()
+            target = base/"pam.d/login"
+            original = "session include system-auth\n"
+            target.write_text(original+"session required pam_rollcall_test.so\n")
+            (base/"state/pam-services").write_text("login\n")
+            (base/"state/pam-module-path").write_text("/usr/lib64/security/pam_rollcall_test.so\n")
+            setup = r"""
+                STATE="$1/state"; PAM_DIR="$1/pam.d"
+                saved() { cat "$STATE/$1"; }
+                root_dir() { [[ -d $1 && ! -L $1 ]]; }
+                pam_regular() { [[ -f $1 && ! -L $1 ]] || die unsafe; }
+            """
+            result = shell(setup+'pam_check_stack login "$(pam_line)"', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            (base/"state/pam-original-login").write_text(original)
+            result = shell(setup+'rollback_pam_test "$1/archive"', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Modified PAM entry", result.stderr)
+            self.assertIn("session required pam_rollcall_test.so", target.read_text())
+
+    def test_pam_rollback_refuses_manual_reference_outside_managed_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"pam.d").mkdir()
+            (base/"state").mkdir()
+            (base/"archive").mkdir()
+            (base/"pam.d/other").write_text("session optional pam_rollcall_test.so\n")
+            (base/"state/pam-services").write_text("login\n")
+            (base/"state/pam-module-path").write_text("/usr/lib64/security/pam_rollcall_test.so\n")
+            result = shell(r"""
+                STATE="$1/state"; PAM_DIR="$1/pam.d"
+                saved() { cat "$STATE/$1"; }
+                root_dir() { [[ -d $1 && ! -L $1 ]]; }
+                rollback_pam_test "$1/archive"
+            """, tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("still references", result.stderr)
+
     def run_smoke(self, replies, budget=30, sleep_step=1):
         """Exercise the real JSON check with mocked curl and elapsed time."""
         with tempfile.TemporaryDirectory() as tmp:

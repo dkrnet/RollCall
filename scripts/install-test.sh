@@ -19,6 +19,10 @@ GUARDED_APACHE=/etc/httpd/conf.d/rollcall-test.conf
 HTTPD_RUNTIME=/run/rollcall-test-httpd
 HTTPD_TMPFILES=/etc/tmpfiles.d/rollcall-test-httpd.conf
 FAPOLICYD_TRUST=/etc/fapolicyd/trust.d/rollcall-test-installer
+PAM_DIR=/etc/pam.d
+PROFILE_DIR=/etc/profile.d
+AUTOSTART_DIR=/etc/xdg/autostart
+PAM_TEST=0
 SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 GROUPS_TEST=(rollcall-test-svc rollcall-test-proxy rollcall-test-local rollcall-test-auditors rollcall-test-admins rollcall-test-enrollment)
 USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
@@ -31,8 +35,8 @@ for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache] [--batch-enrollment]
-       sudo bash scripts/install-test.sh --client-repository FQDN [--port PORT] [--sudo-enrollment]
+Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache] [--batch-enrollment] [--pam-test]
+       sudo bash scripts/install-test.sh --client-repository FQDN [--port PORT] [--sudo-enrollment] [--pam-test]
        sudo bash scripts/install-test.sh --uninstall
   --port PORT              Repository HTTPS port (server prefers free 8443).
   --allow-existing-apache  Permit an active httpd.service without modifying,
@@ -43,6 +47,9 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   --client-repository FQDN  Streamlined client setup: default port 8443,
                            CA retrieval and enrollment over SSH.
   --sudo-enrollment        Use sudo rather than direct enrollment in streamlined mode.
+  --pam-test               Opt in to temporary PAM integration on a client/both
+                           test host; review and confirm service stack edits.
+                           Requires gcc, make, pam-devel; gtk3 for graphical tests.
   By default SSH enrollment allows interactive authentication.
   Options apply to installation/resume; the port is saved for later runs.
   Install/resume a temporary RollCall test deployment on RHEL 8.10 or 9.
@@ -52,7 +59,8 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   fapolicyd/SELinux customizations, preserving
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
   Register installed test code with active fapolicyd; no policy-rule changes.
-  No PAM, SSH, firewall, or SELinux enforcement changes.
+  No PAM changes unless --pam-test is explicitly selected. No SSH, firewall,
+  or SELinux enforcement changes.
 HELP
 }
 ask() {
@@ -120,6 +128,7 @@ parse_options() {
     QUICK_SUDO=0
     REQUESTED_PORT=
     ACTION=install
+    PAM_TEST=0
     while (( $# )); do
         case "$1" in
             --allow-existing-apache) ALLOW_EXISTING_APACHE=1 ;;
@@ -129,6 +138,7 @@ parse_options() {
                 dns_valid "$2" || die "Invalid repository DNS name."
                 QUICK_REPOSITORY=$2; shift ;;
             --sudo-enrollment) QUICK_SUDO=1 ;;
+            --pam-test) PAM_TEST=1 ;;
             --port)
                 [[ $# -ge 2 && -z $REQUESTED_PORT ]] || die "Specify --port PORT once."
                 port_valid "$2" || die "Invalid port; choose an integer 1–65535."
@@ -137,7 +147,7 @@ parse_options() {
                 [[ -z $REQUESTED_PORT ]] || die "Specify --port once."
                 REQUESTED_PORT=${1#*=}
                 port_valid "$REQUESTED_PORT" || die "Invalid port; choose an integer 1–65535." ;;
-            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT && -z $QUICK_REPOSITORY && $QUICK_SUDO == 0 ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
+            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT && -z $QUICK_REPOSITORY && $QUICK_SUDO == 0 && $PAM_TEST == 0 ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
             -h|--help) ACTION=help; return ;;
             *) usage >&2; die "Unknown argument: $1" ;;
         esac
@@ -365,6 +375,13 @@ fapolicyd_manifest() {
     paths=$(find "$OPT/src" -type f -name '*.py' -print | sort) || return 1
     [[ -n $paths ]] || die "No installed Python source for fapolicyd."
     paths+=$'\n'"$OPT/bin/rollcall"
+    if (( PAM_TEST )); then
+        paths+=$'\n'"$(saved pam-module-path)"$'\n'"$OPT/bin/login-notice"
+        paths+=$'\n'"$PROFILE_DIR/rollcall-test.sh"
+        if [[ $(saved pam-graphical) == yes ]]; then
+            paths+=$'\n'"$OPT/bin/graphical-notice"$'\n'"$AUTOSTART_DIR/rollcall-test.desktop"
+        fi
+    fi
     if server_role; then paths+=$'\n'"$OPT/bin/rollcall-admin"$'\n'"$OPT/wsgi/rollcall.wsgi"; fi
     while IFS= read -r file; do
         [[ $file =~ ^/[A-Za-z0-9_./-]+$ ]] || die "Unexpected application path for fapolicyd."
@@ -494,6 +511,9 @@ uninstall() {
         archive=$(mktemp -d /root/rollcall-test-uninstalled.XXXXXXXX)
         save archive "$archive"
     fi
+    # Restore the service stacks before removing module/helper or stopping
+    # the reporter. If a managed entry was edited, keep the deployment intact.
+    rollback_pam_test "$archive"
     # A failed stop must never lead to removal of live data. Only units with
     # installer-owned unit files are eligible; no default services are touched.
     systemctl daemon-reload
@@ -601,6 +621,7 @@ preflight() {
         ! exists "$STATE/archive" || die "Uninstall is in progress; resume --uninstall first."
     fi
     configure_endpoint
+    configure_pam_test
     if server_role; then
         prepare_apache_layout
         ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$REPO_IP" >/dev/null ||
@@ -612,9 +633,253 @@ preflight() {
         done < <(rpm -qa --qf '%{NAME}\n' | grep -E '(^|-)mod_wsgi$' || :)
     fi
 }
+# PAM source-test activation is strictly opt-in and never modifies authselect,
+# system-auth, password-auth, greeter, authentication or account directives.
+pam_service_valid() {
+    case "$1" in login|sshd|gdm-password|xrdp-sesman|xrdp) return 0;; *) return 1;; esac
+}
+pam_services() {
+    local service
+    for service in login sshd gdm-password; do
+        if exists "$PAM_DIR/$service"; then printf '%s\n' "$service"; fi
+    done
+    if exists "$PAM_DIR/xrdp-sesman"; then printf '%s\n' xrdp-sesman
+    elif exists "$PAM_DIR/xrdp"; then printf '%s\n' xrdp; fi
+}
+configure_pam_test() {
+    if exists "$STATE/pam-services"; then
+        PAM_TEST=1
+    elif (( PAM_TEST )); then
+        client_role || die "--pam-test requires a client or combined host."
+        ! exists "$STATE/source-hash" || die "For PAM testing, uninstall this earlier test deployment and reinstall with --pam-test."
+        local services graphical=no
+        services=$(pam_services)
+        [[ -n $services ]] || die "No supported PAM service files found."
+        if grep -Eq '^(gdm-password|xrdp-sesman|xrdp)$' <<< "$services"; then graphical=yes; fi
+        printf 'PAM test services (existing files only):\n%s\n' "$services"
+        printf 'Keep an independent root console/recovery session open. Review each service stack; the optional entry will be appended after existing session setup.\n'
+        confirm "Prepare PAM test integration for these services on this isolated test host" || die "PAM test preparation declined."
+        save pam-graphical "$graphical"
+        save pam-services "$services"
+    fi
+    if (( PAM_TEST )); then client_role || die "Invalid PAM test role."; fi
+}
+pam_module_path() {
+    local path
+    path=$(saved pam-module-path)
+    [[ $path == /usr/lib64/security/pam_rollcall_test.so || $path == /usr/lib/security/pam_rollcall_test.so ]] ||
+        die "Invalid recorded PAM module path."
+    printf '%s\n' "$path"
+}
+pam_line() {
+    local module
+    module=$(pam_module_path) || return 1
+    printf 'session optional %s socket=%s/pam-hint.sock notice_socket=%s/pam-login.sock timeout_ms=1500\n' "$module" "$RUN" "$RUN"
+}
+pam_regular() {
+    local path=$1 mode
+    [[ -f $path && ! -L $path && $(stat -c %u "$path") == 0 ]] || die "Unsafe PAM test file: $path"
+    mode=$(stat -c %a "$path")
+    (( (8#$mode & 0022) == 0 )) || die "Writable PAM test file: $path"
+}
+pam_hash_matches() {
+    local file=$1 record=$2 hash
+    pam_regular "$file"
+    hash=$(sha256sum -- "$file")
+    [[ ${hash%% *} == "$(saved "$record")" ]] || die "PAM test artifact changed: $file"
+}
+pam_record_artifact() {
+    local target=$1 record=$2 mode=$3 input=$4 hash
+    root_dir "$(dirname "$target")"
+    hash=$(sha256sum -- "$input"); hash=${hash%% *}
+    if ! exists "$STATE/$record"; then absent "$target"; fi
+    save "$record" "$hash"
+    if ! exists "$target"; then
+        # Atomically install native binary and hooks, not a partly written file.
+        local temp
+        temp=$(mktemp "$(dirname "$target")/.rollcall-test.XXXXXXXX")
+        install -m "$mode" -o root -g root "$input" "$temp"
+        mv -T "$temp" "$target"
+    fi
+    pam_hash_matches "$target" "$record"
+    [[ $(stat -c %a "$target") == "${mode#0}" ]] || die "Unexpected PAM artifact mode: $target"
+    restorecon -v "$target"
+}
+prepare_pam_test() {
+    local module dir stage
+    if ! exists "$STATE/pam-module-path"; then
+        dir=$(rpm --eval '%{_libdir}')
+        [[ $dir == /usr/lib64 || $dir == /usr/lib ]] || die "Unexpected vendor library directory."
+        root_dir "$dir/security"
+        absent "$dir/security/pam_rollcall_test.so"
+        save pam-module-path "$dir/security/pam_rollcall_test.so"
+    fi
+    module=$(pam_module_path)
+    # Build only from the reviewed source files in a root-private directory.
+    # Do not execute a Makefile from a writable source build directory.
+    if ! exists "$STATE/pam-build"; then
+        stage=$(mktemp -d "$STATE/.pam-build.XXXXXXXX")
+        local file
+        for file in Makefile pam_rollcall.c pam_notice.c; do
+            [[ -f $SOURCE/pam/$file && ! -L $SOURCE/pam/$file ]] || die "Missing reviewed PAM source."
+            cp -- "$SOURCE/pam/$file" "$stage/$file"
+        done
+        make -C "$stage" CC=/usr/bin/gcc
+        mv -T "$stage" "$STATE/pam-build"
+    fi
+    root_dir "$STATE/pam-build"
+    pam_record_artifact "$module" pam-module-hash 0755 "$STATE/pam-build/build/pam_rollcall.so"
+    write_file "$OPT/bin/login-notice" 0755 root:root <<WRAPPER
+#!/bin/sh
+cd "$OPT" || exit 0
+unset PYTHONHOME
+export PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec "$PY" -m rollcall.client.login_notice --socket "$RUN/pam-notice.sock"
+WRAPPER
+    # The profile only consumes tokens in interactive login shells; terminal
+    # helper has a 400ms TERM + 100ms KILL bound including Python startup.
+    sed "s|/usr/libexec/rollcall/login-notice|$OPT/bin/login-notice|" "$SOURCE/config/pam/rollcall-terminal.sh.example" |
+        write_file "$STATE/pam-profile-content" 0600
+    pam_record_artifact "$PROFILE_DIR/rollcall-test.sh" pam-profile-hash 0644 "$STATE/pam-profile-content"
+    if [[ $(saved pam-graphical) == yes ]]; then
+        write_file "$OPT/bin/graphical-notice" 0755 root:root <<WRAPPER
+#!/bin/sh
+cd "$OPT" || exit 0
+unset PYTHONHOME
+export PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec /usr/bin/timeout -k 1s 125s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock"
+WRAPPER
+        sed "s|/usr/libexec/rollcall/graphical-notice|$OPT/bin/graphical-notice|" "$SOURCE/config/pam/rollcall-graphical.desktop.example" |
+            write_file "$STATE/pam-desktop-content" 0600
+        pam_record_artifact "$AUTOSTART_DIR/rollcall-test.desktop" pam-desktop-hash 0644 "$STATE/pam-desktop-content"
+    fi
+    restorecon -R "$OPT/bin"
+}
+# Preserve the original service file's ownership, mode, ACL and SELinux
+# context. A sibling temp + rename avoids exposing a truncated PAM stack.
+pam_replace() {
+    local target=$1 content=$2 temp
+    temp=$(mktemp "$(dirname "$target")/.rollcall-test.XXXXXXXX")
+    cp --preserve=all -- "$target" "$temp"
+    cat "$content" > "$temp"
+    mv -T "$temp" "$target"
+}
+pam_check_stack() {
+    local service=$1 line=$2 target="$PAM_DIR/$1" count
+    pam_service_valid "$service" || die "Invalid PAM service."
+    pam_regular "$target"
+    [[ $(stat -c %h "$target") == 1 ]] || die "Hardlinked PAM service: $target"
+    count=$(grep -Fc -- 'pam_rollcall' "$target" || :)
+    if (( count )); then
+        [[ $count == 1 ]] && grep -Fxq -- "$line" "$target" && exists "$STATE/pam-original-$service" ||
+            die "Existing or modified RollCall PAM entry: $target"
+    else
+        grep -Eq '^[[:space:]]*session[[:space:]]+' "$target" || die "No existing session stack: $target"
+        # Do not append onto a continued last directive or incomplete line.
+        [[ $(tail -c 1 "$target" | od -An -tu1 | tr -d ' ') == 10 ]] ||
+            die "PAM stack lacks final newline: $target"
+        [[ $(tail -n 1 "$target") != *\\ ]] || die "Continued final PAM directive: $target"
+    fi
+}
+pam_listeners_ready() {
+    [[ -S $RUN/pam-hint.sock && -S $RUN/pam-login.sock && -S $RUN/pam-notice.sock ]]
+}
+activate_pam_test() {
+    local service line target stage
+    local deadline=$((SECONDS+10))
+    while ! pam_listeners_ready; do
+        (( SECONDS < deadline )) || die "PAM listeners not ready; no service-stack changes made."
+        sleep 1
+    done
+    root_dir "$PAM_DIR"
+    line=$(pam_line)
+    while IFS= read -r service; do
+        pam_check_stack "$service" "$line"
+    done <<< "$(saved pam-services)"
+    if ! exists "$STATE/pam-approved"; then
+        printf 'Proposed append to each listed service stack:\n%s\n' "$line"
+        printf 'Review %s before confirming; only confirm after session setup (including pam_systemd).\n' "$PAM_DIR"
+        confirm "Activate optional RollCall PAM test entries (keep recovery access open)" || {
+            printf 'PAM entries not activated; rerun to confirm later.\n'; return 0;
+        }
+        save pam-approved yes
+    fi
+    while IFS= read -r service; do
+        target="$PAM_DIR/$service"
+        pam_check_stack "$service" "$line"
+        if grep -Fxq -- "$line" "$target"; then continue; fi
+        if ! exists "$STATE/pam-original-$service"; then
+            # Private byte-for-byte copy of the original, before mutation.
+            cat "$target" | write_file "$STATE/pam-original-$service" 0600
+        fi
+        stage=$(mktemp "$STATE/.pam-stack.XXXXXXXX")
+        cat "$target" > "$stage"
+        printf '%s\n' "$line" >> "$stage"
+        pam_replace "$target" "$stage"
+        rm -f "$stage"
+    done <<< "$(saved pam-services)"
+    printf 'PAM test entries active for new logins; no login services restarted. See the Phase 9 test checklist.\n'
+}
+rollback_pam_test() {
+    local archive=$1 service target line stage file record dest count refs rc
+    exists "$STATE/pam-services" || return 0
+    if exists "$STATE/pam-module-path"; then
+        root_dir "$PAM_DIR"
+        line=$(pam_line)
+        # First validate every managed stack and external artifact. Preserve
+        # unrelated later edits; never remove a module still referenced by a
+        # modified installer entry.
+        while IFS= read -r service; do
+            pam_service_valid "$service" || die "Invalid recorded PAM service."
+            exists "$STATE/pam-original-$service" || continue
+            target="$PAM_DIR/$service"
+            pam_regular "$target"
+            count=$(grep -Fc -- 'pam_rollcall' "$target" || :)
+            if (( count )); then
+                [[ $count == 1 ]] && grep -Fxq -- "$line" "$target" ||
+                    die "Modified PAM entry: remove the RollCall test entry from $target, then rerun --uninstall."
+            fi
+        done <<< "$(saved pam-services)"
+        while IFS= read -r service; do
+            exists "$STATE/pam-original-$service" || continue
+            target="$PAM_DIR/$service"
+            if grep -Fxq -- "$line" "$target"; then
+                stage=$(mktemp "$STATE/.pam-rollback.XXXXXXXX")
+                RC_PAM_LINE="$line" awk '$0 != ENVIRON["RC_PAM_LINE"]' "$target" > "$stage"
+                pam_replace "$target" "$stage"
+                rm -f "$stage"
+            fi
+        done <<< "$(saved pam-services)"
+        # Check all service files for this unique module name, including
+        # manually added references outside the installer-managed stacks.
+        rc=0
+        refs=$(grep -RIl -- 'pam_rollcall_test.so' "$PAM_DIR") || rc=$?
+        (( rc <= 1 )) || die "Unable to inspect PAM service files for remaining module references."
+        [[ -z $refs ]] || die "A PAM configuration still references pam_rollcall_test.so; remove the reference before uninstall."
+        for record in pam-module-hash pam-profile-hash pam-desktop-hash; do
+            case "$record" in
+                pam-module-hash) file=$(pam_module_path);;
+                pam-profile-hash) file="$PROFILE_DIR/rollcall-test.sh";;
+                pam-desktop-hash) file="$AUTOSTART_DIR/rollcall-test.desktop";;
+            esac
+            exists "$STATE/$record" || continue
+            if exists "$file"; then
+                pam_hash_matches "$file" "$record"
+                dest="$archive$file"; absent "$dest"
+                mkdir -p "$(dirname "$dest")"
+                mv -T "$file" "$dest"
+            fi
+        done
+    fi
+    printf 'Removed installer PAM entries and archived the owned module/hooks; site edits retained.\n'
+}
 packages() {
     local pkgs=("$PY_RPM" "$CRYPTO" systemd-libs iproute openssl curl openssh-clients policycoreutils-python-utils)
     if server_role; then pkgs+=(httpd mod_ssl "$WSGI" audit mailcap); fi
+    if (( PAM_TEST )); then
+        pkgs+=(gcc make pam-devel)
+        if [[ $(saved pam-graphical) == yes ]]; then pkgs+=(gtk3); fi
+    fi
     local missing=() pkg
     for pkg in "${pkgs[@]}"; do rpm -q "$pkg" >/dev/null || missing+=("$pkg"); done
     if (( ${#missing[@]} )); then
@@ -1445,8 +1710,10 @@ main() {
     if server_role; then check_http_port; check_apache; fi
     save port "$REPO_PORT"
     common_files
+    if (( PAM_TEST )); then prepare_pam_test; fi
     if server_role; then start_server; else ensure_fapolicyd_trust; fi
     if client_role; then start_client; fi
+    if (( PAM_TEST && ! CLIENT_PAUSED )); then activate_pam_test; fi
     close_repository_ssh
     printf 'See docs/manual-test-deployment.md for enrollment, tests and troubleshooting.\n'
 }
