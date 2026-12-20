@@ -3,6 +3,8 @@
 import unittest
 import socket
 import struct
+import subprocess
+from types import SimpleNamespace
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +13,7 @@ from unittest.mock import Mock, patch
 from rollcall.client.config import ClientConfig, load_client_config
 from rollcall.client.discovery import DiscoveredSession, Inventory
 from rollcall.client.host_identity import HostIdentity, _addresses
-from rollcall.client.reporter import MAX_EVENTS, RENEW_AT, Reporter
+from rollcall.client.reporter import MAX_EVENTS, RENEW_AT, Reporter, restore_pam_contexts
 from rollcall.client.pam_hint import receive_hint
 from rollcall.common import wire
 from rollcall.common.auth_protocol import GENERATION_DIGEST, RequestClaim
@@ -74,6 +76,35 @@ class Transport:
     @property
     def reports(self):
         return [wire.report(call["body"]) for call in self.calls if call["purpose"] == "report"]
+
+
+class PamContextTests(unittest.TestCase):
+    def test_relabel_only_current_bound_private_pam_sockets(self):
+        runtime = Path("/fixture")
+        hint = SimpleNamespace(bound=True, path=runtime / "pam-hint.sock")
+        login = SimpleNamespace(bound=True, path=runtime / "pam-login.sock")
+        with patch("rollcall.client.reporter.subprocess.run") as run:
+            restore_pam_contexts(runtime, hint, login)
+            run.assert_called_once_with(
+                ["/usr/sbin/restorecon", str(hint.path), str(login.path)],
+                check=True, timeout=2, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            run.reset_mock()
+            # Never relabel a stale socket or a non-PAM listener.
+            hint.bound = False
+            login.path = runtime / "pam-notice.sock"
+            restore_pam_contexts(runtime, hint, login)
+            run.assert_not_called()
+
+    def test_relabel_failure_is_best_effort(self):
+        runtime = Path("/fixture")
+        hint = SimpleNamespace(bound=True, path=runtime / "pam-hint.sock")
+        login = SimpleNamespace(bound=False, path=runtime / "pam-login.sock")
+        with patch("rollcall.client.reporter.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired("restorecon", 2)):
+            with self.assertLogs("rollcall.client.reporter", level="WARNING") as logs:
+                restore_pam_contexts(runtime, hint, login)
+        self.assertIn("PAM socket SELinux labeling unavailable", logs.output[0])
 
 
 class ReporterTests(unittest.TestCase):

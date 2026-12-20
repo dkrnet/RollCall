@@ -7,6 +7,7 @@ import os
 import random
 import signal
 import stat
+import subprocess
 import time
 from pathlib import Path
 
@@ -15,8 +16,8 @@ from rollcall.client.discovery import discover, changes_between
 from rollcall.client.host_identity import HostIdentity, collect_attributes
 from rollcall.client.https import authenticated_call
 from rollcall.client.query_helper import QueryListener
-from rollcall.client.pam_hint import PamHintListener
-from rollcall.client.pam_notice import NoticeStore, PamNoticeListener
+from rollcall.client.pam_hint import PAM_HINT_SOCKET, PamHintListener
+from rollcall.client.pam_notice import LOGIN_SOCKET, NoticeStore, PamNoticeListener
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError
 from rollcall.common.config import CLIENT_CONFIG_PATH, ConfigurationError
@@ -200,9 +201,33 @@ def _lock(runtime):
         raise
 
 
+def restore_pam_contexts(runtime, hint, login):
+    """Apply the installed SELinux path policy to newly bound private PAM sockets.
+
+    Only invoked by the opt-in source-test service. The reporter already owns
+    its protected runtime lock, so this cannot relabel a previous listener.
+    Failure is logged without disabling authoritative periodic reporting.
+    """
+    paths = []
+    for listener, name in ((hint, PAM_HINT_SOCKET), (login, LOGIN_SOCKET)):
+        path = runtime / name
+        if listener.bound and listener.path == path:
+            paths.append(str(path))
+    if not paths:
+        return
+    try:
+        subprocess.run(["/usr/sbin/restorecon", *paths], check=True, timeout=2,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        LOG.warning("PAM socket SELinux labeling unavailable")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the enrolled RollCall host reporter")
     parser.add_argument("--config", type=Path, default=CLIENT_CONFIG_PATH)
+    parser.add_argument("--restore-pam-contexts", action="store_true",
+                        help="Apply installed SELinux file contexts to private PAM sockets")
     args = parser.parse_args(argv)
     lock = None
     try:
@@ -222,9 +247,12 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, reporter.stop)
         signal.signal(signal.SIGINT, reporter.stop)
         notices = NoticeStore()
-        with QueryListener(config, reporter.identity), PamHintListener(config.runtime_directory, reporter.wake):
-            with PamNoticeListener(config, reporter.identity, notices), PamNoticeListener(
+        with QueryListener(config, reporter.identity), PamHintListener(
+                config.runtime_directory, reporter.wake) as hint:
+            with PamNoticeListener(config, reporter.identity, notices) as login, PamNoticeListener(
                     config, reporter.identity, notices, claim=True):
+                if args.restore_pam_contexts:
+                    restore_pam_contexts(config.runtime_directory, hint, login)
                 reporter.run()
         return 0
     except (OSError, ValueError, AuthenticationError):

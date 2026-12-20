@@ -128,6 +128,20 @@ omitting UID and OS state columns (available with rollcall list --verbose or --j
 GTK uses monospace text without wrapping to preserve alignment. CLI table
 output remains tabular even on narrow terminals, unless --verbose is used.
 
+The owner reported a successful SSH login notice after loading a narrow
+local CIL module and changing both private PAM socket labels from
+`var_run_t` to `rollcall_test_pam_socket_t`. The source-test installer
+automates that exact permission (`sshd_t` socket-file write only), installs
+persistent contexts for those paths and starts the reporter with
+`--restore-pam-contexts`. Once the reporter holds its root-owned lock and
+binds its current listeners, it runs vendor `restorecon` on only the two
+private sockets with a two-second startup bound. Relabel failure is logged
+without stopping normal reporting; installer activation requires both
+labels. No permissions are added for untested console/graphical domains.
+Uninstall removes the corresponding context rules and reserved priority-400
+module, including a previous manual copy. Automatic install/restart/uninstall
+on each real RHEL target remains to be tested.
+
 Fixed terminal failure categories distinguish PAM identity, socket
 connection, peer verification, handoff/deadline, repository query/validation
 and local claim. On a test host, inspect only fixed reporter messages:

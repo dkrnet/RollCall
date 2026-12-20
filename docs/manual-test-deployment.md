@@ -244,9 +244,20 @@ The installer retains original copies under /var/lib/rollcall-test-install,
 installs the distinctly named pam_rollcall_test.so in the vendor PAM library
 directory, a terminal profile fragment in /etc/profile.d/rollcall-test.sh,
 and (if applicable) /etc/xdg/autostart/rollcall-test.desktop. The module and
-hooks are registered with active fapolicyd alongside the launchers. Standard
-SELinux file labels are applied; no speculative policy allowances are added.
-After enrollment and reporter listener readiness, a separate confirmation
+hooks are registered with active fapolicyd alongside the launchers. The
+installer installs a priority-400 CIL module named `rollcall_test_pam`
+and persistent file contexts for only
+`/run/rollcall-test/pam-hint.sock` and
+`/run/rollcall-test/pam-login.sock` (the SELinux context expressions use
+the RHEL policy's equivalent `/var/run` paths). The module permits
+`sshd_t` to write socket files of type `rollcall_test_pam_socket_t`.
+The opt-in reporter unit applies these labels to its freshly bound
+sockets on every startup, including restart; no manual chcon is needed.
+Other socket labels, enforcement, booleans and SSH configuration are
+unchanged. No speculative permissions for console or graphical login
+domains are included.
+After enrollment, reporter listener readiness and verification of both
+private socket labels, a separate confirmation
 enables the entries. There is no restart of SSH, GDM or XRDP. A declined
 activation or paused enrollment leaves stacks untouched. Rerun the same
 installer to resume.
@@ -272,9 +283,18 @@ Check service and listener readiness before logging in:
 
 ```bash
 sudo systemctl status rollcall-test-client.service
-sudo ls -l /run/rollcall-test/pam-{hint,login,notice}.sock
+sudo ls -lZ /run/rollcall-test/pam-{hint,login,notice}.sock
+sudo semodule -lfull | grep rollcall_test_pam
 sudo journalctl -u rollcall-test-client.service -b --no-pager
 ```
+
+The hint and login sockets should be labeled
+`rollcall_test_pam_socket_t`; the user-side notice socket is unchanged.
+Repeat the label check and a fresh SSH login after
+`sudo systemctl restart rollcall-test-client.service`. The earlier manual
+CIL module and chcon fix were confirmed to permit the SSH login notice;
+the automatic install and restart path still needs live validation on both
+RHEL releases.
 
 For failure after a fresh login, inspect local SELinux denials with
 `sudo ausearch -m AVC,USER_AVC -ts recent` and, if applicable, the local
@@ -327,7 +347,7 @@ the recorded test identities and the following test security customizations:
   if it contains only RollCall test application trust entries).
 - The exact RollCall test SELinux file-context expressions with their
   expected types, including matching legacy manual rules.
-- The earlier `local_rollcall_test` SELinux module at priority 400.
+- The earlier `local_rollcall_test` SELinux module and the source-test `rollcall_test_pam` module (including the manually installed SSH diagnostic version), at priority 400 only. The two exact PAM file contexts are removed before the PAM module.
 
 The active fapolicyd trust database is refreshed after trust removal.
 Mixed legacy trust files, externally modified installer-managed trust files,

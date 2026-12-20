@@ -29,6 +29,9 @@ USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
 UNIT_NAMES=(rollcall-test-client.service rollcall-test-httpd.service rollcall-test-proxy.socket rollcall-test-admin.socket rollcall-test-server.service)
 FCONTEXTS=('/opt/rollcall-test(/.*)?' '/var/run/rollcall-test-httpd(/.*)?' '/var/run/rollcall-test/https-proxy\.sock')
 FTYPES=(httpd_sys_content_t httpd_var_run_t httpd_var_run_t)
+# Keep indices 0–2 reserved for the server. These two socket paths are client PAM-only.
+FCONTEXTS+=('/var/run/rollcall-test/pam-hint[.]sock' '/var/run/rollcall-test/pam-login[.]sock')
+FTYPES+=(rollcall_test_pam_socket_t rollcall_test_pam_socket_t)
 LOGS=(/var/log/httpd/rollcall-test-error.log /var/log/httpd/rollcall-test-access.log)
 PATHS=("$OPT" "$ETC" "$RUN" "$DATA" "$HTTPD_RUNTIME" /etc/tmpfiles.d/rollcall-test.conf "$HTTPD_TMPFILES" "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
 for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
@@ -59,8 +62,9 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   fapolicyd/SELinux customizations, preserving
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
   Register installed test code with active fapolicyd; no policy-rule changes.
-  No PAM changes unless --pam-test is explicitly selected. No SSH, firewall,
-  or SELinux enforcement changes.
+  No PAM changes unless --pam-test is explicitly selected; that option applies
+  narrow SELinux policy for SSH PAM sockets. No SSH, firewall or SELinux
+  enforcement changes.
 HELP
 }
 ask() {
@@ -355,6 +359,27 @@ ensure_context() {
         save "context-$i" "$p"
     fi
 }
+# The live SSH test confirmed only sock_file write was needed. Keep the
+# permission scoped to two PAM socket files, not the general var_run_t type.
+ensure_pam_selinux() {
+    local modules record="$STATE/rollcall_test_pam.cil"
+    modules=$(semodule --list-modules=full) || die "Cannot list SELinux policy modules."
+    if awk '$2 == "rollcall_test_pam" && ($1 != 400 || $3 != "cil") {found=1} END {exit !found}' <<< "$modules"; then
+        die "Conflicting RollCall PAM SELinux module priority or language."
+    fi
+    if ! exists "$record" && awk '$1 == 400 && $2 == "rollcall_test_pam" {found=1} END {exit !found}' <<< "$modules"; then
+        die "Existing manual RollCall PAM SELinux module; uninstall the earlier test deployment first."
+    fi
+    write_file "$record" 0600 <<'CIL'
+(type rollcall_test_pam_socket_t)
+(typeattributeset file_type (rollcall_test_pam_socket_t))
+(roletype object_r rollcall_test_pam_socket_t)
+(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))
+CIL
+    semodule -X 400 -i "$record"
+    ensure_context 3
+    ensure_context 4
+}
 # fapolicyd.trust(5): full path, byte count, SHA-256. Generate a dedicated
 # manifest rather than adopting site trust entries or trusting arbitrary
 # extra files in /opt. The reviewed Python tree is pinned by common_files.
@@ -459,12 +484,16 @@ remove_legacy_selinux_module() {
     # semodule's default local module priority is 400; keep any other
     # priority or module name untouched, including distro policy.
     command -v semodule >/dev/null || return 0
-    local modules
+    local modules module
     modules=$(semodule --list-modules=full) || die "Cannot list SELinux policy modules."
-    if awk '$1 == 400 && $2 == "local_rollcall_test" {found=1} END {exit !found}' <<< "$modules"; then
-        semodule -X 400 -r local_rollcall_test
-        printf 'Removed legacy RollCall SELinux test module.\n'
-    fi
+    # Both names are reserved for this source test, including the manually
+    # installed PAM diagnostic module from the first live SSH test.
+    for module in local_rollcall_test rollcall_test_pam; do
+        if RC_MODULE="$module" awk '$1 == 400 && $2 == ENVIRON["RC_MODULE"] {found=1} END {exit !found}' <<< "$modules"; then
+            semodule -X 400 -r "$module"
+            printf 'Removed RollCall SELinux test module: %s\n' "$module"
+        fi
+    done
 }
 remove_test_contexts() {
     local i record
@@ -528,6 +557,12 @@ uninstall() {
     done
     if client_role; then systemctl stop rollcall-test-zero-check.timer rollcall-test-zero-check.service 2>/dev/null || :; fi
     remove_test_contexts
+    # Remove temporary chcon labels even if a prior crash left socket files.
+    # Only the two reserved socket paths may be relabeled; never follow links.
+    local sock
+    for sock in "$RUN/pam-hint.sock" "$RUN/pam-login.sock"; do
+        if [[ -S $sock && ! -L $sock ]]; then restorecon -v "$sock"; fi
+    done
     remove_legacy_selinux_module
     remove_fapolicyd_trust
     remove_legacy_fapolicyd_trust "$archive"
@@ -781,14 +816,19 @@ pam_check_stack() {
         [[ $(tail -n 1 "$target") != *\\ ]] || die "Continued final PAM directive: $target"
     fi
 }
+pam_socket_labels_ready() {
+    [[ $(stat -c %C "$RUN/pam-hint.sock") == *:rollcall_test_pam_socket_t:* &&
+       $(stat -c %C "$RUN/pam-login.sock") == *:rollcall_test_pam_socket_t:* ]]
+}
 pam_listeners_ready() {
-    [[ -S $RUN/pam-hint.sock && -S $RUN/pam-login.sock && -S $RUN/pam-notice.sock ]]
+    [[ -S $RUN/pam-hint.sock && -S $RUN/pam-login.sock && -S $RUN/pam-notice.sock ]] &&
+        pam_socket_labels_ready
 }
 activate_pam_test() {
     local service line target stage
     local deadline=$((SECONDS+10))
     while ! pam_listeners_ready; do
-        (( SECONDS < deadline )) || die "PAM listeners not ready; no service-stack changes made."
+        (( SECONDS < deadline )) || die "PAM listeners or SELinux socket labels not ready; no service-stack changes made."
         sleep 1
     done
     root_dir "$PAM_DIR"
@@ -1309,7 +1349,7 @@ start_server() {
     server_files
     ensure_fapolicyd_trust
     local i
-    for i in "${!FCONTEXTS[@]}"; do ensure_context "$i"; done
+    for i in 0 1 2; do ensure_context "$i"; done
     prepare_httpd_runtime
     restorecon -R "$OPT"
     restorecon -v "$ETC/server.conf" "$CA" "$CRT" "$TLSKEY" "$APACHE" "$UNITS"/rollcall-test-{proxy.socket,admin.socket,server.service,httpd.service}
@@ -1654,6 +1694,8 @@ dialog_modal = false
 [logging]
 level = INFO
 CONF
+    local restore_pam=
+    if (( PAM_TEST )); then restore_pam=' --restore-pam-contexts'; fi
     write_file /etc/systemd/system/rollcall-test-client.service 0644 <<UNIT
 [Unit]
 Description=RollCall test host reporter and read-only query helper
@@ -1666,7 +1708,7 @@ WorkingDirectory=/opt/rollcall-test
 Environment=PYTHONPATH=/opt/rollcall-test/src
 Environment=PYTHONNOUSERSITE=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=$PY -m rollcall.client.reporter --config /etc/rollcall-test/client.conf
+ExecStart=$PY -m rollcall.client.reporter --config /etc/rollcall-test/client.conf$restore_pam
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -1683,6 +1725,7 @@ start_client() {
     CLIENT_PAUSED=0
     client_prepare
     if (( CLIENT_PAUSED )); then return 0; fi
+    if (( PAM_TEST )); then ensure_pam_selinux; fi
     client_files
     restorecon -v "$ETC/client.conf" "$CA" "$UNITS/rollcall-test-client.service"
     systemd-analyze verify "$UNITS/rollcall-test-client.service"
