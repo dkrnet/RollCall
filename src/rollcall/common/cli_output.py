@@ -95,16 +95,20 @@ def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_
         if not sessions:
             print("No known matching sessions.", file=out)
             return
-        headers = ("HOST","SESSION","USER","UID","SERVICE","STATE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
+        headers = ("HOST","SESSION","USER","SERVICE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
+        if verbose:
+            headers = ("HOST","SESSION","USER","UID","SERVICE","STATE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
         rows = []
         shortened = False
         for row, freshness in sessions[:max_rows]:
             sid = row.key.session_id
             if session_ids[(row.key.host_id,sid)] > 1:
                 sid += " [" + row.key.boot_id + "]"
-            cells = tuple(map(safe, (labels[row.key.host_id], sid,
-                                         row.username,row.uid,row.login_service,row.os_state,idle(row,value["as_of_us"]),
-                                         freshness,row.remote_host or row.remote_address,row.terminal or row.display)))
+            identity = (labels[row.key.host_id], sid, row.username)
+            service = (row.uid, row.login_service, row.os_state) if verbose else (row.login_service,)
+            details = (idle(row,value["as_of_us"]), freshness,
+                       row.remote_host or row.remote_address, row.terminal or row.display)
+            cells = tuple(map(safe, identity + service + details))
             if max_cell is not None:
                 # Keep the distinguishing UUID suffix on duplicated labels.
                 shortened = shortened or any(len(cell) > max_cell for cell in cells)
