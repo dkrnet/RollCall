@@ -259,7 +259,7 @@ check_apache_layout() {
         [[ $(saved apache-layout) == conf.d-guarded-v1 ]] || die "Unknown Apache config layout."
     else
         if exists "$LEGACY_APACHE"; then
-            die "Earlier conf/ deployment detected. Use its original installer to uninstall before redeploying."
+            die "Earlier conf/ deployment detected. Run this installer with --uninstall before redeploying."
         fi
         absent "$APACHE"
         absent "$HTTPD_TMPFILES"
@@ -268,6 +268,31 @@ check_apache_layout() {
 prepare_apache_layout() {
     check_apache_layout
     save apache-layout conf.d-guarded-v1
+}
+# The original server installer reserved conf/ and did not reserve the new
+# conf.d and HTTP tmpfiles paths. Use its original cleanup scope automatically;
+# newer deployments record their layout before writing either new file.
+select_uninstall_apache_layout() {
+    local path
+    local selected=()
+    if exists "$STATE/apache-layout"; then
+        [[ $(saved apache-layout) == conf.d-guarded-v1 ]] || die "Unknown Apache config layout."
+        return
+    fi
+    printf 'Cleaning up the earlier Apache configuration layout.\n'
+    for path in "${PATHS[@]}"; do
+        case "$path" in
+            "$APACHE")
+                # An earlier installer could only write this file after its
+                # source-hash marker. An interrupted first-run preflight is
+                # not evidence that a pre-existing config belongs to us.
+                if exists "$STATE/source-hash"; then selected+=("$LEGACY_APACHE"); fi
+                ;;
+            "$HTTPD_TMPFILES") ;; # never reserved by the earlier installer
+            *) selected+=("$path") ;;
+        esac
+    done
+    PATHS=("${selected[@]}")
 }
 # Context rules are created only after checking exact local customizations.
 # A recorded rule is never replaced; uninstall removes only recorded rules.
@@ -290,7 +315,6 @@ uninstall() {
     confirm "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
     local archive unit i name record value path dest
     if exists "$STATE/role"; then ROLE=$(saved role); role_valid "$ROLE" || die "Invalid saved role."; else ROLE=client; fi
-    if server_role; then check_apache_layout; fi
     if ! server_role; then
         UNIT_NAMES=(rollcall-test-client.service)
         PATHS=("$OPT" "$ETC" "$RUN" /etc/tmpfiles.d/rollcall-test.conf "$UNITS/rollcall-test-client.service")
@@ -299,6 +323,7 @@ uninstall() {
         PATHS=("$OPT" "$ETC" "$RUN" "$DATA" "$HTTPD_RUNTIME" /etc/tmpfiles.d/rollcall-test.conf "$HTTPD_TMPFILES" "$APACHE" "$CRT" "$TLSKEY" "${LOGS[@]}")
         for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
     fi
+    if server_role; then select_uninstall_apache_layout; fi
     if exists "$STATE/archive"; then
         archive=$(saved archive)
         [[ $archive =~ ^/root/rollcall-test-uninstalled\.[a-zA-Z0-9]+$ ]] || die "Invalid archive state"

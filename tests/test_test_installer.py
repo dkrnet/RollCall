@@ -419,3 +419,61 @@ class TestTemporaryInstaller(unittest.TestCase):
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "created\nlabeled\n")
+
+    def test_uninstall_earlier_apache_layout_preserves_new_unowned_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "state").mkdir()
+            (base / "state" / "role").write_text("both\n")
+            (base / "state" / "source-hash").write_text("old source\n")
+            for name, value in (("legacy.conf", "old RollCall"),
+                                ("new.conf", "unowned Apache"),
+                                ("httpd-tmpfiles.conf", "unowned tmpfiles"),
+                                ("test-config", "test")):
+                (base / name).write_text(value)
+            result = shell(r'''
+                STATE="$1/state"
+                APACHE="$1/new.conf"
+                LEGACY_APACHE="$1/legacy.conf"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles.conf"
+                PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/test-config")
+                GROUPS_TEST=(); USERS_TEST=(); UNIT_NAMES=(); FCONTEXTS=()
+                check_marker() { :; }
+                confirm() { :; }
+                saved() { cat "$STATE/$1"; }
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                mktemp() { command mktemp -d "$BASE/archive.XXXXXXXX"; }
+                systemctl() { :; }
+                dnf() { exit 90; }
+                rpm() { exit 91; }
+                BASE="$1"
+                uninstall
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((base / "legacy.conf").exists())
+            self.assertFalse((base / "test-config").exists())
+            self.assertEqual((base / "new.conf").read_text(), "unowned Apache")
+            self.assertEqual((base / "httpd-tmpfiles.conf").read_text(), "unowned tmpfiles")
+            archive = next(base.glob("archive.*"))
+            self.assertEqual((archive / str(base).lstrip("/") / "legacy.conf").read_text(),
+                             "old RollCall")
+
+    def test_uninstall_layout_current_and_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                APACHE="$1/new"
+                LEGACY_APACHE="$1/old"
+                HTTPD_TMPFILES="$1/httpd-tmpfiles"
+                saved() { cat "$STATE/$1"; }
+                PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/common")
+                # Marker but no source installed: don't assume old config owned.
+                select_uninstall_apache_layout
+                [[ "${PATHS[*]}" == "$1/common" ]]
+                # New layout retains its own config and dedicated tmpfiles.
+                printf 'conf.d-guarded-v1\n' > "$STATE/apache-layout"
+                PATHS=("$APACHE" "$HTTPD_TMPFILES" "$1/common")
+                select_uninstall_apache_layout
+                [[ "${PATHS[*]}" == "$APACHE $HTTPD_TMPFILES $1/common" ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)

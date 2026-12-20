@@ -136,14 +136,15 @@ saved port, uninstall and redeploy all affected test hosts coherently. If it fin
 names before creating its ownership marker, it stops rather than adopting
 an earlier installation. A failed or interrupted identity/SELinux creation
 whose ownership cannot be confirmed also stops for manual review. Do not
-delete the marker to bypass such a guard. An earlier repository installation
-that wrote `/etc/httpd/conf/rollcall-test.conf` must be removed using its
-original installer version before installing the new guarded conf.d layout;
-the new installer refuses to adopt or delete that older file or an
-unowned conf.d file.
+delete the marker to bypass such a guard. If an earlier repository
+installation used `/etc/httpd/conf/rollcall-test.conf`, run the **current**
+installer with `--uninstall` before redeploying. It automatically selects
+the earlier or current Apache layout from the installer state, archives
+the corresponding test configuration, and leaves unrelated Apache files
+untouched. No older script or source archive is necessary.
 
 When done, first stop/uninstall clients, then the repository (or a combined
-host in one operation). Run from the original extracted source:
+host in one operation). Run from the current extracted source (either layout is supported):
 
 ```bash
 sudo bash scripts/install-test.sh --uninstall
