@@ -69,7 +69,7 @@ is automatically retried after an uncertain response.
   characters in human-readable fields. --verbose shows full composite key,
   host name, timestamps, remote/terminal/display, state, idle and freshness;
   JSON always contains authorized details, not anonymized diagnostics.
-  Stable order: host UUID, boot UUID, session ID; hosts by UUID.
+  The coverage line uses the concise wording `Coverage: …; data as of …`, preserving scope and the repository timestamp. Stable order: host UUID, boot UUID, session ID; hosts by UUID.
   Actual hostnames are display/selection attributes, not identifiers.
   Exact hostname/FQDN filter may match multiple hosts; write scopes use UUIDs.
 
