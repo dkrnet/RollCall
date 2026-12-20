@@ -4,7 +4,8 @@ import argparse
 import os
 import sys
 
-from rollcall.client.pam_notice import NOTICE_SOCKET, TOKEN_ENV, UNAVAILABLE, valid_token
+from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, UNAVAILABLE, valid_token,
+                                             PAM_FAILURES, unavailable, MAX_NOTICE_TEXT, CLAIM_TIMEOUT)
 from rollcall.common import wire
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY
@@ -22,17 +23,19 @@ def main(argv=None, *, call=protected_local_call, stdin=None, out=None, environ=
     # Never write to redirected stdout, SCP/SFTP or noninteractive pipelines.
     if not token or not stdin.isatty() or not out.isatty():
         return 0
-    text = UNAVAILABLE
+    text = unavailable(PAM_FAILURES[token]) if token in PAM_FAILURES else UNAVAILABLE
     if valid_token(token):
         try:
             result = wire.object_fields(call(args.socket, "notice", {"token": token},
-                                             listener_uid=0, timeout=.5), ("text",))
+                                             listener_uid=0, timeout=CLAIM_TIMEOUT), ("text",))
             value = result["text"]
-            if (type(value) is str and 0 < len(value) <= 20000
+            if (type(value) is str and 0 < len(value) <= MAX_NOTICE_TEXT
                     and all(c == "\n" or 32 <= ord(c) < 127 for c in value)):
                 text = value
+        except TimeoutError:
+            text = unavailable("local notice claim deadline")
         except (ValueError, OSError, RuntimeError):
-            pass
+            text = unavailable("local notice claim")
     if production_output:
         # Do not change the login shell's shared fd flags and never wait
         # for a flow-controlled terminal. A partial/missed notice is best effort.

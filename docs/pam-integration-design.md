@@ -111,6 +111,38 @@ is not proof of OS session identity and cannot expose another account.
 Current session exclusion is not attempted. The token may be lost if a
 login application does not propagate PAM environment to its user process.
 
+### SSH live-test follow-up
+
+The initial combined-host SSH test returned an unavailable login notice
+although the ordinary list succeeded. The exact failure stage has not yet
+been established. PAM and CLI now share a small NSS subprocess without
+loading HTTPS/cryptography in the identity worker; the terminal helper
+does not import the privileged reporter path. The PAM name may be an alias
+only if the OS NSS forward lookup returns the canonical account and the
+canonical name, UID and primary GID round-trip exactly. No string folding,
+domain stripping, UID-only match or guessed identity. The same canonical
+pair must redeem the token. Default budgets remain 1.5 seconds native and
+0.5 seconds deferred; a small reserve within the first budget allows
+returning the token. The login notice renders the standard list table,
+limited to 20 rows and bounded field lengths with explicit truncation;
+GTK uses monospace text without wrapping to preserve alignment. CLI table
+output remains tabular even on narrow terminals, unless --verbose is used.
+
+Fixed terminal failure categories distinguish PAM identity, socket
+connection, peer verification, handoff/deadline, repository query/validation
+and local claim. On a test host, inspect only fixed reporter messages:
+
+```bash
+sudo journalctl -u rollcall-test-client.service -b -o cat | grep -F 'PAM notice:'
+```
+
+If the socket connection category occurs, look locally for AVC denials
+related to the test sockets; report only the source/target domain types
+and denied permission. Never disable SELinux or share raw audit data.
+No credentials, usernames, UID, tokens or exception text are included in
+the category. A successful ordinary query does not establish the PAM path
+can complete within its shorter budget. Retest on both RHEL versions.
+
 ### Terminal delivery, deadlines and current limits
 
 Do not call arbitrary PAM conversation callbacks from a privileged

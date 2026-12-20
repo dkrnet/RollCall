@@ -154,9 +154,9 @@ This is the authoritative description of **required behavior**. Python-specific 
 
 **FR-064** Inability to query the repository shall be handled promptly; the system shall not claim a complete current inventory if reporting hosts have stale/unknown status.
 
-**FR-UI-001** Provide concise terminal login notifications and equivalent graphical notifications for GDM/XRDP. Exclude the current login from the notification only when reliably identified. Clearly distinguish OS session state, idle duration and verification freshness; retain and identify closing/unverified sessions. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
+**FR-UI-001** Provide concise tabular terminal login notifications and equivalent graphical notifications for GDM/XRDP, with explicit unavailable results on failure. Exclude the current login from the notification only when reliably identified. Clearly distinguish OS session state, idle duration and verification freshness; retain and identify closing/unverified sessions. Graphical dialog modality shall be configurable and off by default. Neither modality nor acknowledgment may block PAM completion or desktop initialization.
 
-**FR-UI-002** Provide interactive CLI session listing (own by default), authorized all-session listing, combinable username, UID and host filters, verbose details, machine-readable JSON, authorized host/status information, help and version. Support noninteractive use and readable output without color. Separate repository-local administrative commands from ordinary queries.
+**FR-UI-002** Provide interactive CLI session listing (own by default), authorized all-session listing, combinable username, UID and host filters, verbose details, machine-readable JSON, authorized host/status information, help and version. Default to human-readable tables unless verbose or machine-readable output is explicitly requested; support noninteractive use and readable output without color. Separate repository-local administrative commands from ordinary queries.
 
 ## 8. Robustness, operations and deployment
 

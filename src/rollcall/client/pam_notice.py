@@ -1,67 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Separate PAM-only login query and identity-bound, one-use notice delivery."""
+import io
 import logging
-from collections import Counter
 import secrets
-import socket
 import struct
-import subprocess
-import sys
 import threading
 import time
 
 from rollcall.client.https import authenticated_call
 from rollcall.client.graphical_session import verify_session
-from rollcall.client.query_helper import QueryListener, resolve_uid
+from rollcall.client.query_helper import QueryListener
+from rollcall.client.identity_worker import ResolvedName, resolve_name, resolve_uid
+from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, GRAPHICAL_ENV, UNAVAILABLE,
+                                             TOKEN_BYTES, CLAIM_TIMEOUT, valid_token, unavailable)
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier
-from rollcall.common.cli_output import validate_view, safe, idle, timestamp
-from rollcall.common.local_identity import peer_credentials, SystemNSS, matched_account
+from rollcall.common.cli_output import validate_view, render_view
+from rollcall.common.local_identity import peer_credentials
 from rollcall.common.models import AttestedQuery, QuerySpec
 
 LOG = logging.getLogger(__name__)
 LOGIN_SOCKET = "pam-login.sock"
-NOTICE_SOCKET = "pam-notice.sock"
-TOKEN_ENV = "ROLLCALL_LOGIN_TOKEN"
-GRAPHICAL_ENV = "ROLLCALL_GRAPHICAL_TOKEN"
 GRAPHICAL_FLAG = 0x8000
-UNAVAILABLE = "RollCall: session information unavailable."
-TOKEN_BYTES = 32
 NOTICE_TTL = 60
 MAX_NOTICES = 128
 MAX_ROWS = 20
 HEADER = struct.Struct("!HI")
-CLAIM_TIMEOUT = .5
-
-
-def valid_token(token):
-    return (type(token) is str and len(token) == TOKEN_BYTES * 2
-            and all(c in "0123456789abcdef" for c in token))
-
-
-def resolve_name(name, deadline):
-    identifier(name, maximum=256)
-    try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.pam_notice"],
-                               input=wire.encode({"username": name}, maximum=4096),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               timeout=min(1, deadline.remaining()), check=True)
-        owner = wire.construct(UserIdentity, wire.decode(child.stdout, maximum=4096))
-        if owner.username != name:
-            raise AuthenticationError("PAM name mismatch")
-        return owner
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise AuthenticationError("Cannot verify PAM identity") from None
-
-
-def _worker():
-    request = wire.object_fields(wire.decode(sys.stdin.buffer.read(4097), maximum=4096),
-                                 ("username",))
-    name = identifier(request["username"], maximum=256)
-    nss = SystemNSS()
-    owner = UserIdentity(name, nss.user_by_name(name).pw_uid)
-    matched_account(nss, owner)
-    sys.stdout.buffer.write(wire.encode(wire.normalized(owner)))
 
 
 class NoticeStore:
@@ -99,40 +63,23 @@ class NoticeStore:
 
 
 def render_notice(result, owner):
-    hosts, sessions = validate_view(result)
+    _, sessions = validate_view(result)
     if (result["scope"] != "own_visible_hosts"
             or any((row.username, row.uid) != (owner.username, owner.uid)
                    for row, _ in sessions)):
         raise AuthenticationError("Unexpected login query scope")
-    lines = [f"RollCall: your known sessions (coverage limited; as of {timestamp(result['as_of_us'])})."]
-    if not sessions:
-        lines.append("No known matching sessions.")
-    else:
-        # Retain the current session unless reliably identified; no guessed
-        # exclusion based on tty, username or untrusted session variables.
-        labels = Counter(h["hostname"] or h["fqdn"] or h["host_id"] for h in hosts.values())
-        ids = Counter((row.key.host_id, row.key.session_id) for row, _ in sessions)
-        for row, freshness in sessions[:MAX_ROWS]:
-            host = hosts[row.key.host_id]
-            raw_label = host["hostname"] or host["fqdn"] or row.key.host_id
-            label = safe(raw_label)[:80]
-            if labels[raw_label] > 1:
-                label += " [" + safe(row.key.host_id) + "]"
-            sid = safe(row.key.session_id)[:80]
-            if ids[row.key.host_id, row.key.session_id] > 1:
-                sid += " [" + safe(row.key.boot_id) + "]"
-            fields = [label, sid, safe(row.login_service),
-                      safe(row.os_state), "idle=" + idle(row, result["as_of_us"]),
-                      freshness, safe(row.remote_host or row.remote_address or row.terminal or row.display)]
-            lines.append(" | ".join(field[:128] for field in fields))
-        if len(sessions) > MAX_ROWS:
-            lines.append(f"{len(sessions) - MAX_ROWS} more known sessions; use rollcall list.")
-        lines.append("Current login may be included.")
-    return "\n".join(lines)
+    # Same table as the ordinary CLI, bounded to keep login messages concise.
+    out = io.StringIO()
+    print("RollCall: your known sessions", file=out)
+    render_view(result, "list", verbose=False, out=out, max_rows=MAX_ROWS, max_cell=80)
+    if sessions:
+        print("Current login may be included.", file=out)
+    return out.getvalue().rstrip("\n")
 
 
 def login_query(config, identity, owner, deadline, *, call=authenticated_call):
-    remaining = deadline.remaining()
+    # Leave a small part of the same deadline for rendering and returning the token.
+    remaining = deadline.remaining() - .025
     if remaining < .001:
         raise wire.DeadlineExceeded("Login query deadline")
     result = call(origin=config.repository_origin, key_path=config.key_path,
@@ -152,6 +99,7 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
     to the native PAM bridge.
     """
     with connection:
+        stage = "PAM intake"
         try:
             peer = peer_credentials(connection)
             if peer.uid != 0:
@@ -164,25 +112,48 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
             username = wire._read_exact(connection, size, deadline).decode("utf-8")
             identifier(username, maximum=256)
             deadline.end = min(deadline.end, time.monotonic() + milliseconds / 1000)
-            owner = resolve(username, deadline)
-            if type(owner) is not UserIdentity or owner.username != username:
+            stage = "PAM identity"
+            verified = resolve(username, deadline)
+            if (type(verified) is not ResolvedName or verified.requested != username
+                    or type(verified.owner) is not UserIdentity):
+                LOG.info("PAM notice: identity verification failed")
                 return
+            owner = verified.owner
             graphical_session = None
             if graphical:
+                stage = "graphical session correlation"
                 graphical_session = session(peer.pid, owner.uid, deadline)
                 if graphical_session is None or owner.uid == 0:
+                    LOG.info("PAM notice: graphical session correlation unavailable")
                     return
+            stage = "repository query"
             try:
                 text = login_query(config, identity, owner, deadline, call=call)
+            except TimeoutError:
+                LOG.info("PAM notice: repository query deadline")
+                text = unavailable("repository query deadline")
+            except wire.RemoteError as exc:
+                reason = "repository query deadline" if exc.status == 408 else "repository query unavailable"
+                LOG.info("PAM notice: %s", reason)
+                text = unavailable(reason)
             except (ValueError, OSError, RuntimeError, KeyError, TypeError):
-                text = UNAVAILABLE
+                LOG.info("PAM notice: repository response or validation failed")
+                text = unavailable("repository response or validation")
+            stage = "token handoff"
             deadline.remaining()
             token = store.issue(owner, text, graphical_session=graphical_session,
                                 modal=config.dialog_modal if graphical else False)
             if token is not None:
                 connection.settimeout(deadline.remaining())
                 connection.sendall(token.encode("ascii"))
-        except (ValueError, OSError, TimeoutError, RuntimeError):
+                LOG.info("PAM notice: issued")
+            else:
+                LOG.info("PAM notice: capacity unavailable")
+        except TimeoutError:
+            LOG.info("PAM notice: %s deadline", stage)
+            return
+        except (ValueError, OSError, RuntimeError):
+            LOG.info("PAM notice: %s failed", stage)
             return
 
 
@@ -245,7 +216,3 @@ class PamNoticeListener(QueryListener):
         except OSError:
             self.bound = False
             LOG.warning("PAM notice socket cleanup unavailable")
-
-
-if __name__ == "__main__":
-    _worker()

@@ -4,45 +4,20 @@ import logging
 import os
 import socket
 import stat
-import subprocess
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from rollcall.client.https import authenticated_call
+from rollcall.client.identity_worker import resolve_uid
 from rollcall.common import wire
-from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, uid
-from rollcall.common.local_identity import peer_credentials, SystemNSS, matched_account
+from rollcall.common.auth_protocol import AuthenticationError, UserIdentity
+from rollcall.common.local_identity import peer_credentials
 from rollcall.common.models import AttestedQuery
 
 QUERY_SOCKET = "query.sock"
 REQUEST_MAX = 4096
 WORKERS = 2
 LOG = logging.getLogger(__name__)
-
-
-def resolve_uid(user, deadline):
-    try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.query_helper"],
-                               input=wire.encode({"uid": user}, maximum=REQUEST_MAX),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               timeout=min(1, deadline.remaining()), check=True)
-        result = wire.construct(UserIdentity, wire.decode(child.stdout, maximum=REQUEST_MAX))
-        if result.uid != user:
-            raise AuthenticationError("Local identity mismatch")
-        return result
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise AuthenticationError("Cannot establish local identity") from None
-
-
-def _worker():
-    request = wire.object_fields(wire.decode(sys.stdin.buffer.read(REQUEST_MAX+1),
-                                            maximum=REQUEST_MAX), ("uid",))
-    user = uid(request["uid"])
-    nss = SystemNSS()
-    identity = UserIdentity(nss.user_by_uid(user).pw_name, user)
-    matched_account(nss, identity)
-    sys.stdout.buffer.write(wire.encode({"username": identity.username, "uid": identity.uid}))
 
 
 def serve_query(connection, config, identity, deadline, *, resolve=resolve_uid, call=authenticated_call):
@@ -177,7 +152,3 @@ class QueryListener:
         if self.bound:
             self.path.unlink(missing_ok=True)
             self.bound = False
-
-
-if __name__ == "__main__":
-    _worker()

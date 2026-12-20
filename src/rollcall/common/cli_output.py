@@ -37,10 +37,10 @@ def idle(row, now):
     return "yes (%ds)" % ((now - row.idle_since_us) // 1_000_000)
 
 
-def _table(headers, rows, width, out):
+def _table(headers, rows, width, out, *, verbose=False):
     widths = [max(len(header), *(len(row[i]) for row in rows)) if rows else len(header)
               for i, header in enumerate(headers)]
-    if sum(widths) + 2*(len(widths)-1) <= width:
+    if not verbose or sum(widths) + 2*(len(widths)-1) <= width:
         for row in [headers, *rows]:
             print("  ".join(value.ljust(n) for value,n in zip(row,widths)).rstrip(), file=out)
     else:
@@ -82,7 +82,7 @@ def validate_view(value):
     return hosts, sessions
 
 
-def render_view(value, command, *, verbose, out, width=None):
+def render_view(value, command, *, verbose, out, width=None, max_rows=None, max_cell=None):
     hosts, sessions = validate_view(value)
     labels = {key: host["hostname"] or host["fqdn"] or key for key, host in hosts.items()}
     duplicates = Counter(labels.values())
@@ -97,16 +97,35 @@ def render_view(value, command, *, verbose, out, width=None):
             return
         headers = ("HOST","SESSION","USER","UID","SERVICE","STATE","IDLE","FRESHNESS","ORIGIN","TTY/DISPLAY")
         rows = []
-        for row, freshness in sessions:
+        shortened = False
+        for row, freshness in sessions[:max_rows]:
             sid = row.key.session_id
             if session_ids[(row.key.host_id,sid)] > 1:
                 sid += " [" + row.key.boot_id + "]"
-            rows.append(tuple(map(safe, (labels[row.key.host_id], sid,
+            cells = tuple(map(safe, (labels[row.key.host_id], sid,
                                          row.username,row.uid,row.login_service,row.os_state,idle(row,value["as_of_us"]),
-                                         freshness,row.remote_host or row.remote_address,row.terminal or row.display))))
-        _table(headers, rows, width, out)
+                                         freshness,row.remote_host or row.remote_address,row.terminal or row.display)))
+            if max_cell is not None:
+                # Keep the distinguishing UUID suffix on duplicated labels.
+                shortened = shortened or any(len(cell) > max_cell for cell in cells)
+                def compact(cell):
+                    if len(cell) <= max_cell:
+                        return cell
+                    if cell.endswith("]") and " [" in cell:
+                        prefix, suffix = cell.rsplit(" [", 1)
+                        suffix = " [" + suffix
+                        if len(suffix) + 3 < max_cell:
+                            return prefix[:max_cell-len(suffix)-3] + "..." + suffix
+                    return cell[:max_cell-3] + "..."
+                cells = tuple(map(compact, cells))
+            rows.append(cells)
+        _table(headers, rows, width, out, verbose=verbose)
+        if shortened:
+            print("Long fields shortened; use rollcall list for full values.", file=out)
+        if max_rows is not None and len(sessions) > max_rows:
+            print(f"{len(sessions)-max_rows} more known sessions; use rollcall list.", file=out)
         if verbose:
-            for row, freshness in sessions:
+            for row, freshness in sessions[:max_rows]:
                 print(f"Session key: {safe(row.key.host_id)}/{safe(row.key.boot_id)}/{safe(row.key.session_id)}", file=out)
                 fields = (("Type",row.session_type),("Remote host",row.remote_host),("Remote address",row.remote_address),
                           ("TTY",row.terminal),("Display",row.display),("Started",timestamp(row.started_us)),
@@ -125,7 +144,7 @@ def render_view(value, command, *, verbose, out, width=None):
         rows = [tuple(map(safe, (labels[h["host_id"]],h["status"],h["matched_sessions"],
                                  timestamp(h["last_report_us"]),timestamp(h["last_complete_inventory_us"]))))
                 for h in hosts.values()]
-        _table(headers,rows,width,out)
+        _table(headers,rows,width,out,verbose=verbose)
         if verbose:
             for h in hosts.values():
                 print(f"Host ID: {safe(h['host_id'])}; FQDN: {safe(h['fqdn'])}; boot: {safe(h['boot_id'])}",file=out)
