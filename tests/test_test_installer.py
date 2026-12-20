@@ -5,6 +5,7 @@ No actual RPM transaction, services, SELinux changes, identities or /etc writes.
 Live RHEL acceptance remains separate.
 """
 from pathlib import Path
+import hashlib
 import os
 import select
 import subprocess
@@ -119,6 +120,112 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertEqual((base / "preexisting-rpm").read_text(), "preserve")
             self.assertEqual((base / "site-config").read_text(), "preserve")
             self.assertTrue((archives[0] / "installer-state" / "role").exists())
+
+    def test_fapolicyd_manifest_only_installed_code_and_wrappers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            contents = {"src/rollcall/client/cli.py": b"print('test')\n",
+                        "src/rollcall/common/__init__.py": b"",
+                        "bin/rollcall": b"wrapper",
+                        "bin/rollcall-admin": b"admin wrapper",
+                        "wsgi/rollcall.wsgi": b"wsgi",
+                        "src/rollcall/client/cache.pyc": b"untrusted cache",
+                        "bin/unrelated": b"not ours"}
+            for name, content in contents.items():
+                path = base/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            for role in ("client", "both", "server"):
+                result = shell(r'''
+                    OPT="$1"; ROLE="$2"
+                    # Exercise manifest selection/hashing in unprivileged CI.
+                    trusted_app_file() { [[ -f $1 && ! -L $1 ]] || die "unsafe test path"; }
+                    fapolicyd_manifest
+                ''', tmp, role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = {
+                    f"{base/name} {len(content)} {hashlib.sha256(content).hexdigest()}"
+                    for name, content in contents.items()
+                    if name.endswith(".py") or name in ("bin/rollcall", "bin/rollcall-admin")
+                    or (name == "wsgi/rollcall.wsgi" and role != "client")
+                }
+                self.assertEqual(set(result.stdout.splitlines()), expected)
+
+    def test_fapolicyd_active_registers_only_owned_manifest_and_removes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"state").mkdir()
+            (base/"trust.d").mkdir()
+            (base/"trust.d"/"manual").write_text("pre-existing trust")
+            result = shell(r'''
+                STATE="$1/state"; FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                root_dir() { :; }
+                private_file() { :; }
+                stat() { if [[ $* == "-c %u $FAPOLICYD_TRUST" ]]; then echo 0; else command stat "$@"; fi; }
+                owner="$(id -un):$(id -gn)"
+                eval "$(declare -f write_file | sed 's/^write_file /original_write_file /')"
+                write_file() { original_write_file "$1" "$2" "$owner"; }
+                fapolicyd_manifest() { printf '/opt/rollcall-test/bin/rollcall 7 %064d\n' 1; }
+                systemctl() { [[ $* == 'is-active --quiet fapolicyd.service' ]]; }
+                fapolicyd-cli() { [[ $1 == --update ]] || exit 91; echo reload >> "$STATE/reloads"; }
+                restorecon() { :; }
+                ensure_fapolicyd_trust
+                cmp "$STATE/fapolicyd-manifest" "$FAPOLICYD_TRUST"
+                ensure_fapolicyd_trust
+                remove_fapolicyd_trust
+                [[ ! -e $FAPOLICYD_TRUST && -e "$STATE/fapolicyd-manifest" ]]
+                [[ $(wc -l < "$STATE/reloads") == 3 ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((base/"trust.d"/"manual").read_text(), "pre-existing trust")
+
+    def test_fapolicyd_inactive_or_unowned_is_not_modified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"state").mkdir()
+            (base/"trust.d").mkdir()
+            trust = base/"trust.d"/"rollcall-test-installer"
+            trust.write_text("site trust")
+            result = shell(r'''
+                STATE="$1/state"; FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                systemctl() { return 3; }
+                fapolicyd-cli() { exit 99; }
+                ensure_fapolicyd_trust
+                remove_fapolicyd_trust
+                [[ ! -e "$STATE/fapolicyd-manifest" ]]
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(trust.read_text(), "site trust")
+            result = shell(r'''
+                STATE="$1/state"; FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                systemctl() { :; }
+                root_dir() { :; }
+                fapolicyd_manifest() { echo fixture; }
+                fapolicyd-cli() { exit 99; }
+                ensure_fapolicyd_trust
+            ''', tmp)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Existing path not owned", result.stderr)
+            self.assertEqual(trust.read_text(), "site trust")
+
+    def test_fapolicyd_changed_trust_file_preserved_on_uninstall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"state").mkdir()
+            (base/"trust.d").mkdir()
+            (base/"state"/"fapolicyd-manifest").write_text("original trust\n")
+            trust = base/"trust.d"/"rollcall-test-installer"
+            trust.write_text("original trust\nsite modification\n")
+            result = shell(r'''
+                STATE="$1/state"; FAPOLICYD_TRUST="$1/trust.d/rollcall-test-installer"
+                private_file() { :; }
+                stat() { if [[ $* == "-c %u $FAPOLICYD_TRUST" ]]; then echo 0; else command stat "$@"; fi; }
+                fapolicyd-cli() { exit 99; }
+                remove_fapolicyd_trust
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("trust file changed", result.stderr)
+            self.assertEqual(trust.read_text(), "original trust\nsite modification\n")
 
     def test_client_preparation_exception_is_not_enrollment_pause(self):
         result = shell(r'''

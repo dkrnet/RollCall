@@ -18,6 +18,7 @@ APACHE=/etc/httpd/conf/rollcall-test.conf
 GUARDED_APACHE=/etc/httpd/conf.d/rollcall-test.conf
 HTTPD_RUNTIME=/run/rollcall-test-httpd
 HTTPD_TMPFILES=/etc/tmpfiles.d/rollcall-test-httpd.conf
+FAPOLICYD_TRUST=/etc/fapolicyd/trust.d/rollcall-test-installer
 SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 GROUPS_TEST=(rollcall-test-svc rollcall-test-proxy rollcall-test-local rollcall-test-auditors rollcall-test-admins rollcall-test-enrollment)
 USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
@@ -44,6 +45,7 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   enrollment; a client may instead pause for manual enrollment and later resume.
   --uninstall stops/removes only this installer's test deployment, preserving
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
+  Register installed test code with active fapolicyd; no policy-rule changes.
   No PAM, SSH, firewall, or SELinux enforcement changes.
 HELP
 }
@@ -322,6 +324,70 @@ ensure_context() {
         save "context-$i" "$p"
     fi
 }
+# fapolicyd.trust(5): full path, byte count, SHA-256. Generate a dedicated
+# manifest rather than adopting site trust entries or trusting arbitrary
+# extra files in /opt. The reviewed Python tree is pinned by common_files.
+trusted_app_file() {
+    local file=$1 mode parent
+    [[ -f $file && ! -L $file && $(stat -c %u "$file") == 0 ]] ||
+        die "Unexpected application file for fapolicyd: $file"
+    mode=$(stat -c %a "$file")
+    (( (8#$mode & 0022) == 0 )) || die "Writable application file: $file"
+    parent=$(dirname "$file")
+    while [[ $parent == "$OPT" || $parent == "$OPT/"* ]]; do
+        root_dir "$parent"
+        parent=$(dirname "$parent")
+    done
+}
+fapolicyd_manifest() {
+    local paths file bytes hash
+    paths=$(find "$OPT/src" -type f -name '*.py' -print | sort) || return 1
+    [[ -n $paths ]] || die "No installed Python source for fapolicyd."
+    paths+=$'\n'"$OPT/bin/rollcall"$'\n'"$OPT/bin/rollcall-admin"
+    if server_role; then paths+=$'\n'"$OPT/wsgi/rollcall.wsgi"; fi
+    while IFS= read -r file; do
+        [[ $file =~ ^/[A-Za-z0-9_./-]+$ ]] || die "Unexpected application path for fapolicyd."
+        trusted_app_file "$file"
+        bytes=$(stat -c %s "$file") || return 1
+        hash=$(sha256sum -- "$file") || return 1
+        printf '%s %s %s\n' "$file" "$bytes" "${hash%% *}"
+    done <<< "$paths"
+}
+ensure_fapolicyd_trust() {
+    systemctl is-active --quiet fapolicyd.service || return 0
+    command -v fapolicyd-cli >/dev/null || die "Active fapolicyd but fapolicyd-cli is unavailable."
+    root_dir "$(dirname "$FAPOLICYD_TRUST")"
+    local manifest
+    manifest=$(fapolicyd_manifest) || die "Cannot generate RollCall fapolicyd trust manifest."
+    if ! exists "$STATE/fapolicyd-manifest"; then
+        absent "$FAPOLICYD_TRUST"
+    fi
+    # Record the exact expected contents first: safe resume even if interrupted
+    # before creating its trust file. write_file refuses differing files.
+    save fapolicyd-manifest "$manifest"
+    write_file "$FAPOLICYD_TRUST" 0600 <<< "$manifest"
+    restorecon -v "$FAPOLICYD_TRUST"
+    fapolicyd-cli --update
+    printf 'Registered RollCall application files with active fapolicyd.\n'
+}
+remove_fapolicyd_trust() {
+    # Never remove a manually configured trust file or one with site edits.
+    exists "$STATE/fapolicyd-manifest" || return 0
+    private_file "$STATE/fapolicyd-manifest"
+    if exists "$FAPOLICYD_TRUST"; then
+        if [[ ! -f $FAPOLICYD_TRUST || -L $FAPOLICYD_TRUST ||
+              $(stat -c %u "$FAPOLICYD_TRUST") != 0 ]] ||
+            ! cmp -s "$STATE/fapolicyd-manifest" "$FAPOLICYD_TRUST"; then
+            printf 'WARNING: fapolicyd trust file changed; preserving %s for manual review.\n' "$FAPOLICYD_TRUST" >&2
+            return 0
+        fi
+        rm -- "$FAPOLICYD_TRUST"
+    fi
+    # Also refresh on resume if an earlier removal was interrupted.
+    if systemctl is-active --quiet fapolicyd.service; then
+        fapolicyd-cli --update
+    fi
+}
 uninstall() {
     exists "$STATE" || die "No installer-owned deployment found; nothing removed."
     check_marker
@@ -368,6 +434,7 @@ uninstall() {
             fi
         fi
     done
+    remove_fapolicyd_trust
     # Move, rather than delete, everything reserved at installation. The
     # outer archive is root-only, including service-owned DB and private keys.
     for path in "${PATHS[@]}"; do
@@ -798,6 +865,7 @@ start_server() {
     server_identities
     server_pki
     server_files
+    ensure_fapolicyd_trust
     local i
     for i in "${!FCONTEXTS[@]}"; do ensure_context "$i"; done
     prepare_httpd_runtime
@@ -1104,7 +1172,7 @@ main() {
     if server_role; then check_http_port; check_apache; fi
     save port "$REPO_PORT"
     common_files
-    if server_role; then start_server; fi
+    if server_role; then start_server; else ensure_fapolicyd_trust; fi
     if client_role; then start_client; fi
     printf 'See docs/manual-test-deployment.md for enrollment, tests and troubleshooting.\n'
 }
