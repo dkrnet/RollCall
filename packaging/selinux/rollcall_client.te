@@ -47,6 +47,10 @@ dev_read_sysfs(rollcall_client_t)
 kernel_read_system_state(rollcall_client_t)
 kernel_read_network_state(rollcall_client_t)
 domain_read_all_domains_state(rollcall_client_t)
+# BUGFIX: graphical session correlation uses libsystemd to identify the
+# cgroup hierarchy. The observed denial is filesystem getattr, not access
+# to cgroup directory/file contents or authority to change the hierarchy.
+fs_getattr_cgroup(rollcall_client_t)
 auth_use_nsswitch(rollcall_client_t)
 # BUGFIX: libffi's ctypes callbacks use anonymous memfd-backed executable
 # trampolines. Label reporter-created tmpfs files separately; never grant

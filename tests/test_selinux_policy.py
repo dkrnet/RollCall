@@ -40,6 +40,15 @@ class PolicyTests(unittest.TestCase):
         self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+self:process[^;]*\b(?:execmem|execstack|execheap)\b")
         self.assertNotIn("rollcall_client_tmpfs_t", (POLICY / "rollcall_server.te").read_text())
 
+    def test_graphical_session_cgroup_filesystem_metadata_only(self):
+        client = (POLICY / "rollcall_client.te").read_text()
+        active = "\n".join(line for line in client.splitlines() if not line.startswith("#"))
+        self.assertEqual(re.findall(r"(?m)^\s*fs_\w*cgroup\w*\([^\n]+", active),
+                         ["fs_getattr_cgroup(rollcall_client_t)"])
+        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+cgroup_t:")
+        self.assertNotIn("fs_getattr_cgroup", (POLICY / "rollcall_server.te").read_text())
+        self.assertNotIn("fs_getattr_cgroup", (POLICY / "rollcall_common.te").read_text())
+
     def test_no_broad_peer_or_relabel_grants(self):
         for role in ("common", "client", "server"):
             lines = (POLICY / f"rollcall_{role}.te").read_text().splitlines()
