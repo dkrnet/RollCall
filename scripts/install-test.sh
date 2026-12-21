@@ -1699,7 +1699,7 @@ automatic_enrollment() {
         return 1
     uuid_valid "$HOST_ID" || return 1
     save host-id "$HOST_ID" || return 1
-    printf 'Enrolled host: %s\n' "$HOST_ID"
+    printf 'Enrollment confirmed (new or existing host): %s\n' "$HOST_ID"
 }
 choose_enrollment() {
     local derivative=$1 kind=$2 name=$3 retry_allowed=1 attempted=0

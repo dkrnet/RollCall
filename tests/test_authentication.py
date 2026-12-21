@@ -447,6 +447,81 @@ class CentralAuthorityTests(unittest.TestCase):
             self.grant(self.a, self.key_a, MACHINE_A, candidate, at_us=10**9 + 2)
         self.assertEqual(len(self.rows(self.a)), 1)
 
+    def test_routine_enrollment_reuses_exact_identity_without_mutation(self):
+        self.a_record()
+        with self.repo.transaction() as tx:
+            before = (tx.host(self.a), tx.authority_revision(self.a),
+                      tx.live_generation(self.a, self.boot_a),
+                      list(tx.enrollment_audit_entries(self.a)),
+                      list(tx.host_addresses(self.a)), list(tx.hosts()))
+        # A different observed hostname and public-key comment do not create
+        # a new identity, update attributes, or invalidate an active grant.
+        result = self.authority.enroll(
+            1002, derived_machine_id=MACHINE_A,
+            public_key=self.key_a.public.canonical_key + " reinstall",
+            at_us=100, reason="repeat install",
+            attributes=HostAttributes(hostname="new-name"))
+        self.assertEqual(result, (self.a, self.a_ref))
+        with self.repo.transaction() as tx:
+            self.assertEqual((tx.host(self.a), tx.authority_revision(self.a),
+                              tx.live_generation(self.a, self.boot_a),
+                              list(tx.enrollment_audit_entries(self.a)),
+                              list(tx.host_addresses(self.a)), list(tx.hosts())), before)
+        self.assertEqual(len(self.rows(self.a)), 1)
+        self.a_record(sequence=2)
+        # The exact same credential and machine ID cannot resolve a hold or
+        # an unverified new boot, even through an authorized enrollment retry.
+        candidate = fresh_id()
+        with self.assertRaises(AuthenticationError):
+            self.grant(self.a, self.key_a, MACHINE_A, candidate)
+        self.authority.approve_instance(1002, self.a, self.a_ref, candidate,
+                                         expected_prior_boot=self.boot_a,
+                                         at_us=100, reason="independently verified")
+        with self.repo.transaction() as tx:
+            before = (tx.identity_hold(self.a), tx.boot_approval(self.a),
+                      tx.authority_revision(self.a), list(tx.enrollment_audit_entries(self.a)))
+            self.assertIsNotNone(before[0])
+            self.assertIsNotNone(before[1])
+        self.assertEqual(self.enroll(self.key_a, MACHINE_A), (self.a, self.a_ref))
+        with self.repo.transaction() as tx:
+            self.assertEqual((tx.identity_hold(self.a), tx.boot_approval(self.a),
+                              tx.authority_revision(self.a),
+                              list(tx.enrollment_audit_entries(self.a))), before)
+            self.assertEqual(tx.host(self.a).current_boot_id, self.boot_a)
+        self.assertEqual(len(self.rows(self.a)), 1)
+
+    def test_routine_enrollment_refuses_inactive_or_conflicting_bindings(self):
+        self.a_record()
+        for machine, options in ((MACHINE_B, {}), (MACHINE_A, {"kind": "dedicated"}),
+                                 (MACHINE_A, {"confirm_duplicate_machine": True})):
+            with self.assertRaises(AuthenticationError):
+                self.enroll(self.key_a, machine, **options)
+        with self.assertRaises(AuthenticationError):
+            self.enroll(signer(), MACHINE_A)
+        for user in (1000, 1001, 1003):
+            with self.assertRaises(AuthenticationError):
+                self.authority.enroll(user, derived_machine_id=MACHINE_A,
+                                      public_key=self.key_a.public.canonical_key,
+                                      at_us=100, reason="unauthorized reuse")
+        self.authority.set_host_enabled(1002, self.a, False, at_us=100, reason="disabled")
+        with self.assertRaises(AuthenticationError):
+            self.enroll(self.key_a, MACHINE_A)
+        self.authority.set_host_enabled(1002, self.a, True, at_us=101, reason="enabled")
+        self.authority.revoke(1002, self.a, self.a_ref, at_us=102, reason="revoked")
+        with self.assertRaises(AuthenticationError):
+            self.enroll(self.key_a, MACHINE_A)
+        legacy_key = signer()
+        with self.repo.transaction(write=True) as tx:
+            legacy = tx.create_host(MACHINE_A)
+            tx.bind_credential(legacy.host_id, legacy_key.public.credential_ref)
+        with self.assertRaises(AuthenticationError):
+            self.enroll(legacy_key, MACHINE_A)
+        with self.repo.transaction() as tx:
+            self.assertEqual(tx.credential_binding(self.a_ref), (self.a, False))
+            self.assertEqual([a.action for a in tx.enrollment_audit_entries(self.a)],
+                             ["enroll", "disable", "enable", "revoke"])
+        self.assertEqual(len(self.rows(self.a)), 1)
+
     def test_machine_mismatch_and_duplicate_host_or_key_conflicts(self):
         self.a_record()
         with self.assertRaises(AuthenticationError):
@@ -461,6 +536,10 @@ class CentralAuthorityTests(unittest.TestCase):
             self.enroll(replacement, MACHINE_A)
         clone, ref = self.enroll(replacement, MACHINE_A, confirm_duplicate_machine=True)
         self.assertNotEqual(clone, self.a)
+        # Independently approved separate hosts remain separate. Exact key
+        # binding identifies which UUID to return, not a machine-ID merge.
+        self.assertEqual(self.enroll(replacement, MACHINE_A), (clone, ref))
+        self.assertEqual(self.enroll(self.key_a, MACHINE_A), (self.a, self.a_ref))
         with self.assertRaises(AuthenticationError):
             self.grant(clone, replacement, MACHINE_A, self.boot_a)
         with self.repo.transaction() as tx:

@@ -107,7 +107,7 @@ rollcall-admin enroll --machine-derivative DERIVED_SHA256 \
   --json
 ```
 
-Routine enrollment defaults the audited reason to "Initial host enrollment"; an explicit reason is required for duplicate-machine enrollment and all other privileged changes. Use the returned assigned host UUID in the client's protected configuration.
+Routine enrollment defaults the audited reason to "Initial host enrollment"; an explicit reason is required for duplicate-machine enrollment and all other privileged changes. Use the returned assigned host UUID in the client's protected configuration. Routine enrollment also returns the existing UUID when the same machine derivative and exact active trusted key (including key purpose) match an enabled host. A normal client uninstall/reinstall using its unchanged SSH host key therefore needs no manual UUID or unenrollment on an updated repository. It does not reactivate disabled hosts or revoked keys, rotate a changed key, or approve a boot/identity conflict. If a dedicated key was removed and regenerated, recover the original key securely or have the repository administrator resolve the key change explicitly.
 Use `rollcall-admin --help`, and subcommand `--help` for rotation, revocation,
 enable/disable, independently verified boot approval and reasoned inventory
 removal. Bulk removal additionally requires `--confirm`; it never terminates
