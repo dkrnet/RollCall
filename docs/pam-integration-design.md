@@ -142,13 +142,13 @@ remain unchanged. CLI output follows the same width rule, while explicit
 The owner reported a successful SSH login notice after loading a narrow
 local CIL module and changing both private PAM socket labels from
 `var_run_t` to `rollcall_test_pam_socket_t`. The source-test installer
-automates socket-file write for selected SSH and GDM stacks (`sshd_t` and `xdm_t`), plus the live-observed datagram `sendto` permission toward `unconfined_service_t` for the selected domains. An SSH client-only host subsequently reported an additional denial: source sshd_t, target unconfined_service_t, class unix_stream_socket, permission connectto, despite correct private socket file labels. The owner verified that granting it resolved SSH login delivery, and added the equivalent xdm_t rule for GDM testing, which uses the same private PAM login socket. The installer grants the stream permission only to selected SSH/GDM service domains; client-only GDM validation remains outstanding. These peer-domain permissions are broader than one RollCall socket, explicitly restricted to the isolated test installer and its confirmation; production needs a dedicated reporter domain or equivalent socket confinement. The installer installs
+automates socket-file write for selected SSH and GDM stacks (`sshd_t` and `xdm_t`), plus the live-observed datagram `sendto` permission toward `unconfined_service_t` for the selected domains. An SSH client-only host subsequently reported an additional denial: source sshd_t, target unconfined_service_t, class unix_stream_socket, permission connectto, despite correct private socket file labels. The owner verified that granting it resolved SSH login delivery, and added the equivalent xdm_t rule for GDM testing, which uses the same private PAM login socket. The installer grants the stream permission only to selected SSH/GDM service domains. The owner also confirmed all four login types on a RHEL 8 combined host after applying the console local_login_t socket-file write, datagram sendto and stream connectto permissions. These are included only when the login stack is selected; a separate signull denial concerned SSH processes and is not granted. These peer-domain permissions are broader than one RollCall socket, explicitly restricted to the isolated test installer and its confirmation; production needs a dedicated reporter domain or equivalent socket confinement. The installer installs
 persistent contexts for those paths and starts the reporter with
 `--restore-pam-contexts`. Once the reporter holds its root-owned lock and
 binds its current listeners, it runs vendor `restorecon` on only the two
 private sockets with a two-second startup bound. Relabel failure is logged
 without stopping normal reporting; installer activation requires both
-labels. No permissions are added for untested console/XRDP domains.
+labels. No speculative permissions are added for XRDP domains or process signaling.
 Uninstall removes the corresponding context rules and reserved priority-400
 module, including a previous manual copy. Automatic install/restart/uninstall
 on each real RHEL target remains to be tested.
@@ -214,13 +214,30 @@ Wayland type and active/online state. The bounded subprocess uses
 [sd_pid_get_session](https://www.freedesktop.org/software/systemd/man/247/sd_pid_get_session.html)
 and the existing logind D-Bus adapter (ID, start timestamp and bus/logind
 epoch). Newer sd-login start-time APIs are not required. On graphical claim
-the same independent lookup must match the original session, in addition to
-matching the exact NSS username and UID. A terminal token cannot be redeemed
+the same independent lookup normally matches the original session, in addition
+to matching the exact NSS username and UID. A terminal token cannot be redeemed
 as graphical or vice versa. No use of DISPLAY, XDG_SESSION_ID or a claimed
-username as identity; no enumeration-based guess or selection of a different
-session. If any correlation or token propagation fails, no graphical notice
-is released. A verified claim of a query-failure token displays unavailable,
-not an empty inventory.
+username as identity.
+
+On a RHEL 9 client the owner confirmed that even a desktop terminal has no
+direct logind session association. The vendor [sd-login API](https://www.freedesktop.org/software/systemd/man/252/sd_pid_get_owner_uid.html)
+documents user-manager-launched graphical applications outside session scopes.
+The owner explicitly approved a constrained fallback: only for an
+asynchronous graphical claim whose direct lookup returns ENODATA (no session),
+verify the kernel-derived peer's manager owner with sd_pid_get_owner_uid,
+then capture the same UID's logind session membership and properties twice
+within the existing bounded worker. Different UIDs and definite terminal
+sessions do not create ambiguity. All potentially graphical sessions, including
+closing and not-yet-classified graphical services, count toward uniqueness.
+Require exactly one stable active/online, supported graphical user session;
+recheck missing direct association, manager owner, and logind epoch. The
+result must match the original directly verified token session ID, timestamp
+and epoch, and exact NSS identity, before one-use redemption. A direct
+mismatch, any other PID lookup error, unstable or ambiguous capture, unknown
+owner, missing or expired token, or other verification failure denies release.
+No fallback at PAM issuance or for console/SSH claims. No selecting a different
+session or guessing based on user-provided environment. A verified claim of a
+query-failure token displays unavailable, not an empty inventory.
 
 The illustrative config/pam/rollcall-graphical.desktop.example invokes a
 user-side launcher, never executed by PAM. The launcher only claims a token
@@ -249,8 +266,7 @@ modality. No privilege elevation or root display access.
 The owner confirmed token issuance at GDM PAM intake, token presence in
 the desktop terminal, the configured autostart launcher, and direct GTK
 dialog rendering; automatic and immediate manual launcher delivery did
-not show the notice initially. After diagnosis of the approximately 5.5-second NSS lookup and the increased asynchronous claim/worker budgets, the owner confirmed that the GDM popup appeared and automatically dismissed in nonmodal mode; its initial width was slightly insufficient. Monitor-aware sizing addresses that presentation issue. The exact tested release and XRDP results remain to be confirmed; graphical delivery has not yet passed the full RHEL matrix. The diagnostic candidate preserves the strict
-same-session correlation and adds fixed stages on both sides. The
+not show the notice initially. After diagnosis of the approximately 5.5-second NSS lookup and the increased asynchronous claim/worker budgets, the owner confirmed that the GDM popup appeared and automatically dismissed in nonmodal mode; its initial width was slightly insufficient. Monitor-aware sizing addresses that presentation issue. The owner subsequently confirmed SSH, console, GDM and XRDP on a RHEL 8 combined host after manually correcting SELinux rules; RHEL 9 SSH on a client-only host succeeded but GDM failed at missing direct logind association. The constrained user-manager fallback addresses the latter without relaxing issuance or ambiguous-session refusal. Graphical delivery has not yet passed the full RHEL matrix. Fixed diagnostic stages remain on both sides. The
 launcher logs to the system journal with tag rollcall-graphical and can
 also print the same fixed categories on stderr via --diagnostics.
 The reporter logs graphical claim receipt, peer identity, no logind
