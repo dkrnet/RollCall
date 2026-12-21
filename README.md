@@ -208,7 +208,7 @@ This is a **development candidate**, not a production release. The RPM-installed
 production. Package installation does not start services, activate PAM,
 enroll or modify firewall settings.
 
-RPM reporter troubleshooting: if the journal reports incomplete discovery, check the installed reporter domain and recent SELinux AVCs. The client policy scopes libffi memory-backed callback mappings to its own tmpfs type, and packaged Python workers retain isolated mode. Verify complete inventory receipt after installing or upgrading under enforcing SELinux.
+RPM reporter troubleshooting: if the journal reports incomplete discovery, check the installed reporter domain and recent SELinux AVCs. The client policy scopes libffi memory-backed callback mappings to its own tmpfs type, and packaged Python workers retain isolated mode. Graphical correlation permits cgroup filesystem metadata and the RHEL 8 legacy hierarchy directory traversal without cgroup mutation; host IP/MAC collection executes the vendor ip tool in the reporter domain without net_admin. Verify complete inventory receipt, host attributes and all four login notices after installing or upgrading under enforcing SELinux.
 
 ## PAM integration (Phase 9, in progress)
 

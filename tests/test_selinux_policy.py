@@ -36,18 +36,34 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("fs_tmpfs_filetrans(rollcall_client_t, rollcall_client_tmpfs_t, file)", rules)
         self.assertIn("allow rollcall_client_t rollcall_client_tmpfs_t:file { create getattr open read write setattr map execute };", rules)
         active = "\n".join(line for line in rules.splitlines() if not line.startswith("#"))
-        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+tmpfs_t:file")
+        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+tmpfs_t:file\b")
         self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+self:process[^;]*\b(?:execmem|execstack|execheap)\b")
         self.assertNotIn("rollcall_client_tmpfs_t", (POLICY / "rollcall_server.te").read_text())
 
-    def test_graphical_session_cgroup_filesystem_metadata_only(self):
+    def test_graphical_session_cgroup_metadata_and_traversal_only(self):
         client = (POLICY / "rollcall_client.te").read_text()
         active = "\n".join(line for line in client.splitlines() if not line.startswith("#"))
         self.assertEqual(re.findall(r"(?m)^\s*fs_\w*cgroup\w*\([^\n]+", active),
                          ["fs_getattr_cgroup(rollcall_client_t)"])
-        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+cgroup_t:")
-        self.assertNotIn("fs_getattr_cgroup", (POLICY / "rollcall_server.te").read_text())
-        self.assertNotIn("fs_getattr_cgroup", (POLICY / "rollcall_common.te").read_text())
+        self.assertEqual(re.findall(r"allow\s+rollcall_client_t\s+(?:cgroup_t|tmpfs_t):[^;]+;", active), [
+            "allow rollcall_client_t tmpfs_t:filesystem getattr;",
+            "allow rollcall_client_t cgroup_t:dir search;",
+        ])
+        for role in ("server", "common"):
+            other = (POLICY / f"rollcall_{role}.te").read_text()
+            for grant in ("fs_getattr_cgroup", "tmpfs_t:filesystem", "cgroup_t:dir"):
+                self.assertNotIn(grant, other)
+
+    def test_client_ip_execution_without_network_administration(self):
+        client = (POLICY / "rollcall_client.te").read_text()
+        active = "\n".join(line for line in client.splitlines() if not line.startswith("#"))
+        self.assertEqual(re.findall(r"(?m)^\s*sysnet_\w*ifconfig\w*\([^\n]+", active),
+                         ["sysnet_exec_ifconfig(rollcall_client_t)"])
+        self.assertNotIn("net_admin", active)
+        self.assertNotIn("nlmsg_write", active)
+        self.assertNotIn("ifconfig_t", active)
+        for role in ("server", "common"):
+            self.assertNotIn("sysnet_exec_ifconfig", (POLICY / f"rollcall_{role}.te").read_text())
 
     def test_no_broad_peer_or_relabel_grants(self):
         for role in ("common", "client", "server"):
