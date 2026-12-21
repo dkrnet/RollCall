@@ -204,7 +204,7 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
 
 
 def serve_claim(connection, store, deadline, *, graphical_deadline=None,
-                resolve=None, session=verify_session):
+                resolve=None, session=None):
     with connection:
         graphical = False
         stage = "intake"
@@ -251,7 +251,12 @@ def serve_claim(connection, store, deadline, *, graphical_deadline=None,
             graphical_session = None
             if graphical:
                 stage = "session correlation"
-                graphical_session = session(peer.pid, owner.uid, deadline)
+                # Issuance still uses direct session verification; only a
+                # graphical claimant may use the owner-approved fallback.
+                if session is None:
+                    graphical_session = verify_session(peer.pid, owner.uid, deadline, allow_user_manager=True)
+                else:
+                    graphical_session = session(peer.pid, owner.uid, deadline)
                 if graphical_session is None or user == 0:
                     LOG.info("PAM graphical claim: session correlation unavailable")
                     return

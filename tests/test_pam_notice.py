@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Authenticated PAM notification intake, delivery and native deadline guards."""
 import ctypes
+import errno
 from dataclasses import replace
 import io
 import os
@@ -366,6 +367,142 @@ class NoticeTests(unittest.TestCase):
         self.assertIsNone(lookup(42,1000,pid_session=Mock(side_effect=["s1","s2"]),bus_factory=factory))
         bus.epoch.side_effect = [("bus",":1.2"),("bus",":1.3")]
         self.assertIsNone(lookup(42,1000,pid_session=lambda _:"s1",bus_factory=factory))
+
+    def test_native_session_lookup_distinguishes_absence_from_errors(self):
+        library = Mock()
+        with patch("rollcall.client.graphical_session.C.CDLL",return_value=library):
+            library.sd_pid_get_session.return_value = -errno.ENODATA
+            with self.assertRaises(graphical_session.NoSessionAssociation):
+                graphical_session._pid_session(42)
+            for error in (errno.ESRCH, errno.EACCES, errno.EINVAL):
+                library.sd_pid_get_session.return_value = -error
+                with self.assertRaises(OSError):
+                    graphical_session._pid_session(42)
+            def owner(pid,pointer):
+                ctypes.cast(pointer,ctypes.POINTER(ctypes.c_uint32)).contents.value = 1000
+                return 0
+            library.sd_pid_get_owner_uid.side_effect = owner
+            self.assertEqual(graphical_session._pid_manager_owner(42),1000)
+            library.sd_pid_get_owner_uid.side_effect = None
+            library.sd_pid_get_owner_uid.return_value = -errno.ENODATA
+            with self.assertRaises(graphical_session.UserManagerAssociationUnavailable):
+                graphical_session._pid_manager_owner(42)
+
+    def test_user_manager_worker_mode_requires_explicit_claim_permission(self):
+        result = {"session":"s1", "start":10, "epoch":["bus",":1.2"], "association":"user-manager"}
+        with patch("rollcall.client.graphical_session.subprocess.run") as run:
+            run.return_value.stdout = wire.encode(result)
+            self.assertIsNone(graphical_session.verify_session(42,1000,wire.Deadline(1)))
+            self.assertIs(wire.decode(run.call_args.kwargs["input"])["allow_user_manager"], False)
+            with self.assertLogs("rollcall.client.graphical_session", level="INFO") as logs:
+                self.assertEqual(graphical_session.verify_session(42,1000,wire.Deadline(1),
+                                                                 allow_user_manager=True),
+                                 ("s1",10,("bus",":1.2")))
+            self.assertIs(wire.decode(run.call_args.kwargs["input"])["allow_user_manager"], True)
+            self.assertIn("unique user manager session verified", logs.output[0])
+            self.assertNotIn("s1", logs.output[0])
+
+    def test_user_manager_session_unique_for_uid_not_whole_host(self):
+        from rollcall.client.sd_bus import ListedSession
+        absent = Mock(side_effect=graphical_session.NoSessionAssociation)
+        owner = Mock(return_value=1000)
+        bus = MagicMock()
+        bus.__enter__.return_value = bus
+        bus.epoch.return_value = ("bus",":1.2")
+        rows = [ListedSession("s1",1000,"fixture","seat","/s1"),
+                ListedSession("s2",1001,"other","seat","/s2"),
+                ListedSession("s3",1000,"fixture","","/s3"),
+                ListedSession("s4",1000,"fixture","","/s4")]
+        bus.list_sessions.return_value = rows
+        props = {"Id":"s1","User":(1000,"/user"),"Timestamp":10,"Service":"gdm-password",
+                 "Class":"user","Type":"wayland","State":"active"}
+        properties = {"/s1":props,
+                      "/s3":dict(props,Id="s3",Timestamp=11,Service="sshd",Type="tty"),
+                      "/s4":dict(props,Id="s4",Timestamp=12,Service="sshd",Type="unspecified")}
+        bus.properties.side_effect = lambda epoch, path: properties[path]
+        result = graphical_session._lookup(42,1000,pid_session=absent,pid_manager_owner=owner,
+                                           bus_factory=Mock(return_value=bus),allow_user_manager=True)
+        self.assertEqual(result, {"session":"s1","start":10,"epoch":["bus",":1.2"],
+                                  "association":"user-manager"})
+        self.assertEqual(owner.call_count,2)
+        self.assertEqual(bus.list_sessions.call_count,2)
+        self.assertNotIn("/s2", [call.args[1] for call in bus.properties.call_args_list])
+        # A closing graphical session or a not-yet-classified XRDP session
+        # for the same UID are still potential alternative destinations.
+        for state, typ in (("closing","x11"),("online","unspecified")):
+            properties["/s4"] = dict(props,Id="s4",Service="xrdp-sesman",State=state,Type=typ)
+            with self.assertRaises(graphical_session.UserManagerAssociationUnavailable):
+                graphical_session._lookup(42,1000,pid_session=absent,pid_manager_owner=owner,
+                                          bus_factory=Mock(return_value=bus),allow_user_manager=True)
+        properties["/s4"] = dict(props,Id="s4",Service="unknown",Type="unspecified")
+        with self.assertRaises(graphical_session.UserManagerAssociationUnavailable):
+            graphical_session._lookup(42,1000,pid_session=absent,pid_manager_owner=owner,
+                                      bus_factory=Mock(return_value=bus),allow_user_manager=True)
+
+    def test_user_manager_fallback_denies_wrong_owner_direct_mismatch_and_races(self):
+        from rollcall.client.sd_bus import ListedSession
+        absent = graphical_session.NoSessionAssociation
+        bus = MagicMock()
+        bus.__enter__.return_value = bus
+        bus.epoch.return_value = ("bus",":1.2")
+        row = ListedSession("s1",1000,"fixture","seat","/s1")
+        bus.list_sessions.return_value = [row]
+        props = {"Id":"s1","User":(1000,"/user"),"Timestamp":10,"Service":"gdm-password",
+                 "Class":"user","Type":"wayland","State":"active"}
+        bus.properties.return_value = props
+        factory = Mock(return_value=bus)
+        # Strict issuance or non-ENODATA errors cannot invoke the fallback.
+        for exception, allowed in ((absent,False),(OSError,True)):
+            owner = Mock(return_value=1000)
+            with self.assertRaises(exception):
+                graphical_session._lookup(42,1000,pid_session=Mock(side_effect=exception),
+                                          pid_manager_owner=owner,bus_factory=factory,allow_user_manager=allowed)
+            owner.assert_not_called()
+        owner = Mock(return_value=1000)
+        self.assertIsNone(graphical_session._lookup(42,1000,pid_session=lambda _:"other",
+                          pid_manager_owner=owner,bus_factory=factory,allow_user_manager=True))
+        owner.assert_not_called()
+        for owner_values, peer_values in (([1001],[absent()]),
+                                          ([1000,1001],[absent(),absent()]),
+                                          ([1000],[absent(),"s1"])):
+            with self.assertRaises(graphical_session.UserManagerAssociationUnavailable):
+                graphical_session._lookup(42,1000,pid_session=Mock(side_effect=peer_values),
+                                          pid_manager_owner=Mock(side_effect=owner_values),
+                                          bus_factory=factory,allow_user_manager=True)
+        # Membership, identity/start, or logind epoch changes fail closed.
+        for changed in ("membership","start","epoch"):
+            bus.list_sessions.side_effect = [[row],[]] if changed == "membership" else None
+            bus.properties.side_effect = [props,dict(props,Timestamp=11)] if changed == "start" else None
+            bus.epoch.side_effect = [("bus",":1.2"),("bus",":1.3")] if changed == "epoch" else None
+            with self.assertRaises(graphical_session.UserManagerAssociationUnavailable):
+                graphical_session._lookup(42,1000,pid_session=Mock(side_effect=absent),
+                                          pid_manager_owner=Mock(return_value=1000),
+                                          bus_factory=factory,allow_user_manager=True)
+
+    def test_default_graphical_claim_only_uses_fallback_and_still_matches_token(self):
+        sid = ("session-a",200,("bus",":1.2"))
+        token, _, _ = self.issue(graphical=True, session=sid)
+        request = {"version":1,"operation":"graphical-notice","body":{"token":token}}
+        with patch("rollcall.client.pam_notice.peer_credentials",return_value=PeerCredentials(42,1000,0)), \
+             patch("rollcall.client.pam_notice.wire.receive_frame",return_value=request), \
+             patch("rollcall.client.pam_notice.wire.send_frame") as send, \
+             patch("rollcall.client.pam_notice.verify_session",return_value=("other",200,("bus",":1.2"))) as verify:
+            serve_claim(MagicMock(), self.store, wire.Deadline(1),resolve=lambda *_:OWNER)
+            self.assertIs(verify.call_args.kwargs["allow_user_manager"],True)
+            send.assert_not_called()
+            verify.return_value = sid
+            serve_claim(MagicMock(), self.store, wire.Deadline(1),resolve=lambda *_:OWNER)
+            send.assert_called_once()
+            # One-use token cannot be reclaimed.
+            send.reset_mock()
+            serve_claim(MagicMock(), self.store, wire.Deadline(1),resolve=lambda *_:OWNER)
+            send.assert_not_called()
+            # Terminal requests never invoke the graphical lookup.
+            verify.reset_mock()
+            terminal, _, _ = self.issue()
+            request.update(operation="notice",body={"token":terminal})
+            serve_claim(MagicMock(), self.store, wire.Deadline(1),resolve=lambda *_:OWNER)
+            verify.assert_not_called()
 
     def test_gtk_dialog_width_measures_all_text_and_respects_monitor(self):
         text = b"long header including origin\nshort"

@@ -299,11 +299,11 @@ installer installs a priority-400 CIL module named `rollcall_test_pam`
 and persistent file contexts for only
 `/run/rollcall-test/pam-hint.sock` and
 `/run/rollcall-test/pam-login.sock` (the SELinux context expressions use
-the RHEL policy's equivalent `/var/run` paths). The module permits the selected SSH (`sshd_t`) and GDM (`xdm_t`) domains to write socket files of type `rollcall_test_pam_socket_t` and permits their observed Unix datagram `sendto` toward `unconfined_service_t`. For selected SSH and GDM stacks it additionally permits unix_stream_socket connectto to unconfined_service_t; SSH was denied on a client-only host even with the correct socket labels, and adding the rule restored SSH notices. The equivalent GDM rule covers the same PAM login socket and remains to be verified in a client-only graphical test. These peer-domain permissions are broader than a single RollCall socket; the installer explicitly discloses them during isolated-host preparation and production must use a dedicated reporter domain or equivalent socket confinement.
+the RHEL policy's equivalent `/var/run` paths). The module permits the selected SSH (`sshd_t`) and GDM (`xdm_t`) domains to write socket files of type `rollcall_test_pam_socket_t` and permits their observed Unix datagram `sendto` toward `unconfined_service_t`. For selected SSH and GDM stacks it additionally permits unix_stream_socket connectto to unconfined_service_t; SSH was denied on a client-only host even with the correct socket labels, and adding the rule restored SSH notices. The equivalent GDM rule covers the same PAM login socket. The console domain local_login_t receives the three equivalent socket permissions when login is selected, confirmed on a RHEL 8 combined host. No signull permission is granted. These peer-domain permissions are broader than a single RollCall socket; the installer explicitly discloses them during isolated-host preparation and production must use a dedicated reporter domain or equivalent socket confinement.
 The opt-in reporter unit applies these labels to its freshly bound
 sockets on every startup, including restart; no manual chcon is needed.
 Other socket labels, enforcement, booleans and SSH configuration are
-unchanged. No speculative permissions for console or XRDP domains are included.
+unchanged. No speculative permissions for XRDP domains are included.
 After enrollment, reporter listener readiness and verification of both
 private socket labels, a separate confirmation
 enables the entries. There is no restart of SSH, GDM or XRDP. A declined
@@ -366,8 +366,13 @@ RollCall-related denial (source/target **types** and denied permission only).
 Do not export session lists, tokens, UID, username, IP, audit paths or
 unredacted logs. A missing graphical dialog **is** a delivery test failure:
 GNOME's shared user manager may not inherit the PAM token or belong to the
-new session; XRDP may establish its session type after PAM. Do not weaken
-identity checks or use a different session as a fallback. If confirmation
+new session; XRDP may establish its session type after PAM. A no-session
+graphical claimant can redeem only with verified user-manager ownership, a
+stable uniquely matching graphical session for its UID and the original
+one-use token. Multiple graphical sessions of the same UID or a changed
+association refuse the fallback, while separate users with unique GUI
+sessions should each receive their own notice. Do not weaken identity
+checks or use a different session as a fallback. If confirmation
 is needed, report these minimal outcomes rather than a wall of JSON.
 
 ### Resume and uninstall

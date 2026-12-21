@@ -672,6 +672,33 @@ class TestTemporaryInstaller(unittest.TestCase):
             self.assertIn("(allow xdm_t unconfined_service_t (unix_stream_socket (connectto)))", policy)
             self.assertNotIn("var_run_t", policy)
 
+    def test_pam_console_policy_is_scoped_and_does_not_grant_signull(self):
+        for services in ("login", "xrdp-sesman"):
+            with self.subTest(services=services), tempfile.TemporaryDirectory() as tmp:
+                result = shell(r"""
+                    STATE="$1"; SERVICES="$2"
+                    saved() { printf '%s\n' "$SERVICES"; }
+                    write_file() { cat > "$1"; }
+                    semodule() { :; }
+                    ensure_context() { :; }
+                    ensure_pam_selinux
+                """, tmp, services)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
+                expected = [
+                    "(type rollcall_test_pam_socket_t)",
+                    "(typeattributeset file_type (rollcall_test_pam_socket_t))",
+                    "(roletype object_r rollcall_test_pam_socket_t)",
+                ]
+                if services == "login":
+                    expected += [
+                        "(allow local_login_t rollcall_test_pam_socket_t (sock_file (write)))",
+                        "(allow local_login_t unconfined_service_t (unix_dgram_socket (sendto)))",
+                        "(allow local_login_t unconfined_service_t (unix_stream_socket (connectto)))",
+                    ]
+                self.assertEqual(policy.splitlines(), expected)
+                self.assertNotIn("signull",policy)
+
     def test_pam_readiness_checks_both_private_socket_types(self):
         result = shell(r'''
             HINT=var_run_t LOGIN=var_run_t
