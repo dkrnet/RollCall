@@ -451,10 +451,12 @@ ensure_context() {
         save "context-$i" "$p"
     fi
 }
-# Live SSH/GDM tests confirmed socket-file write and Unix datagram sendto.
+# Live SSH/GDM tests confirmed socket-file write and Unix datagram sendto;
+# an SSH client-only test additionally observed and resolved Unix stream connectto
+# denial. GDM uses the same login socket; the owner also added its rule for testing.
 # The file permission is scoped to the two private PAM socket files. The
-# sendto permission covers the shared unconfined_service_t peer domain and
-# is explicitly temporary, isolated-host-only policy, not the RPM policy.
+# peer-domain permissions target shared unconfined_service_t and are
+# explicitly temporary, isolated-host-only policy, not the RPM policy.
 ensure_pam_selinux() {
     local modules record="$STATE/rollcall_test_pam.cil"
     modules=$(semodule --list-modules=full) || die "Cannot list SELinux policy modules."
@@ -476,12 +478,14 @@ CIL
             cat <<'CIL'
 (allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))
 (allow sshd_t unconfined_service_t (unix_dgram_socket (sendto)))
+(allow sshd_t unconfined_service_t (unix_stream_socket (connectto)))
 CIL
         fi
         if grep -Fxq gdm-password <<< "$services"; then
             cat <<'CIL'
 (allow xdm_t rollcall_test_pam_socket_t (sock_file (write)))
 (allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))
+(allow xdm_t unconfined_service_t (unix_stream_socket (connectto)))
 CIL
         fi
     } | write_file "$record" 0600
@@ -813,7 +817,7 @@ configure_pam_test() {
         if grep -Eq '^(gdm-password|xrdp-sesman|xrdp)$' <<< "$services"; then graphical=yes; fi
         printf 'PAM test services (existing files only):\n%s\n' "$services"
         printf 'Keep an independent root console/recovery session open. Review each service stack; the optional entry will be appended after existing session setup.\n'
-        printf 'Isolated test SELinux policy grants selected SSH/GDM domains private PAM socket-file write and datagram sendto toward the shared unconfined_service_t domain; this broader peer-domain permission is not production policy.\n'
+        printf 'Isolated test SELinux policy grants selected SSH/GDM domains private PAM socket-file write, datagram sendto and stream connectto toward the shared unconfined_service_t domain; these broader peer-domain permissions are not production policy.\n'
         approve "Prepare PAM test integration for these services on this isolated test host" || die "PAM test preparation declined."
         save pam-graphical "$graphical"
         save pam-services "$services"
