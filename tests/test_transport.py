@@ -172,6 +172,20 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.local("remove", remove, user=1002)["status"], 403)
         self.assertEqual(wire.result_of(self.local("remove", remove, user=1001)), {"removed": 1})
 
+    def test_local_enrollment_retry_returns_original_wire_identity(self):
+        body = {"derived_machine_id": MACHINE_A, "public_key": self.key.public.canonical_key,
+                "reason": "repeat install", "kind": "ssh_host",
+                "attributes": wire.normalized(HostAttributes(hostname="reinstalled")),
+                "confirm_duplicate_machine": False}
+        expected = {"host_id": self.host, "credential_ref": self.key.public.credential_ref}
+        self.assertEqual(wire.result_of(self.local("enroll", body)), expected)
+        self.assertEqual(self.local("enroll", body, user=1000)["status"], 403)
+        self.assertEqual(self.api.network({"route": "/v1/enroll", "body": body})["status"], 404)
+        with self.repository.transaction() as tx:
+            self.assertEqual(len(list(tx.hosts())), 1)
+            self.assertEqual([a.action for a in tx.enrollment_audit_entries(self.host)],
+                             ["enroll"])
+
     def test_wrong_body_and_invalid_scope_do_not_delete(self):
         report = Report(self.host, self.boot, Position(self.generation, 1), "inventory", (), complete=True)
         data = wire.normalized(report)
