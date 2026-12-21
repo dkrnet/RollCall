@@ -1,6 +1,6 @@
 # RollCall Functional Requirements
 
-**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core and central transport are merged; local discovery implementation and required live coverage on both targets are validated. Phase 7 foreground host reporting implementation merged; Phase 8 ordinary and administrative CLI implementation candidate. Installed end-to-end operational service and PAM are not yet implemented.
+**Status:** consolidated initial-release baseline; the development foundation, central storage and reconciliation engine are merged; the authentication/authorization core and central transport are merged; local discovery implementation and required live coverage on both targets are validated. Phase 7 foreground host reporting implementation merged; Phase 8 ordinary and administrative CLI implemented; Phase 9 PAM and Phase 10 RPM candidates have demonstrated basic live operation on both targets, including the eight enforcing PAM notice combinations. Full deployment/system acceptance is still open (see development_roadmap.md).
 
 This is the authoritative description of **required behavior**. Python-specific design constraints are in `requirements-dev.md`; testing requirements are in `regression_testing_requirements.md`. The roadmap assigns outstanding implementation decisions to gates. Requirement IDs are stable across this reorganization.
 

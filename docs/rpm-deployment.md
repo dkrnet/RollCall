@@ -1,9 +1,11 @@
 # Phase 10 RPM deployment — payload candidate
 
-**Status:** development candidate, not a released or live-validated RPM.
-The source-test installer remains the verified end-to-end test path.
-The first Phase 10 PR establishes the package payload and inactive service
-units. Production SELinux domain/socket policy is now an RPM-managed candidate; see [confinement plan](selinux-deployment.md) for automatic module lifecycle and path relabeling, RPM-managed fapolicyd trust and enforcing-host qualification. Real target RPM builds and live acceptance are remaining gates. The Phase 10b setup utility is a candidate with isolated tests; installed target qualification remains required.
+**Status:** development candidate; owner-confirmed basic live RPM operation
+and enforcing login-notice matrix on RHEL 8/9. Not a production release.
+The RPM-managed policy, setup commands and package payload have been exercised
+on target hosts; see the [confinement plan](selinux-deployment.md) and
+[Phase 10c acceptance checklist](#phase-10c-acceptance-checklist) for remaining
+qualification. The source-test installer is a separate development path.
 Do not install the broad source-test SELinux grants on a production host or
 disable SELinux/fapolicyd to make this candidate work.
 
@@ -319,10 +321,11 @@ is still referenced by a manually customized stack. Manual setup remains
 possible using the samples in `/usr/share/doc/rollcall/pam`.
 
 Owner reported successful basic RPM repository and reporter operation across
-RHEL 8/9 server/client combinations; FreeIPA-managed administration/enrollment
-group access worked on the RHEL 8 repository after a full service/socket
-restart and fresh login, with RHEL 8 and 9 clients. PAM activation/notice
-testing in the installed RPM environment remains a distinct gate.
+RHEL 8/9 server/client combinations; FreeIPA-managed group access worked on the
+RHEL 8 repository after a full service/socket restart and fresh login, with
+RHEL 8 and 9 clients. After the cgroup/IP policy corrections in PRs #78 and
+#79, the owner also confirmed all four PAM services work on both RPM-installed
+client versions with SELinux enforcing. See the recorded matrix below.
 
 ## Upgrade, rollback and acceptance
 
@@ -343,12 +346,154 @@ updated services after the transaction. No automatic unenrollment occurs
 on uninstall. Do not remove the existing server database for client
 reinstallation testing.
 
-Remaining acceptance: production role-specific SELinux policy (including
-PAM and HTTPS private socket access without grants to all unconfined
-services), package-managed fapolicyd trust on enforcing hosts, streamlined
-authenticated enrollment with same-UUID recovery, real RPM builds and
-inspection, isolated independent/combined installs on each RHEL version,
-coexistence with an unrelated Apache instance, service startup/reboot,
-fully functional PAM logins, package upgrade and final erase with data and
-configuration retained as documented. This phase is not complete until
-these gates pass.
+## Phase 10c acceptance checklist
+
+### Results reported by the owner (2026-12-21)
+
+| Repository version | RHEL 8 reporter | RHEL 9 reporter |
+| --- | --- | --- |
+| RHEL 8 | Basic operation passed | Basic operation passed |
+| RHEL 9 | Basic operation passed | Basic operation passed |
+
+| Login service (RPM client, SELinux enforcing) | RHEL 8 | RHEL 9 |
+| --- | --- | --- |
+| Console | Pass | Pass |
+| SSH | Pass | Pass |
+| GDM | Pass | Pass |
+| XRDP | Pass | Pass |
+
+Other reported results:
+
+- Basic automated RPM client setup and enrollment work.
+- FreeIPA-managed groups worked with the RHEL 8 repository after a full
+  restart of the repository services/sockets and a fresh login.
+- RHEL 9 uninstall/reinstall successfully auto-enrolled again against the
+  updated RHEL 8 repository. Exact same-UUID/credential preservation has not
+  yet been separately recorded for both releases.
+- A user's .hushlogin can intentionally suppress console notice output.
+- RHEL 8 graphical correlation required legacy cgroup traversal/metadata
+  permissions; RHEL 9 passed after the initial cgroup fix. PR #79 addressed
+  the RHEL 8 AVCs and confined IP address collection, with no net_admin grant.
+  Its [regression workflow](https://github.com/dkrnet/RollCall/actions/runs/50910018588)
+  succeeded. This is not an independently collected live artifact/negative
+  test record.
+
+### Remaining checks (run in order on authorized isolated hosts)
+
+For each step record RHEL release, source revision, matching RPM version/release,
+role(s), SELinux state, fapolicyd state where applicable, pass/fail/not exercised,
+and the observed result. Redact host/user/session identifiers and secrets when
+sharing evidence. Keep a separate privileged console/recovery path available
+for PAM, service, policy and package lifecycle tests.
+
+1. **Baseline and package inspection (RT-PKG-001/002, RT-PAM-005).**
+   - [ ] On both RHEL builds, inspect actual all/default, independent client
+     and independent server RPM artifacts, dependencies and scriptlets with
+     the build commands above. Check exact common dependency, expected
+     interpreter, native PAM module where selected, role-only files/policy
+     and no automatic PAM/enrollment/firewall modifications.
+   - [ ] On each installed host, inspect the role modules and labels and
+     verify both overall enforcement and that neither RollCall domain is
+     permissive. Review AVCs and confirm real report freshness, hostname
+     refresh, and no recurring IP execution failures. Host IP/MAC values
+     are not exposed by the current host-list projection; verifying the
+     persisted address set needs a separately reviewed read-only diagnostic,
+     not a direct live database mutation. Confirm fapolicyd RPM trust and
+     actual code execution if active; if not active, mark that case untested.
+
+   Read-only initial commands (on each host):
+   ```bash
+   cat /etc/redhat-release
+   rpm -q rollcall-common rollcall-client rollcall-server
+   getenforce
+   sudo semanage permissive -l
+   sudo semodule -lfull | grep rollcall
+   systemctl is-active fapolicyd
+   ps -eZ | grep rollcall
+   sudo ls -lZ /run/rollcall/
+   sudo ss -xlZz | grep /run/rollcall/
+   sudo ausearch -m AVC,USER_AVC -ts recent
+   ```
+
+   On a repository, run `rollcall-admin hosts --all --verbose` as an authorized
+   administrator; on each client, run `rollcall list` as a regular user.
+   Compare the recent last-report and last-complete timestamps with normal
+   report cadence (default approximately one minute). A role RPM not
+   installed on a role-only host is expected.
+
+2. **Service restart, reboot and interruption (RT-042/043/044/045,
+   RT-TIME-001, RT-PKG-001).**
+   - [ ] Keep a test user's session open; stop just one reporter and confirm
+     last-known records remain visible/stale after the configured freshness
+     interval. Log the test user out while the reporter is down; restart
+     it and verify a fresh complete inventory reconciles the absent session.
+     No records on other hosts are deleted. Repeat on each release.
+   - [ ] Restart the dedicated repository stack (not unrelated httpd):
+     stop rollcall-httpd, rollcall-server, rollcall-admin.socket and
+     rollcall-proxy.socket, then start rollcall-httpd. Check state and host
+     UUID persistence, socket labels and fresh inventories from both clients.
+   - [ ] On disposable hosts explicitly enable the appropriate service
+     (`rollcall-client` or `rollcall-httpd`) if boot startup is desired;
+     reboot and check the service, expected domain and labels. A changed
+     client boot ID without independent continuity proof must be held;
+     independently verify identity before any approve-instance operation
+     and verify prior-boot reconciliation only after approval. Restore
+     original enablement choices afterward.
+   - [ ] With reporter or repository unavailable, test all login paths
+     (including logout) and verify ordinary login still succeeds within
+     the approved bounded display behavior; re-enable normal reporting.
+     Confirm no accumulation of workers or orphan notices.
+
+3. **Enrollment, PAM and package lifecycle (RT-ENROLL-003/004,
+   RT-PAM-003/004, RT-PKG-001).**
+   - [ ] Exercise separate role installations and combined installation on
+     each release. Check initial inactivity, no enrollment or added PAM
+     lines before explicit setup. Test direct group enrollment (including
+     FreeIPA), passwordless SSH, authenticated SSH/sudo as applicable,
+     batch and dedicated-key paths, CA validation and rejected wrong CA.
+   - [ ] Run standalone --disable-pam and --enable-pam on each existing
+     enrolled client; verify only managed entries/hooks change, no enrollment
+     change and all four notices return after reactivation.
+   - [ ] Record the host UUID and enrollment-status before an isolated
+     upgrade and repeat after restart; ensure matching common dependencies,
+     role policy replacement, restored labels, preserved config/CA/key,
+     complete reports and the login matrix. Use matching old/new RPM sets
+     and retain a protected backup for rollback.
+   - [ ] Disable PAM explicitly, erase just the client role, and verify
+     retained enrollment/config, removed role policy, other role and
+     common policy unaffected. Reinstall, enroll if needed, verify exact
+     UUID and key continuity and all four notices. Repeat on RHEL 8/9.
+     Test server-only erase/reinstall separately with backups; verify
+     shared common removal only after both roles, policy cleanup and data
+     retention. Do not remove the server host record to force a test pass.
+
+4. **Confinement and coexistence (RT-PKG-001/002, RT-PAM-002/005).**
+   - [ ] Verify real server/proxy/client process and socket peer labels,
+     private PAM socket permissions, proxy/admin separation, unauthorized
+     user/Apache access refusal, key and database protection, and properly
+     authorized group access on both releases. Follow the
+     [confinement plan](selinux-deployment.md); do not widen policy to
+     make a negative test succeed.
+   - [ ] Test the separate Apache instance alongside an unrelated
+     compatible site, before/during/after RollCall install, restart and
+     erase. Verify other site's service/config/port/TLS remain unaffected.
+     Test fapolicyd enforcement with the RPM backend on both targets
+     when configured; do not weaken site policy.
+
+5. **Backup, restore and rollback (RT-STORAGE-002, RT-PKG-001).**
+   - [ ] In a disposable repository, record known host IDs, session
+     records and last report/complete inventory, stop the dedicated
+     services/sockets, back up the entire data directory/config/key and
+     matching RPM set in protected storage, then validate recovery into
+     an inactive isolated repository using the procedures above.
+     Check database ownership/labels and persistence before restarting
+     clients; verify reporting resumes normally. Never overwrite a live
+     repository or run an older binary against a newer schema.
+   - [ ] Exercise matching pre-upgrade RPM + compatible backup rollback
+     on the disposable host, including policy replacement, service startup,
+     retained configuration and preserved identity. Record results.
+
+Phase 10 remains open until the relevant checks are passed, with any
+unexercised security-dependent deployment case explicitly resolved before
+release. Phase 11 covers comprehensive system acceptance, supported scale
+and security review; the initial login matrix does not replace those gates.
