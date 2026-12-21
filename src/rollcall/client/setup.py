@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
 import selectors
 import shlex
 import socket
@@ -27,6 +26,7 @@ CONFIG = Path("/etc/rollcall/client.conf")
 CA_REMOTE = "/etc/rollcall/repository-ca.pem"
 SSH = "/usr/bin/ssh"
 SERVICE = "rollcall-client.service"
+SUDO_PROMPT = b"RollCall repository sudo password: "
 
 
 class SetupError(ValueError):
@@ -43,14 +43,20 @@ def origin_for(host, port):
     return "https://" + host.lower() + ("" if port == 443 else ":" + str(port))
 
 
-def ssh_args(host, account, batch, *, enrollment=False):
+def ssh_args(host, account, batch, *, enrollment=False, control_path=None, close=False, identity_file=None):
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}", account):
         raise SetupError("Invalid repository SSH account")
+    if identity_file is not None and not Path(identity_file).is_absolute():
+        raise SetupError("SSH identity file must be an absolute path")
     return [SSH, "-F", "/dev/null", "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
-            "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no",
-            "-o", "ControlPath=none",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "ControlMaster=" + ("auto" if control_path and not close else "no"),
+            "-o", "ControlPath=" + (str(control_path) if control_path else "none"),
+            *(["-o", "ControlPersist=300"] if control_path and not close else []),
+            *(["-O", "exit"] if close else []),
+            *(["-i", str(identity_file)] if identity_file is not None else []),
             "-o", "BatchMode=" + ("yes" if batch else "no"),
             "-o", "StrictHostKeyChecking=" + ("yes" if batch else "ask"),
             *(["-tt"] if enrollment and not batch else ["-T", "-n"]),
@@ -109,16 +115,114 @@ def validate_ca(data):
         raise SetupError("Expected public CA certificates only") from None
 
 
-def fetch_ca(host, account, batch):
-    # Bound transfer on disk independently of network time; never persist a transcript.
-    def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_CA + 1, MAX_CA + 1))
-    with tempfile.TemporaryFile() as output:
-        subprocess.run(ssh_args(host, account, batch) + ["cat " + CA_REMOTE],
-                       stdout=output, timeout=75 if batch else 300,
-                       check=True, preexec_fn=limit)
-        output.seek(0)
-        return output.read(MAX_CA + 1)
+class SSHConnection:
+    """One private, short-lived OpenSSH multiplexing socket per setup attempt."""
+    def __init__(self, args):
+        self.args = args
+        self.directory = None
+        self.control = None
+
+    def __enter__(self):
+        return self
+
+    def prepare(self):
+        if self.directory is not None:
+            return
+        if not self.args.ssh_user:
+            if self.args.batch:
+                raise SetupError("Batch setup requires --ssh-user")
+            self.args.ssh_user = input("Repository enrollment administrator SSH account: ").strip()
+        ssh_args(self.args.repository, self.args.ssh_user, self.args.batch,
+                 identity_file=self.args.identity_file)
+        if not self.args.batch:
+            print("Independently verify any first-use SSH host fingerprint before accepting.")
+        # A short, randomly named 0700 directory avoids sockaddr length limits
+        # and prevents reuse of a control socket owned by another invocation.
+        self.directory = tempfile.TemporaryDirectory(prefix="rollcall-ssh-", dir="/tmp")
+        self.control = Path(self.directory.name) / "control"
+
+    def command(self, *, enrollment=False):
+        self.prepare()
+        return ssh_args(self.args.repository, self.args.ssh_user, self.args.batch,
+                        enrollment=enrollment, control_path=self.control,
+                        identity_file=self.args.identity_file)
+
+    def __exit__(self, *_):
+        if self.directory is not None:
+            try:
+                if self.control.exists():
+                    subprocess.run(ssh_args(self.args.repository, self.args.ssh_user, True,
+                                            control_path=self.control, close=True),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=5, check=False)
+            except (OSError, subprocess.SubprocessError):
+                # ControlPersist is finite even if a failed connection cannot
+                # be explicitly shut down. Never mask the enrollment outcome.
+                pass
+            finally:
+                self.directory.cleanup()
+
+
+def capture_ssh(command, *, timeout, maximum, stage, sudo_prompt=False, show_output=False,
+                show_stderr=False):
+    """Bound both output streams; leave authentication input to SSH and sudo."""
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    stderr_count = 0
+    tail = b""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ, "stdout")
+                selector.register(child.stderr, selectors.EVENT_READ, "stderr")
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    ready = selector.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise SetupError(f"SSH {stage} deadline exceeded")
+                    for key, _ in ready:
+                        block = os.read(key.fileobj.fileno(), 4096)
+                        if not block:
+                            selector.unregister(key.fileobj)
+                            continue
+                        if key.data == "stderr":
+                            stderr_count += len(block)
+                            if stderr_count > MAX_RESULT:
+                                raise SetupError(f"SSH {stage} output exceeds limit")
+                            if show_output or show_stderr:
+                                sys.stderr.buffer.write(block)
+                                sys.stderr.buffer.flush()
+                            continue
+                        output.extend(block)
+                        if len(output) > maximum:
+                            raise SetupError(f"SSH {stage} output exceeds limit")
+                        if show_output:
+                            sys.stdout.buffer.write(block)
+                            sys.stdout.buffer.flush()
+                        elif sudo_prompt:
+                            # A remote PTY merges sudo's stderr into stdout.
+                            # Relay only the known prompt, including split reads,
+                            # without reading or forwarding the user's password.
+                            combined = tail + block
+                            for _ in range(combined.count(SUDO_PROMPT)):
+                                print(SUDO_PROMPT.decode("ascii"), end="", file=sys.stderr, flush=True)
+                            tail = combined[-(len(SUDO_PROMPT) - 1):]
+            if child.wait(timeout=max(.001, deadline - time.monotonic())) != 0:
+                raise SetupError(f"SSH {stage} failed")
+            return bytes(output)
+        except subprocess.TimeoutExpired:
+            raise SetupError(f"SSH {stage} deadline exceeded") from None
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def fetch_ca(connection):
+    args = connection.args
+    return capture_ssh(connection.command() + ["cat " + CA_REMOTE],
+                       timeout=75 if args.batch else 300, maximum=MAX_CA,
+                       stage="CA retrieval", show_stderr=args.show_ssh_output)
 
 
 def remote_command(derivative, kind, hostname, public, sudo, batch):
@@ -127,7 +231,9 @@ def remote_command(derivative, kind, hostname, public, sudo, batch):
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,253}", hostname):
         raise SetupError("Invalid local hostname; use manual enrollment")
     encoded = base64.b64encode(public.encode("ascii")).decode("ascii")
-    privilege = "sudo -n " if sudo and batch else "sudo " if sudo else ""
+    privilege = ""
+    if sudo:
+        privilege = "sudo -n " if batch else "sudo -p " + shlex.quote(SUDO_PROMPT.decode("ascii")) + " "
     return (
         "umask 077; key=$(mktemp /tmp/rollcall-enrollment.XXXXXXXX) || exit 1; "
         "trap 'rm -f \"$key\"' EXIT; "
@@ -153,36 +259,14 @@ def result_id(raw):
         raise SetupError("Enrollment was not confirmed") from None
 
 
-def enroll_ssh(host, account, batch, command):
-    # Interactive SSH and sudo must retain stdin and surface prompts immediately.
-    # Keep output only in bounded memory; never write an authentication transcript.
-    deadline = time.monotonic() + (75 if batch else 300)
-    with subprocess.Popen(ssh_args(host, account, batch, enrollment=True) + [command],
-                          stdout=subprocess.PIPE) as child:
-        data = bytearray()
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ)
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise SetupError("SSH enrollment deadline exceeded")
-                    block = os.read(child.stdout.fileno(), 4096)
-                    if not block:
-                        break
-                    if not batch:
-                        sys.stdout.buffer.write(block)
-                        sys.stdout.buffer.flush()
-                    data.extend(block)
-                    if len(data) > MAX_RESULT:
-                        raise SetupError("SSH enrollment output exceeds limit")
-            if child.wait(timeout=max(.001, deadline - time.monotonic())) != 0:
-                raise SetupError("SSH enrollment did not succeed")
-            return result_id(data)
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+def enroll_ssh(connection, command):
+    args = connection.args
+    interactive_sudo = args.sudo and not args.batch
+    data = capture_ssh(connection.command(enrollment=interactive_sudo) + [command],
+                       timeout=75 if args.batch else 300, maximum=MAX_RESULT,
+                       stage="enrollment", sudo_prompt=interactive_sudo,
+                       show_output=args.show_ssh_output)
+    return result_id(data)
 
 
 def select_key(state, saved):
@@ -235,7 +319,7 @@ def configure(args, config=CONFIG):
     state.mkdir(mode=0o700, exist_ok=True)
     safe_directory(state, private=True)
     lock = os.open(state / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-    with os.fdopen(lock, "rb") as stream:
+    with os.fdopen(lock, "rb") as stream, SSHConnection(args) as connection:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original = read_private(config, MAX_CA)
         existing = load_client_config(config)
@@ -273,13 +357,9 @@ def configure(args, config=CONFIG):
             if hashlib.sha256(data).hexdigest() != args.ca_sha256.lower():
                 raise SetupError("Manual CA fingerprint mismatch")
         else:
-            if not args.ssh_user:
-                if args.batch:
-                    raise SetupError("Batch setup requires --ssh-user")
-                args.ssh_user = input("Repository enrollment administrator SSH account: ").strip()
             if not args.batch:
-                print("Independently verify any first-use SSH host fingerprint before accepting.")
-            data = fetch_ca(args.repository, args.ssh_user, args.batch)
+                print("Retrieving repository CA...")
+            data = fetch_ca(connection)
         validate_ca(data)
         digest = hashlib.sha256(data).hexdigest()
         if (saved and digest != saved["ca_sha256"]) or (
@@ -306,15 +386,14 @@ def configure(args, config=CONFIG):
         elif binding.get("host_id"):
             host_id = uuid_id(binding["host_id"])
         else:
-            if not args.ssh_user:
-                if args.batch:
-                    raise SetupError("Batch enrollment requires --ssh-user")
-                args.ssh_user = input("Repository enrollment administrator SSH account: ").strip()
+            connection.prepare()
             command = remote_command(derivative, kind, socket.gethostname(), public.canonical_key,
                                      args.sudo, args.batch)
+            if not args.batch:
+                print("Enrolling host...")
             binding["attempted"] = True
             persist()
-            host_id = enroll_ssh(args.repository, args.ssh_user, args.batch, command)
+            host_id = enroll_ssh(connection, command)
         binding["host_id"] = host_id
         persist()
         parser = configparser.ConfigParser(interpolation=None)
@@ -339,8 +418,11 @@ def main(argv=None):
     parser.add_argument("repository", help="Repository DNS hostname")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--ssh-user")
+    parser.add_argument("--identity-file", type=Path, help="Optional absolute path to an SSH login key")
     parser.add_argument("--sudo", action="store_true", help="Use repository-side sudo instead of direct enrollment")
     parser.add_argument("--batch", action="store_true", help="Require already trusted SSH host key and noninteractive authentication")
+    parser.add_argument("--show-ssh-output", action="store_true",
+                        help="Show SSH diagnostics and remote enrollment output (for unusual auth prompts)")
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--ca-sha256")
     parser.add_argument("--host-id", help="Independently verified existing host UUID (manual recovery)")
@@ -350,6 +432,10 @@ def main(argv=None):
     if os.geteuid() != 0:
         print("Run rollcall-setup as local root.", file=sys.stderr)
         return 3
+    if args.identity_file is not None and not args.identity_file.is_absolute():
+        parser.error("--identity-file requires an absolute path")
+    if args.batch and args.show_ssh_output:
+        parser.error("--show-ssh-output is for interactive setup")
     if bool(args.ca_file) != bool(args.ca_sha256) or (args.host_id and args.retry_confirmed):
         parser.error("Use manual CA file and digest together; choose one recovery method")
     try:

@@ -214,10 +214,19 @@ Default HTTPS port is 8443; the SSH connection uses port 22. The utility
 uses the local root SSH identity and standard known-hosts files, with
 independent host-key verification (check the fingerprint out of band on first
 use). It intentionally does not load arbitrary SSH configuration, forward
-agents or persist passwords. CA retrieval and enrollment are separate bounded
-SSH connections using the same account; SSH may prompt again. Direct
-enrollment is the default; `--sudo` uses remote sudo (interactive terminal,
-or `sudo -n` in explicit batch mode). The server publishes the public CA at
+agents or collect passwords. CA retrieval and enrollment reuse an authenticated
+SSH connection where available, via a private per-invocation control socket
+closed at setup completion (five-minute idle fallback). SSH itself selects
+authentication: passwordless SSH works without a password prompt, and SSH
+prompts directly on the controlling terminal only when necessary. The default
+SSH login keys available to local root or its SSH agent are used; use
+`--identity-file /absolute/path/to/key` for a nondefault login key.
+Direct enrollment is the default; `--sudo` uses remote sudo (interactive
+terminal with a distinct password prompt if needed, or `sudo -n` in explicit
+batch mode). Routine SSH and remote output is bounded and suppressed; no
+authentication transcript is saved. If unusual SSH/sudo authentication prompts
+or diagnostics are needed, explicitly use `--show-ssh-output` in interactive
+mode. `--batch` never requests credentials. The server publishes the public CA at
 the path above. The setup validates the public PEM, pins its digest and
 verifies the HTTPS hostname and certificate before any enrollment. It chooses
 a compatible root-owned SSH RSA, ECDSA or Ed25519 key, or creates a dedicated
