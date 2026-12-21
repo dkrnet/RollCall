@@ -23,6 +23,9 @@ PAM_DIR=/etc/pam.d
 PROFILE_DIR=/etc/profile.d
 AUTOSTART_DIR=/etc/xdg/autostart
 PAM_TEST=0
+ASSUME_YES=0
+ACTIVATE_PAM=0
+declare -A INSTALL_OPTIONS=()
 SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 GROUPS_TEST=(rollcall-test-svc rollcall-test-proxy rollcall-test-local rollcall-test-auditors rollcall-test-admins rollcall-test-enrollment)
 USERS_TEST=(rollcall-test-svc rollcall-test-proxy)
@@ -38,9 +41,33 @@ for unit in "${UNIT_NAMES[@]}"; do PATHS+=("$UNITS/$unit"); done
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache] [--batch-enrollment] [--pam-test]
-       sudo bash scripts/install-test.sh --client-repository FQDN [--port PORT] [--sudo-enrollment] [--pam-test]
-       sudo bash scripts/install-test.sh --uninstall
+Usage: sudo bash scripts/install-test.sh [installation options]
+       sudo bash scripts/install-test.sh --uninstall [--yes]
+  --role ROLE              server, client, or both.
+  --repository FQDN        Repository DNS name (single IPv4 resolution).
+  --repository-ip IP       Repository IPv4 address (must match DNS).
+  --yes                    Approve routine test install, RPM and enrollment
+                           confirmations, or uninstall; never approve a retry
+                           with an unknown enrollment outcome.
+  --activate-pam           Explicitly approve PAM activation after readiness
+                           checks; requires --pam-test.
+  --tls-mode test|site      Generate a test CA or use site TLS files.
+  --tls-cert PATH          Site public certificate and chain.
+  --tls-key PATH           Site root-owned private key (path only).
+  --tls-ca PATH            Site CA bundle.
+  --ssh-user ACCOUNT       Repository SSH account for CA and enrollment.
+  --enrollment-method sudo|direct
+                           Authorization on the repository for remote enrollment.
+  --key-choice ssh|dedicated
+                           Choose existing SSH or dedicated RollCall host key.
+  --ssh-key PATH           Existing standard SSH host private-key path.
+  --ca-retrieval ssh|manual
+                           Public CA acquisition; default SSH.
+  --ca-file PATH --ca-sha256 HEX
+                           Independently transferred CA and trusted SHA-256.
+  --host-id UUID           Existing manually assigned enrollment UUID.
+  --baseos-repo ID --appstream-repo ID
+                           Approved local RPM repository IDs.
   --port PORT              Repository HTTPS port (server prefers free 8443).
   --allow-existing-apache  Permit an active httpd.service without modifying,
                            stopping, restarting or upgrading it. All required
@@ -74,6 +101,14 @@ ask() {
     REPLY=${REPLY:-$default}
 }
 confirm() { ask "$1 (type yes)" no; [[ $REPLY == yes ]]; }
+approve() {
+    if (( ASSUME_YES )); then printf 'Approved by --yes: %s\n' "$1"; return 0; fi
+    confirm "$1"
+}
+ask_option() {
+    local key=$1 prompt=$2 default=${3-}
+    if [[ -n ${INSTALL_OPTIONS[$key]:-} ]]; then REPLY=${INSTALL_OPTIONS[$key]}; else ask "$prompt" "$default"; fi
+}
 exists() { [[ -e $1 || -L $1 ]]; }
 absent() { ! exists "$1" || die "Existing path not owned by this installer: $1"; }
 root_dir() {
@@ -133,8 +168,34 @@ parse_options() {
     REQUESTED_PORT=
     ACTION=install
     PAM_TEST=0
+    ASSUME_YES=0
+    ACTIVATE_PAM=0
+    INSTALL_OPTIONS=()
+    local install_flag=0 key value
     while (( $# )); do
+        case "$1" in --uninstall|--yes|-h|--help) ;; *) install_flag=1;; esac
         case "$1" in
+            --yes) ASSUME_YES=1 ;;
+            --activate-pam) ACTIVATE_PAM=1 ;;
+            --role|--repository|--repository-ip|--tls-mode|--tls-cert|--tls-key|--tls-ca|--ssh-user|--enrollment-method|--key-choice|--ssh-key|--ca-retrieval|--ca-file|--ca-sha256|--host-id|--baseos-repo|--appstream-repo)
+                [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Missing value for $1."
+                key=${1#--}; value=$2
+                case "$key" in
+                    repository) key=dns; dns_valid "$value" || die "Invalid repository DNS name." ;;
+                    repository-ip) key=ip; ip_valid "$value" || die "Invalid repository IPv4 address." ;;
+                    role) role_valid "$value" || die "Invalid role." ;;
+                    tls-mode) key=pki-mode; [[ $value == test || $value == site ]] || die "Invalid TLS mode." ;;
+                    ssh-user) ssh_login_valid "$value" || die "Invalid SSH account." ;;
+                    enrollment-method) [[ $value == direct || $value == sudo ]] || die "Invalid enrollment method." ;;
+                    key-choice) [[ $value == ssh || $value == dedicated ]] || die "Invalid key choice." ;;
+                    ssh-key) key=key-path; [[ $value =~ ^/etc/ssh/ssh_host_[A-Za-z0-9_-]+_key$ ]] || die "Invalid SSH host key path." ;;
+                    ca-retrieval) [[ $value == ssh || $value == manual ]] || die "Invalid CA retrieval method." ;;
+                    ca-sha256) [[ $value =~ ^[0-9a-fA-F]{64}$ ]] || die "Invalid CA SHA-256."; value=${value,,} ;;
+                    host-id) uuid_valid "$value" || die "Invalid host UUID." ;;
+                    baseos-repo|appstream-repo) [[ $value =~ ^[A-Za-z0-9_.:-]+$ ]] || die "Invalid RPM repository ID." ;;
+                esac
+                [[ -z ${INSTALL_OPTIONS[$key]:-} ]] || die "Specify $1 once."
+                INSTALL_OPTIONS[$key]=$value; shift ;;
             --allow-existing-apache) ALLOW_EXISTING_APACHE=1 ;;
             --batch-enrollment) BATCH_ENROLLMENT=1 ;;
             --client-repository)
@@ -151,13 +212,38 @@ parse_options() {
                 [[ -z $REQUESTED_PORT ]] || die "Specify --port once."
                 REQUESTED_PORT=${1#*=}
                 port_valid "$REQUESTED_PORT" || die "Invalid port; choose an integer 1–65535." ;;
-            --uninstall) [[ $# == 1 && $ACTION == install && $ALLOW_EXISTING_APACHE == 0 && $BATCH_ENROLLMENT == 0 && -z $REQUESTED_PORT && -z $QUICK_REPOSITORY && $QUICK_SUDO == 0 && $PAM_TEST == 0 ]] || die "Use --uninstall alone."; ACTION=uninstall ;;
+            --uninstall) [[ $ACTION == install ]] || die "Specify --uninstall once."; ACTION=uninstall ;;
             -h|--help) ACTION=help; return ;;
             *) usage >&2; die "Unknown argument: $1" ;;
         esac
         shift
     done
+    if [[ $ACTION == uninstall ]]; then
+        (( ! install_flag )) || die "Use --uninstall only with optional --yes."
+        return 0
+    fi
+    (( ! ACTIVATE_PAM || PAM_TEST )) || die "--activate-pam requires --pam-test."
     [[ $QUICK_SUDO == 0 || -n $QUICK_REPOSITORY ]] || die "--sudo-enrollment requires --client-repository."
+    [[ $QUICK_SUDO == 0 || -z ${INSTALL_OPTIONS[enrollment-method]:-} ]] || die "Specify only one enrollment method."
+    if [[ -n $QUICK_REPOSITORY ]]; then
+        [[ -z ${INSTALL_OPTIONS[role]:-} && -z ${INSTALL_OPTIONS[dns]:-} && -z ${INSTALL_OPTIONS[ip]:-} ]] ||
+            die "--client-repository already selects client role and repository endpoint."
+    fi
+    if [[ -n ${INSTALL_OPTIONS[ca-file]:-} || -n ${INSTALL_OPTIONS[ca-sha256]:-} ]]; then
+        [[ -n ${INSTALL_OPTIONS[ca-file]:-} && -n ${INSTALL_OPTIONS[ca-sha256]:-} ]] || die "Supply both --ca-file and --ca-sha256."
+        [[ ${INSTALL_OPTIONS[ca-retrieval]:-manual} == manual ]] || die "Manual CA files require manual retrieval."
+        INSTALL_OPTIONS[ca-retrieval]=manual
+    fi
+    if [[ -n ${INSTALL_OPTIONS[tls-cert]:-} || -n ${INSTALL_OPTIONS[tls-key]:-} || -n ${INSTALL_OPTIONS[tls-ca]:-} ]]; then
+        [[ -n ${INSTALL_OPTIONS[tls-cert]:-} && -n ${INSTALL_OPTIONS[tls-key]:-} && -n ${INSTALL_OPTIONS[tls-ca]:-} ]] ||
+            die "Supply all three site TLS paths."
+        [[ ${INSTALL_OPTIONS[pki-mode]:-site} == site ]] || die "Site TLS files require site mode."
+        INSTALL_OPTIONS[pki-mode]=site
+    fi
+    if [[ -n ${INSTALL_OPTIONS[key-path]:-} ]]; then
+        [[ ${INSTALL_OPTIONS[key-choice]:-ssh} == ssh ]] || die "--ssh-key requires SSH key choice."
+        INSTALL_OPTIONS[key-choice]=ssh
+    fi
     [[ -z $QUICK_REPOSITORY || $ALLOW_EXISTING_APACHE == 0 ]] || die "--client-repository is client-only."
 }
 choose_port() {
@@ -282,7 +368,13 @@ check_http_port() {
 uuid_valid() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
 read_choice() {
     local key=$1 prompt=$2 default=${3-}
-    if exists "$STATE/$key"; then REPLY=$(saved "$key"); else ask "$prompt" "$default"; fi
+    if exists "$STATE/$key"; then
+        REPLY=$(saved "$key")
+        [[ -z ${INSTALL_OPTIONS[$key]:-} || ${INSTALL_OPTIONS[$key]} == "$REPLY" ]] ||
+            die "Requested $key differs from saved value; uninstall before changing it."
+    else
+        ask_option "$key" "$prompt" "$default"
+    fi
 }
 check_marker() {
     root_dir "$STATE"
@@ -537,7 +629,7 @@ remove_test_contexts() {
 uninstall() {
     exists "$STATE" || die "No installer-owned deployment found; nothing removed."
     check_marker
-    confirm "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
+    approve "Stop and archive this RollCall test deployment? All RPMs remain installed" || exit 0
     local archive unit name value path dest
     if exists "$STATE/role"; then ROLE=$(saved role); role_valid "$ROLE" || die "Invalid saved role."; else ROLE=client; fi
     if ! server_role; then
@@ -637,7 +729,11 @@ configure_endpoint() {
         read_choice dns 'Repository DNS name (lowercase FQDN)' ''
         dns_valid "$REPLY" || die "Invalid DNS name."
         REPO_DNS=$REPLY; save dns "$REPO_DNS"
-        read_choice ip 'Repository IPv4 address' ''
+        if [[ -n ${INSTALL_OPTIONS[dns]:-} && -z ${INSTALL_OPTIONS[ip]:-} ]] && ! exists "$STATE/ip"; then
+            REPLY=$(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) || die "Repository DNS lookup failed."
+        else
+            read_choice ip 'Repository IPv4 address' ''
+        fi
         ip_valid "$REPLY" || die "Invalid IPv4 address."
         REPO_IP=$REPLY; save ip "$REPO_IP"
         [[ $(getent ahostsv4 "$REPO_DNS" | awk '{print $1}' | sort -u) == "$REPO_IP" ]] ||
@@ -664,7 +760,7 @@ preflight() {
             if getent passwd "$name" >/dev/null; then die "Existing user: $name"; fi
         done
         if [[ -z ${QUICK_REPOSITORY:-} ]]; then
-            confirm "Install on this disposable test host using reserved rollcall-test paths?" || exit 0
+            approve "Install on this disposable test host using reserved rollcall-test paths?" || exit 0
         fi
         install -d -m 0700 -o root -g root "$STATE"
         save format rollcall-test-installer-v1
@@ -673,6 +769,13 @@ preflight() {
         ! exists "$STATE/archive" || die "Uninstall is in progress; resume --uninstall first."
     fi
     configure_endpoint
+    local choice
+    for choice in pki-mode key-choice key-path host-id; do
+        if [[ -n ${INSTALL_OPTIONS[$choice]:-} ]] && exists "$STATE/$choice"; then
+            [[ ${INSTALL_OPTIONS[$choice]} == "$(saved "$choice")" ]] ||
+                die "Requested $choice differs from saved deployment."
+        fi
+    done
     configure_pam_test
     if server_role; then
         prepare_apache_layout
@@ -711,7 +814,7 @@ configure_pam_test() {
         printf 'PAM test services (existing files only):\n%s\n' "$services"
         printf 'Keep an independent root console/recovery session open. Review each service stack; the optional entry will be appended after existing session setup.\n'
         printf 'Isolated test SELinux policy grants selected SSH/GDM domains private PAM socket-file write and datagram sendto toward the shared unconfined_service_t domain; this broader peer-domain permission is not production policy.\n'
-        confirm "Prepare PAM test integration for these services on this isolated test host" || die "PAM test preparation declined."
+        approve "Prepare PAM test integration for these services on this isolated test host" || die "PAM test preparation declined."
         save pam-graphical "$graphical"
         save pam-services "$services"
     fi
@@ -800,7 +903,7 @@ WRAPPER
 cd "$OPT" || exit 0
 unset PYTHONHOME
 export PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-exec /usr/bin/timeout -k 1s 130s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock" "\$@"
+exec /usr/bin/timeout -k 1s 140s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock" "\$@"
 WRAPPER
         sed "s|/usr/libexec/rollcall/graphical-notice|$OPT/bin/graphical-notice|" "$SOURCE/config/pam/rollcall-graphical.desktop.example" |
             write_file "$STATE/pam-desktop-content" 0600
@@ -857,9 +960,9 @@ activate_pam_test() {
     if ! exists "$STATE/pam-approved"; then
         printf 'Proposed append to each listed service stack:\n%s\n' "$line"
         printf 'Review %s before confirming; only confirm after session setup (including pam_systemd).\n' "$PAM_DIR"
-        confirm "Activate optional RollCall PAM test entries (keep recovery access open)" || {
+        if (( ACTIVATE_PAM )); then printf 'PAM activation explicitly approved by --activate-pam.\n'; elif ! confirm "Activate optional RollCall PAM test entries (keep recovery access open)"; then
             printf 'PAM entries not activated; rerun to confirm later.\n'; return 0;
-        }
+        fi
         save pam-approved yes
     fi
     while IFS= read -r service; do
@@ -948,14 +1051,16 @@ packages() {
             die "Install the missing RPMs through the site's normal maintenance procedure before coexistence; no RPM transaction attempted."
         fi
         dnf repolist --enabled
-        ask "Approved local BaseOS repository ID"; local base=$REPLY
-        ask "Approved local AppStream repository ID"; local app=$REPLY
+        ask_option baseos-repo "Approved local BaseOS repository ID"; local base=$REPLY
+        ask_option appstream-repo "Approved local AppStream repository ID"; local app=$REPLY
         [[ $base =~ ^[A-Za-z0-9_.:-]+$ && $app =~ ^[A-Za-z0-9_.:-]+$ ]] || die "Invalid repository IDs."
-        confirm "Install missing vendor RPMs from these repositories (never removed by uninstall)?" || die "Install required RPMs and rerun."
+        approve "Install missing vendor RPMs from these repositories (never removed by uninstall)?" || die "Install required RPMs and rerun."
         if server_role && systemctl is-active --quiet httpd.service; then
             die "Apache became active; no RPM transaction attempted."
         fi
-        dnf --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
+        local dnf_options=()
+        if (( ASSUME_YES )); then dnf_options+=(-y); fi
+        dnf "${dnf_options[@]}" --disablerepo='*' --enablerepo="$base" --enablerepo="$app" install "${missing[@]}"
     fi
     if server_role; then
         [[ -r /etc/mime.types ]] || die "Missing /etc/mime.types; verify the mailcap RPM."
@@ -1283,9 +1388,9 @@ server_pki() {
                 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 14 -sha256 -extfile server.ext -out server.crt
             )
         else
-            ask "Path to site server certificate and chain"; local cert=$REPLY
-            ask "Path to site unencrypted server private key"; local key=$REPLY
-            ask "Path to trusted site CA bundle"; local ca=$REPLY
+            ask_option tls-cert "Path to site server certificate and chain"; local cert=$REPLY
+            ask_option tls-key "Path to site unencrypted server private key"; local key=$REPLY
+            ask_option tls-ca "Path to trusted site CA bundle"; local ca=$REPLY
             private_file "$key"
             install -m 0600 -- "$cert" "$temp/server.crt"
             install -m 0600 -- "$key" "$temp/server.key"
@@ -1430,13 +1535,13 @@ client_ca() {
     if server_role; then return; fi
     local source= fingerprint actual stage= login
     if ! exists "$CA"; then
-        if [[ -n ${QUICK_REPOSITORY:-} ]]; then REPLY=ssh; else ask "Repository public CA retrieval (ssh/manual)" ssh; fi
+        if [[ -n ${QUICK_REPOSITORY:-}${INSTALL_OPTIONS[ssh-user]:-} && -z ${INSTALL_OPTIONS[ca-retrieval]:-} ]]; then REPLY=ssh; else ask_option ca-retrieval "Repository public CA retrieval (ssh/manual)" ssh; fi
         case $REPLY in
             ssh)
                 if [[ -n ${QUICK_REPOSITORY:-} ]]; then
-                    ask "Repository enrollment administrator SSH account"
+                    ask_option ssh-user "Repository enrollment administrator SSH account"
                 else
-                    ask "Repository SSH account (ordinary or administrator)"
+                    ask_option ssh-user "Repository SSH account (ordinary or administrator)"
                 fi
                 login=$REPLY
                 stage=$(mktemp "$STATE/.ca-retrieval.XXXXXXXX")
@@ -1454,8 +1559,8 @@ client_ca() {
             *) die "Choose ssh or manual CA retrieval." ;;
         esac
         if [[ -z $source ]]; then
-            ask "Path to independently transferred public CA PEM"; source=$REPLY
-            ask "Trusted SHA-256 of the CA file (64 hex digits)"; fingerprint=${REPLY,,}
+            ask_option ca-file "Path to independently transferred public CA PEM"; source=$REPLY
+            ask_option ca-sha256 "Trusted SHA-256 of the CA file (64 hex digits)"; fingerprint=${REPLY,,}
             [[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || die "Invalid CA fingerprint."
             actual=$(sha256sum < "$source" | cut -d' ' -f1)
             [[ $actual == "$fingerprint" ]] || die "CA file hash mismatch."
@@ -1466,6 +1571,8 @@ client_ca() {
         if [[ -n $stage ]]; then rm -f "$stage"; fi
     fi
     [[ $(sha256sum "$CA" | cut -d' ' -f1) == "$(saved ca-hash)" ]] || die "CA has changed."
+    [[ -z ${INSTALL_OPTIONS[ca-sha256]:-} || ${INSTALL_OPTIONS[ca-sha256]} == "$(saved ca-hash)" ]] ||
+        die "Requested CA fingerprint differs from saved deployment."
 }
 # The command is executed only on the repository. A remote client may use
 # an already trusted SSH connection as an administrator, not the HTTPS API.
@@ -1584,7 +1691,7 @@ automatic_enrollment() {
 }
 choose_enrollment() {
     local derivative=$1 kind=$2 name=$3 retry_allowed=1 attempted=0
-    if ! exists "$STATE/host-id"; then
+    if ! exists "$STATE/host-id" && [[ -z ${INSTALL_OPTIONS[host-id]:-} ]]; then
         if exists "$STATE/enrollment-attempted"; then
             printf 'Previous automatic enrollment attempted. Check repository host list for an existing enrollment.\n'
             if ! confirm "Have you verified that the previous attempt did not create a host enrollment?"; then
@@ -1593,21 +1700,21 @@ choose_enrollment() {
         fi
         if (( retry_allowed )); then
             if server_role; then
-                if confirm "Confirm this host identity and enroll now using the local repository administrator interface?"; then
+                if approve "Confirm this host identity and enroll now using the local repository administrator interface?"; then
                     attempted=1
                     if automatic_enrollment "$derivative" "$kind" "$name"; then return; fi
                 fi
-            elif [[ -n ${QUICK_REPOSITORY:-} ]] || confirm "Confirm this host identity and enroll now via administrator SSH?"; then
+            elif [[ -n ${QUICK_REPOSITORY:-} ]] || approve "Confirm this host identity and enroll now via administrator SSH?"; then
                 local login method
                 if [[ -n ${QUICK_REPOSITORY:-} ]]; then
                     login=${SSH_ENROLLMENT_ACCOUNT:-}
-                    if [[ -z $login ]]; then ask "Repository enrollment administrator SSH account"; login=$REPLY; fi
-                    method=direct
+                    if [[ -z $login ]]; then ask_option ssh-user "Repository enrollment administrator SSH account"; login=$REPLY; fi
+                    method=${INSTALL_OPTIONS[enrollment-method]:-direct}
                     if (( ${QUICK_SUDO:-0} )); then method=sudo; fi
                 else
-                    ask "Repository administrator SSH account" "${SSH_ENROLLMENT_ACCOUNT:-}"
+                    ask_option ssh-user "Repository administrator SSH account" "${SSH_ENROLLMENT_ACCOUNT:-}"
                     login=$REPLY
-                    ask "Repository enrollment authorization (sudo/direct)" sudo
+                    ask_option enrollment-method "Repository enrollment authorization (sudo/direct)" sudo
                     method=$REPLY
                 fi
                 [[ $method == sudo || $method == direct ]] || die "Choose sudo or direct enrollment."
@@ -1635,7 +1742,7 @@ client_prepare() {
     client_ca
     smoke
     local key kind
-    if [[ -n ${QUICK_REPOSITORY:-} ]] && ! exists "$STATE/key-choice"; then
+    if [[ -n ${QUICK_REPOSITORY:-} && -z ${INSTALL_OPTIONS[key-choice]:-} ]] && ! exists "$STATE/key-choice"; then
         if PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$PY" -c '
 from pathlib import Path
 from rollcall.common.host_keys import HostSigner, CryptoPolicy
@@ -1652,7 +1759,7 @@ HostSigner.from_private_file(Path("/etc/ssh/ssh_host_rsa_key"), CryptoPolicy.sys
     [[ $REPLY == ssh || $REPLY == dedicated ]] || die "Choose ssh or dedicated."
     local choice=$REPLY
     if [[ $choice == ssh ]]; then
-        if [[ -n ${QUICK_REPOSITORY:-} ]] && ! exists "$STATE/key-path"; then
+        if [[ -n ${QUICK_REPOSITORY:-} && -z ${INSTALL_OPTIONS[key-path]:-} ]] && ! exists "$STATE/key-path"; then
             REPLY=/etc/ssh/ssh_host_rsa_key
         else
             read_choice key-path 'SSH host private key path' /etc/ssh/ssh_host_rsa_key
