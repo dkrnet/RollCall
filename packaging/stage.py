@@ -68,6 +68,7 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, polic
 
     if "server" in roles:
         launcher("/usr/sbin/rollcall-admin", "rollcall.server.admin_cli")
+        launcher("/usr/sbin/rollcall-server-setup", "rollcall.server.setup")
         # Exec in-place: systemd LISTEN_PID remains valid.
         write("/usr/libexec/rollcall/server",
               '#!/bin/bash\nset -eu\n'
