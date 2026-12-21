@@ -6,7 +6,8 @@ import subprocess
 import sys
 import syslog
 
-from rollcall.client.notice_protocol import GRAPHICAL_ENV, NOTICE_SOCKET, valid_token
+from rollcall.client.notice_protocol import (GRAPHICAL_ENV, NOTICE_SOCKET,
+                                             GRAPHICAL_CLAIM_TIMEOUT, valid_token)
 from rollcall.common import wire
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY
@@ -61,7 +62,7 @@ def main(argv=None, *, call=protected_local_call, run=subprocess.run, environ=No
     stage("claim requested")
     try:
         result = validate(call(args.socket, "graphical-notice", {"token": token},
-                               listener_uid=0, timeout=.5))
+                               listener_uid=0, timeout=GRAPHICAL_CLAIM_TIMEOUT))
     except TimeoutError:
         stage("claim deadline")
         return 0
