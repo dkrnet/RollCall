@@ -226,7 +226,11 @@ The illustrative config/pam/rollcall-graphical.desktop.example invokes a
 user-side launcher, never executed by PAM. The launcher only claims a token
 when a graphical display variable is present and it is running without
 elevation; those variables are capability hints, never identity. The claim
-uses a 500-ms deadline. It passes the escaped plain text and centrally
+uses a separate five-second absolute deadline beginning at local claim
+acceptance; initial request intake retains the configured terminal claim
+limit (at most 500 ms). The graphical budget is outside PAM and does not
+extend synchronous login or terminal claim timing. The NSS worker retains
+its independent one-second cap. It passes the escaped plain text and centrally
 configured modality over a private stdin pipe to an isolated Python GTK3
 worker; no sensitive text in argv, environment, files or logs. The worker
 uses the existing vendor GTK3 library through standard-library ctypes, not
