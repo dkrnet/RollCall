@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Authenticated PAM notification intake, delivery and native deadline guards."""
 import ctypes
+from dataclasses import replace
 import io
 import os
 from pathlib import Path
@@ -11,11 +12,11 @@ import threading
 import time
 import unittest
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from rollcall.client import login_notice, graphical_notice, gtk_notice, graphical_session
 from rollcall.client.identity_worker import ResolvedName, canonical_name
-from rollcall.client.notice_protocol import unavailable
+from rollcall.client.notice_protocol import CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT, unavailable
 from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.pam_notice import (
@@ -262,6 +263,7 @@ class NoticeTests(unittest.TestCase):
             graphical_notice.main([], call=call, run=run, environ=env, uid=lambda:1000, euid=lambda:1000, report=Mock())
             self.assertNotIn(GRAPHICAL_ENV, env)
             self.assertEqual(call.call_args.args[1], "graphical-notice")
+            self.assertEqual(call.call_args.kwargs["timeout"], GRAPHICAL_CLAIM_TIMEOUT)
             args, kwargs = run.call_args
             self.assertNotIn("private fixture", str(args))
             self.assertEqual(wire.decode(kwargs["input"]), call.return_value)
@@ -402,6 +404,72 @@ class NoticeTests(unittest.TestCase):
         clock.return_value = NOTICE_TTL
         self.assertIsNone(store.claim(tokens[0], OWNER))
         self.assertIsNotNone(store.issue(OWNER, "new"))
+
+    def test_claim_budgets_start_at_acceptance_and_keep_terminal_intake_limit(self):
+        for configured in (2, .2):
+            config = replace(self.config, display_deadline_seconds=configured)
+            listener = PamNoticeListener(config, self.identity, self.store, claim=True)
+            terminal_limit = min(configured, CLAIM_TIMEOUT)
+            for operation in ("notice", "graphical-notice"):
+                with self.subTest(configured=configured, operation=operation):
+                    clock = [100.]
+                    ends = {}
+                    graphical = operation == "graphical-notice"
+                    conn = MagicMock()
+                    def receive(connection, deadline, **kwargs):
+                        ends["intake"] = deadline.end
+                        clock[0] += .05
+                        return {"version": 1, "operation": operation, "body": {"token": "a"*64}}
+                    def resolve(uid, deadline):
+                        ends["identity"] = deadline.end
+                        # Simulate a slow identity lookup that fits only the GUI budget.
+                        if graphical:
+                            clock[0] += .7
+                            deadline.remaining()
+                        return OWNER
+                    def session(pid, uid, deadline):
+                        ends["session"] = deadline.end
+                        return ("session-a", 200, ("bus", ":1.2"))
+                    def send(connection, response, deadline):
+                        ends["reply"] = deadline.end
+                        deadline.remaining()
+                    store = Mock()
+                    store.claim.return_value = "fixture"
+                    listener.store = store
+                    with patch("rollcall.common.wire.time.monotonic", side_effect=lambda: clock[0]), \
+                         patch("rollcall.client.pam_notice.peer_credentials", return_value=PeerCredentials(42, 1000, 0)), \
+                         patch("rollcall.client.pam_notice.wire.receive_frame", side_effect=receive), \
+                         patch("rollcall.client.pam_notice.wire.send_frame", side_effect=send), \
+                         patch("rollcall.client.pam_notice.serve_claim", side_effect=lambda *args, **kwargs:
+                               serve_claim(*args, **kwargs, resolve=resolve, session=session)):
+                        deadline = listener.request_deadline()
+                        clock[0] += .025  # Acceptance-to-worker startup delay.
+                        listener.serve(conn, deadline)
+                    expected_end = 100 + (GRAPHICAL_CLAIM_TIMEOUT if graphical else terminal_limit)
+                    self.assertAlmostEqual(ends["intake"], 100 + terminal_limit)
+                    self.assertAlmostEqual(ends["identity"], expected_end)
+                    self.assertAlmostEqual(ends["reply"], expected_end)
+                    if graphical:
+                        self.assertAlmostEqual(ends["session"], expected_end)
+                    else:
+                        self.assertNotIn("session", ends)
+                    store.claim.assert_called_once()
+
+    def test_graphical_claim_cannot_extend_expired_or_malformed_intake(self):
+        for valid in (False, True):
+            store, resolve = Mock(), Mock()
+            request = {"version": 1, "operation": "graphical-notice",
+                       "body": {"token": "a"*64 if valid else "bad"}}
+            with patch("rollcall.common.wire.time.monotonic", return_value=100.), \
+                 patch("rollcall.client.pam_notice.wire.receive_frame", return_value=request):
+                deadline = wire.Deadline(CLAIM_TIMEOUT)
+                if valid:
+                    deadline.end = 99.
+                serve_claim(MagicMock(), store, deadline,
+                            graphical_deadline=wire.Deadline(GRAPHICAL_CLAIM_TIMEOUT),
+                            resolve=resolve)
+            resolve.assert_not_called()
+            store.claim.assert_not_called()
 
     def test_independent_listener_slots(self):
         root = PamNoticeListener(self.config, self.identity, self.store)

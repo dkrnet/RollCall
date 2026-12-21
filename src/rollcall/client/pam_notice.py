@@ -13,7 +13,8 @@ from rollcall.client.graphical_session import verify_session
 from rollcall.client.query_helper import QueryListener
 from rollcall.client.identity_worker import ResolvedName, resolve_name, resolve_uid
 from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, GRAPHICAL_ENV, UNAVAILABLE,
-                                             TOKEN_BYTES, CLAIM_TIMEOUT, valid_token, unavailable,
+                                             TOKEN_BYTES, CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT,
+                                             valid_token, unavailable,
                                              DEFAULT_TERMINAL_COLUMNS, MAX_TERMINAL_COLUMNS)
 from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier
@@ -202,7 +203,8 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
             return
 
 
-def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=verify_session):
+def serve_claim(connection, store, deadline, *, graphical_deadline=None,
+                resolve=resolve_uid, session=verify_session):
     with connection:
         graphical = False
         stage = "intake"
@@ -228,6 +230,11 @@ def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=ver
                 if graphical:
                     LOG.info("PAM graphical claim: invalid token")
                 return
+            # Only a well-formed graphical request gets the asynchronous budget.
+            # The frame intake and terminal path retain their original deadline.
+            deadline.remaining()
+            if graphical and graphical_deadline is not None:
+                deadline = graphical_deadline
             stage = "peer identity"
             peer = peer_credentials(connection)
             user = peer.uid
@@ -275,7 +282,11 @@ class PamNoticeListener(QueryListener):
 
     def serve(self, connection, deadline):
         if self.claim:
-            serve_claim(connection, self.store, deadline)
+            graphical_deadline = wire.Deadline(GRAPHICAL_CLAIM_TIMEOUT)
+            # Both deadlines begin at acceptance, not after parsing the request.
+            graphical_deadline.end = deadline.end - min(
+                self.config.display_deadline_seconds, CLAIM_TIMEOUT) + GRAPHICAL_CLAIM_TIMEOUT
+            serve_claim(connection, self.store, deadline, graphical_deadline=graphical_deadline)
         else:
             serve_login(connection, self.config, self.identity, self.store, deadline)
 

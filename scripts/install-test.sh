@@ -800,7 +800,7 @@ WRAPPER
 cd "$OPT" || exit 0
 unset PYTHONHOME
 export PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-exec /usr/bin/timeout -k 1s 125s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock" "\$@"
+exec /usr/bin/timeout -k 1s 130s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock" "\$@"
 WRAPPER
         sed "s|/usr/libexec/rollcall/graphical-notice|$OPT/bin/graphical-notice|" "$SOURCE/config/pam/rollcall-graphical.desktop.example" |
             write_file "$STATE/pam-desktop-content" 0600
