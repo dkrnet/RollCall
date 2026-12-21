@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Development candidate only; release version requires owner approval.
+# SELinux store operations deliberately propagate errors. Only targeted policy
+# at the reserved package priority is modified; no site-wide relabel.
 %if 0%{?rhel} == 8
 %global rc_python /usr/bin/python3.12
 %global rc_purelib %{_prefix}/lib/python3.12/site-packages
@@ -45,7 +47,13 @@ BuildArch:      noarch
 Requires:       %{rc_python_rpm}
 Requires:       %{rc_crypto_rpm}
 Requires:       selinux-policy-targeted
+Requires(post): selinux-policy-targeted
+Requires(postun): selinux-policy-targeted
 Requires:       policycoreutils
+Requires(post): policycoreutils
+Requires(post): libselinux-utils
+Requires(postun): policycoreutils
+Requires(postun): libselinux-utils
 Requires(post): systemd
 %description common
 Shared protocol, configuration and authentication code.
@@ -54,6 +62,8 @@ Shared protocol, configuration and authentication code.
 Summary:        RollCall repository and local administration
 BuildArch:      noarch
 Requires:       rollcall-common = %{version}-%{release}
+Requires(post): rollcall-common = %{version}-%{release}
+Requires(postun): rollcall-common
 Requires:       httpd
 Requires:       mod_ssl
 Requires:       %{rc_wsgi_rpm}
@@ -61,6 +71,10 @@ Requires:       mailcap
 Requires:       bash
 Requires:       coreutils
 Requires:       policycoreutils
+Requires(post): policycoreutils
+Requires(post): libselinux-utils
+Requires(postun): policycoreutils
+Requires(postun): libselinux-utils
 Requires(pre):  shadow-utils
 Requires(pre):  glibc-common
 Requires(pre):  coreutils
@@ -74,6 +88,8 @@ Apache HTTPS configuration. Requires explicit deployment configuration.
 %package client
 Summary:        RollCall host agent, user query and PAM integration
 Requires:       rollcall-common = %{version}-%{release}
+Requires(post): rollcall-common = %{version}-%{release}
+Requires(postun): rollcall-common
 Requires:       systemd
 Requires:       systemd-libs
 Requires:       pam
@@ -82,6 +98,10 @@ Requires:       openssh-clients
 Requires:       bash
 Requires:       coreutils
 Requires:       policycoreutils
+Requires(post): policycoreutils
+Requires(post): libselinux-utils
+Requires(postun): policycoreutils
+Requires(postun): libselinux-utils
 Requires(post): systemd
 Requires(preun): systemd
 Requires(postun): systemd
@@ -134,13 +154,33 @@ done
 test "$(id -u rollcall)" != "$(id -u rollcall_proxy)"
 
 %post common
-# Only runtime directory creation; no service preset or activation.
+# Replace the package-owned priority-200 module, including on upgrade.
+semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_common.pp || exit 1
+# Runtime directory creation only; no service preset or activation.
 systemd-tmpfiles --create %{_tmpfilesdir}/rollcall.conf || :
+if selinuxenabled; then
+    restorecon -i /run/rollcall || exit 1
+fi
 
 %post server
+# Replace the package-owned priority-200 module, including on upgrade.
+semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_server.pp || exit 1
+if selinuxenabled; then
+    restorecon -Ri /usr/libexec/rollcall/server /etc/rollcall/server.conf \
+        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock \
+        /run/rollcall-httpd /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www || exit 1
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 
 %post client
+# Replace the package-owned priority-200 module, including on upgrade.
+semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_client.pp || exit 1
+if selinuxenabled; then
+    restorecon -Ri /usr/libexec/rollcall/reporter /etc/rollcall/client.conf \
+        /etc/rollcall/client-setup /run/rollcall/reporter \
+        /run/rollcall/pam-hint.sock /run/rollcall/pam-login.sock \
+        /run/rollcall/query.sock /run/rollcall/pam-notice.sock || exit 1
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 
 %preun server
@@ -154,10 +194,38 @@ if [ "$1" -eq 0 ]; then
     systemctl disable --now rollcall-client.service >/dev/null 2>&1 || :
 fi
 
+%postun common
+# Do not remove the replacement module during an RPM upgrade.
+if [ "$1" -eq 0 ]; then
+    semodule -s targeted -X 200 -r rollcall_common || exit 1
+    if selinuxenabled; then
+        restorecon -i /run/rollcall || exit 1
+    fi
+fi
+
 %postun server
+# Do not remove the replacement module during an RPM upgrade.
+if [ "$1" -eq 0 ]; then
+    semodule -s targeted -X 200 -r rollcall_server || exit 1
+    if selinuxenabled; then
+        restorecon -Ri /usr/libexec/rollcall/server /etc/rollcall/server.conf \
+        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock \
+        /run/rollcall-httpd /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www || exit 1
+    fi
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 
 %postun client
+# Do not remove the replacement module during an RPM upgrade.
+if [ "$1" -eq 0 ]; then
+    semodule -s targeted -X 200 -r rollcall_client || exit 1
+    if selinuxenabled; then
+        restorecon -Ri /usr/libexec/rollcall/reporter /etc/rollcall/client.conf \
+        /etc/rollcall/client-setup /run/rollcall/reporter \
+        /run/rollcall/pam-hint.sock /run/rollcall/pam-login.sock \
+        /run/rollcall/query.sock /run/rollcall/pam-notice.sock || exit 1
+    fi
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 
 %files common

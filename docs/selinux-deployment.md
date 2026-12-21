@@ -56,63 +56,56 @@ reporter. Custom config/data/key/runtime paths are **not automatically
 labeled**; use the standard paths for initial acceptance, and require
 separately reviewed site contexts for overrides.
 
-## Explicit installation and maintenance
+## RPM-managed installation and maintenance
 
-RPM installation only places compiled policy files under
-/usr/share/selinux/packages/targeted. It does not load policy, edit site
-contexts, start services, edit login PAM stacks, or change firewall rules.
-This is intentional: an administrator must inspect and install only the
-applicable role modules before starting services. Review installed module
-names and priorities with `semodule -lfull`; if any matching RollCall
-module exists at an unexpected priority, resolve that conflict by review,
-not by overriding it. Remove earlier source-test deployments through their
-own cleanup procedure before proceeding. Never install the temporary broad
-test policy alongside these modules.
+Install the matching RPMs normally on an isolated RHEL 8.10 or 9 test host
+with targeted SELinux enforcing. Each package installs or replaces its own
+compiled policy at priority 200 as part of its installation/upgrade scriptlet.
+Common policy is installed before the dependent server/client policy. The
+scriptlets relabel existing standard paths for that role, including retained
+configuration and data; common relabels only the shared runtime directory,
+not its contents. Missing optional paths are ignored. No manual module load
+or relabel step is needed. No services are enabled or started, no PAM stacks
+are edited, and no firewall, SELinux enforcement, boolean or local context
+configuration is changed. If SELinux is disabled, the targeted policy store
+is still updated; live relabeling is skipped. Disabled or non-targeted
+SELinux is not a supported acceptance environment.
 
-On an isolated, enforcing targeted-policy test host, after installing the
-matching packages, as root install the common and applicable role modules
-in a single transaction (example for combined host):
+The RollCall module names at priority 200 are reserved for the RPMs,
+including modules loaded manually from the previous candidate. Before
+migrating, inspect `semodule -lfull` for conflicting site-owned modules at
+other priorities or local contexts using `semanage fcontext -l -C`; resolve
+conflicts separately rather than overriding them. Remove earlier source-test
+deployments through their own cleanup procedure. Never install the temporary
+broad test policy alongside these modules.
 
-```bash
-cd /usr/share/selinux/packages/targeted
-semodule -X 200 -i rollcall_common.pp rollcall_server.pp rollcall_client.pp
-```
+After the transaction verify `semodule -lfull` shows the role modules at
+priority 200. Before activation, compare `ls -Zd` and `matchpathcon -V`
+with expected labels. On activation verify `ps -eZ` and both path and kernel
+socket peer contexts (e.g. `ss -xlZz` and local policy/audit inspection).
+Stop if socket activation does not use the expected service context; do not
+grant access to init_t as a workaround. Do not relabel SSH host keys,
+unrelated Apache data or site PAM files.
 
-For client-only or server-only, omit the other role module. Check the
-actual installed priority/types with `semodule -lfull`; do not change existing
-system booleans or enforcement. Relabel only RollCall-owned standard
-paths that exist, including the shared runtime parent and the relevant
-service entrypoint, server data/config and Apache WSGI/empty-www directories
-or client config and setup directory. For a combined host before first start:
-```bash
-restorecon -v /run/rollcall /usr/libexec/rollcall/server /usr/libexec/rollcall/reporter
-restorecon -v /etc/rollcall/server.conf /etc/rollcall/client.conf
-restorecon -Rv /var/lib/rollcall /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www
-# Only if already present:
-test ! -d /etc/rollcall/client-setup || restorecon -Rv /etc/rollcall/client-setup
-```
-Do not relabel SSH host keys, unrelated Apache data, or site PAM files.
-On activation, compare `ls -Zd`, `matchpathcon -V`, `ps -eZ`, and socket
-contexts with the expected module types. Verify both path and kernel socket
-peer context (e.g. with `ss -xlZz` and local policy/audit inspection). Stop
-if socket activation does not use the expected service context; do not
-grant access to init_t as a workaround. Also verify any pre-existing
-local-context overrides using `semanage fcontext -l -C`.
+Before upgrading, stop the affected services and sockets, preserve the
+previous RPM set and central consistent backup, and install the matching
+RPMs in one transaction; policy is replaced automatically before restarting.
+On final removal, deactivate client PAM hooks first if applicable. RPM stops
+the affected role's services before erasing its module; only the erased
+role's priority-200 policy is removed. Common must remain installed until
+both role packages are removed. Standard retained data/config paths are
+relabeled to the remaining policy without deleting retained state. During
+an upgrade the old RPM's erase scriptlet does not remove the replacement
+module. For rollback reinstall the matching earlier RPM set and compatible
+data backup; the pre-automatic-policy candidate still needs its documented
+manual policy activation if rolled back to that version.
 
-Before an RPM upgrade, stop the affected services and sockets, preserve
-the previous policy/package set and central consistent backup, and after
-installing reviewed matched RPMs explicitly reload the corresponding
-priority-200 modules and relabel the exact paths before restarting. Do not
-remove preserved state. On final role removal, first deactivate its PAM
-hooks if applicable, stop its services (including server sockets) and
-remove only that role's expected priority-200 module (`semodule -X 200 -r
-rollcall_client` or `rollcall_server`). Only remove the common module after
-both role modules are removed. Confirm no foreign module owns the name.
-Relabel retained RollCall data/config paths to the now-applicable default
-labels; do not delete them. RPM erase does not unload policy automatically:
-site-managed policy state is deliberately separate from package transactions.
-For rollback reinstall the exact earlier package and policy versions together
-with the corresponding compatible data backup and restore the path labels.
+Policy installation/removal or relabel failures are reported as RPM scriptlet
+errors, not silently ignored. RPM does not roll back a failed scriptlet;
+inspect the diagnostic and verify the modules and labels, repair the cause
+and reinstall the affected package before starting services. Manual recovery
+of a failed erase may require removing its priority-200 module and restoring
+labels on retained paths; do not remove other priorities or modules.
 
 ## fapolicyd
 

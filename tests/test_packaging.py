@@ -96,10 +96,10 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("%config(noreplace)", sections["client"])
         self.assertIn("%attr(0700,rollcall,rollcall)", sections["server"])
         for fragment in ("systemctl enable", "systemctl start", "systemctl restart",
-                         "firewall-cmd", "setenforce", "semanage", "semodule", "authselect",
+                         "firewall-cmd", "setenforce", "semanage", "authselect",
                          "fapolicyd-cli", "dnf remove", "userdel", "groupdel"):
             self.assertNotIn(fragment, SPEC)
-        self.assertEqual(SPEC.count('if [ "$1" -eq 0 ]; then'), 2)
+        self.assertEqual(SPEC.count('if [ "$1" -eq 0 ]; then'), 5)
 
     def test_service_boundaries_and_apache_standalone(self):
         units = ROOT / "packaging/systemd"
