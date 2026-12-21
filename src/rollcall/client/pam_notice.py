@@ -13,7 +13,7 @@ from rollcall.client.graphical_session import verify_session
 from rollcall.client.query_helper import QueryListener
 from rollcall.client.identity_worker import ResolvedName, resolve_name, resolve_uid
 from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, GRAPHICAL_ENV, UNAVAILABLE,
-                                             TOKEN_BYTES, CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT,
+                                             TOKEN_BYTES, CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT, GRAPHICAL_NSS_TIMEOUT,
                                              valid_token, unavailable,
                                              DEFAULT_TERMINAL_COLUMNS, MAX_TERMINAL_COLUMNS)
 from rollcall.common import wire
@@ -204,7 +204,7 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
 
 
 def serve_claim(connection, store, deadline, *, graphical_deadline=None,
-                resolve=resolve_uid, session=verify_session):
+                resolve=None, session=verify_session):
     with connection:
         graphical = False
         stage = "intake"
@@ -238,7 +238,12 @@ def serve_claim(connection, store, deadline, *, graphical_deadline=None,
             stage = "peer identity"
             peer = peer_credentials(connection)
             user = peer.uid
-            owner = resolve(user, deadline)
+            if resolve is None:
+                # Only the asynchronous path permits a longer NSS worker call.
+                # The absolute claim deadline remains the outer bound.
+                owner = resolve_uid(user, deadline, worker_timeout=GRAPHICAL_NSS_TIMEOUT if graphical else 1)
+            else:
+                owner = resolve(user, deadline)
             if type(owner) is not UserIdentity or owner.uid != user:
                 if graphical:
                     LOG.info("PAM graphical claim: identity verification failed")
