@@ -299,7 +299,7 @@ installer installs a priority-400 CIL module named `rollcall_test_pam`
 and persistent file contexts for only
 `/run/rollcall-test/pam-hint.sock` and
 `/run/rollcall-test/pam-login.sock` (the SELinux context expressions use
-the RHEL policy's equivalent `/var/run` paths). The module permits the selected SSH (`sshd_t`) and GDM (`xdm_t`) domains to write socket files of type `rollcall_test_pam_socket_t` and permits their observed Unix datagram `sendto` toward `unconfined_service_t`. This latter permission is broader than a single RollCall socket; the installer explicitly discloses it during isolated-host preparation and production must use a dedicated reporter domain or equivalent socket confinement.
+the RHEL policy's equivalent `/var/run` paths). The module permits the selected SSH (`sshd_t`) and GDM (`xdm_t`) domains to write socket files of type `rollcall_test_pam_socket_t` and permits their observed Unix datagram `sendto` toward `unconfined_service_t`. For selected SSH stacks it additionally permits the observed unix_stream_socket connectto from sshd_t to unconfined_service_t; this was denied on a client-only host even with the correct socket labels. These peer-domain permissions are broader than a single RollCall socket; the installer explicitly discloses them during isolated-host preparation and production must use a dedicated reporter domain or equivalent socket confinement.
 The opt-in reporter unit applies these labels to its freshly bound
 sockets on every startup, including restart; no manual chcon is needed.
 Other socket labels, enforcement, booleans and SSH configuration are
