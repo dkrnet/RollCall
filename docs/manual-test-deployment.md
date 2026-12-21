@@ -42,6 +42,56 @@ pre-existing trust files.
    sudo bash scripts/install-test.sh
    ```
 
+For repeat installations, supply the settings and routine confirmation on
+the command line rather than re-entering them. These examples assume the
+required RPMs are already installed, a recovery console is open, the
+repository name resolves to one IPv4 address, and the listed endpoint and
+SSH host key are appropriate for the isolated test network. Replace the
+example DNS name and account with your own.
+
+Combined repository and client, with PAM testing and activation:
+
+```bash
+sudo bash scripts/install-test.sh --role both \
+    --repository repository.example.test --port 8443 \
+    --tls-mode test --ssh-key /etc/ssh/ssh_host_rsa_key \
+    --pam-test --activate-pam --yes
+```
+
+Remote client, using repository-local sudo enrollment via SSH:
+
+```bash
+sudo bash scripts/install-test.sh --client-repository repository.example.test \
+    --port 8443 --ssh-user admin --sudo-enrollment \
+    --pam-test --activate-pam --yes
+```
+
+Use `--enrollment-method direct` (or omit `--sudo-enrollment` in streamlined
+mode) for direct authorization. For a server without the client, use
+`--role server` and omit the host-key and PAM flags. Supply
+`--repository-ip IP` if you want to specify the address explicitly;
+otherwise it is derived from the supplied DNS name. Supply
+`--baseos-repo ID --appstream-repo ID` for missing prerequisites.
+`--yes` acknowledges routine installer confirmations including RPM installation,
+initial enrollment and isolated PAM preparation. `--activate-pam` separately
+approves appending the optional PAM entries only after reporter readiness,
+SELinux label and existing stack validation. These options do not accept SSH
+host keys or passwords, skip unknown-outcome enrollment verification, override
+saved deployment settings, or bypass any checks. Authentication still takes
+place through SSH and sudo. Additional site TLS, CA and manual enrollment
+options are listed by `--help`; if an option is omitted, the previous
+interactive/default behavior remains.
+
+To remove the temporary test deployment without re-entering its confirmation:
+
+```bash
+sudo bash scripts/install-test.sh --uninstall --yes
+```
+
+All RPMs remain installed. A new test CA and enrollment are created as before
+when the repository is reinstalled; clients must use the current repository CA
+and corresponding host IDs.
+
 2. On the repository host, choose **server** (or **both** to report its
    own sessions). Enter the repository's DNS name and IPv4 address; the
    script requires the name to resolve consistently. After any required
