@@ -5,6 +5,7 @@ import sys
 from dataclasses import asdict
 
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, uid
 from rollcall.common.local_identity import peer_credentials
 from rollcall.server.authorization import Authorizer, Permissions
@@ -27,7 +28,7 @@ class BoundedAuthorizer:
         try:
             deadline = REQUEST_DEADLINE.get()
             timeout = min(self.timeout, deadline.remaining()) if deadline is not None else self.timeout
-            process = subprocess.run([sys.executable, "-m", "rollcall.server.nss_worker"],
+            process = subprocess.run(worker_command("rollcall.server.nss_worker"),
                                      input=wire.encode(request), stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, timeout=timeout, check=True)
             data = wire.decode(process.stdout, maximum=4096)

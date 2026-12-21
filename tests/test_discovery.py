@@ -192,6 +192,15 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(changes_between(prior, updated).reliable)
         self.assertEqual(changes_between(prior, updated).events, ())
 
+    def test_packaged_worker_preserves_python_isolation(self):
+        from rollcall.common import worker
+        child = subprocess.CompletedProcess([], 0, stdout=wire.encode(asdict(Inventory(True, epoch=EPOCH))))
+        with patch("rollcall.client.discovery.subprocess.run", return_value=child) as run:
+            for isolated, flag in ((1, "-I"), (0, "-s")):
+                with patch.object(worker.sys, "flags", type("Flags", (), {"isolated": isolated})()):
+                    self.assertTrue(discover().complete)
+                    self.assertEqual(run.call_args.args[0][1:], [flag, "-m", "rollcall.client.discovery_worker"])
+
     def test_worker_timeout_failure_and_valid_empty(self):
         with patch("rollcall.client.discovery.subprocess.run",
                    side_effect=subprocess.TimeoutExpired(cmd="fixture", timeout=1)):

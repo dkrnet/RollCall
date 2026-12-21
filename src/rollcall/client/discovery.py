@@ -21,6 +21,7 @@ from rollcall.client.diagnostic_format import render_table
 from rollcall.client.diagnostic_privacy import DiagnosticAliases, LocalDiagnosticValues, PrivacyLimit
 from rollcall.client.sd_bus import BusError, ListedSession, LogindBus, MAX_SESSIONS
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.models import SessionObservation
 
 REASONS = frozenset(("unavailable", "deadline", "inconsistent", "property_failure", "limit"))
@@ -279,7 +280,7 @@ def discover(*, timeout=5, wait=0):
     env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
     request = {"timeout_ms": int(timeout * 1000), "wait_ms": int(wait * 1000)}
     try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.discovery_worker"],
+        child = subprocess.run(worker_command("rollcall.client.discovery_worker"),
                                input=wire.encode(request), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                env=env, timeout=deadline.remaining(), check=True)
         deadline.remaining()

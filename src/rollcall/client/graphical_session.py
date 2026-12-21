@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.client.sd_bus import LogindBus
 from rollcall.common.auth_protocol import identifier
 
@@ -28,7 +29,7 @@ def verify_session(pid, uid, deadline, *, allow_user_manager=False):
     """A bounded read-only vendor libsystemd worker; ambiguity denies delivery."""
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "rollcall.client.graphical_session"],
+            worker_command("rollcall.client.graphical_session"),
             input=wire.encode({"pid": pid, "uid": uid, "allow_user_manager": allow_user_manager}),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, check=True, timeout=deadline.remaining())

@@ -47,6 +47,17 @@ and standard 443 are in the vendor HTTP port set; check actual policy for
 custom ports rather than reassign another service's port. NSS/DNS access is
 also necessary for OS identity and repository name resolution.
 
+The packaged reporter's ctypes callbacks use vendor libffi memory-backed
+trampolines. Its policy assigns newly created tmpfs files the
+`rollcall_client_tmpfs_t` type and permits mapping those files, including
+executable trampoline mappings, without generic `tmpfs_t` write permission
+or a process-wide `execmem` grant. Packaged Python workers also retain
+the parent launcher's isolated mode. The earlier source-test service
+used a shared unconfined service domain and disabled user sites by
+environment, so its success did not exercise these RPM policy boundaries.
+Check for complete inventory receipt and absence of libffi/user-site AVCs
+in the actual installed reporter domain on both targets.
+
 Both service units specify the dedicated SELinux process context and retain
 NoNewPrivileges. They do not silently select an unconfined fallback if an
 enabled policy lacks the role type. Named file transitions and file contexts

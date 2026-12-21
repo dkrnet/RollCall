@@ -9,6 +9,7 @@ import syslog
 from rollcall.client.notice_protocol import (GRAPHICAL_ENV, NOTICE_SOCKET,
                                              GRAPHICAL_CLAIM_TIMEOUT, valid_token)
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY
 
@@ -72,7 +73,7 @@ def main(argv=None, *, call=protected_local_call, run=subprocess.run, environ=No
     stage("claim received; starting dialog")
     try:
         # Text never appears in argv, the environment, a temporary file or logs.
-        run([sys.executable, "-m", "rollcall.client.gtk_notice"], input=wire.encode(result),
+        run(worker_command("rollcall.client.gtk_notice"), input=wire.encode(result),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DIALOG_SECONDS,
             check=True)
     except subprocess.TimeoutExpired:

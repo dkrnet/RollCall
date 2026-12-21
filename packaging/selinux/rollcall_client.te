@@ -18,6 +18,8 @@ type rollcall_client_conf_t;
 files_config_file(rollcall_client_conf_t)
 type rollcall_client_key_t;
 files_config_file(rollcall_client_key_t)
+type rollcall_client_tmpfs_t;
+files_tmp_file(rollcall_client_tmpfs_t)
 type rollcall_client_lock_t;
 files_pid_file(rollcall_client_lock_t)
 type rollcall_pam_hint_socket_t;
@@ -46,6 +48,11 @@ kernel_read_system_state(rollcall_client_t)
 kernel_read_network_state(rollcall_client_t)
 domain_read_all_domains_state(rollcall_client_t)
 auth_use_nsswitch(rollcall_client_t)
+# BUGFIX: libffi's ctypes callbacks use anonymous memfd-backed executable
+# trampolines. Label reporter-created tmpfs files separately; never grant
+# writes to generic tmpfs_t or unrestricted process execmem/execstack.
+fs_tmpfs_filetrans(rollcall_client_t, rollcall_client_tmpfs_t, file)
+allow rollcall_client_t rollcall_client_tmpfs_t:file { create getattr open read write setattr map execute };
 logging_send_syslog_msg(rollcall_client_t)
 allow rollcall_client_t self:process { fork sigchld signal getsched };
 allow rollcall_client_t self:fifo_file rw_fifo_file_perms;

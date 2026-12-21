@@ -30,6 +30,16 @@ class PolicyTests(unittest.TestCase):
             self.assertIn(f"allow init_t rollcall_{role}_t:process2 nnp_transition;", rules)
         self.assertIn("/var/lib/rollcall(/.*)?", (POLICY / "rollcall_server.fc").read_text())
 
+    def test_client_libffi_memfd_is_confined(self):
+        rules = (POLICY / "rollcall_client.te").read_text()
+        self.assertIn("files_tmp_file(rollcall_client_tmpfs_t)", rules)
+        self.assertIn("fs_tmpfs_filetrans(rollcall_client_t, rollcall_client_tmpfs_t, file)", rules)
+        self.assertIn("allow rollcall_client_t rollcall_client_tmpfs_t:file { create getattr open read write setattr map execute };", rules)
+        active = "\n".join(line for line in rules.splitlines() if not line.startswith("#"))
+        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+tmpfs_t:file")
+        self.assertNotRegex(active, r"allow\s+rollcall_client_t\s+self:process[^;]*\b(?:execmem|execstack|execheap)\b")
+        self.assertNotIn("rollcall_client_tmpfs_t", (POLICY / "rollcall_server.te").read_text())
+
     def test_no_broad_peer_or_relabel_grants(self):
         for role in ("common", "client", "server"):
             lines = (POLICY / f"rollcall_{role}.te").read_text().splitlines()

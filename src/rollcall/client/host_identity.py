@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.auth_protocol import machine_derivative, uuid_id
 from rollcall.common.models import HostAttributes
 
@@ -49,7 +50,7 @@ def collect_attributes(*, timeout):
     """Two directly supervised workers under one deadline; no nested children."""
     deadline = wire.Deadline(timeout)
     try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.host_identity"],
+        child = subprocess.run(worker_command("rollcall.client.host_identity"),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                timeout=deadline.remaining(), check=True)
         names = wire.object_fields(wire.decode(child.stdout), ("hostname", "fqdn"))
