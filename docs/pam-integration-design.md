@@ -142,13 +142,13 @@ remain unchanged. CLI output follows the same width rule, while explicit
 The owner reported a successful SSH login notice after loading a narrow
 local CIL module and changing both private PAM socket labels from
 `var_run_t` to `rollcall_test_pam_socket_t`. The source-test installer
-automates that exact permission (`sshd_t` socket-file write only), installs
+automates socket-file write for selected SSH and GDM stacks (`sshd_t` and `xdm_t`), plus the live-observed datagram `sendto` permission toward `unconfined_service_t` for the selected domains. The latter is a broader receiving-domain permission, explicitly restricted to the isolated test installer and its confirmation; production needs a dedicated reporter domain or equivalent socket confinement. The installer installs
 persistent contexts for those paths and starts the reporter with
 `--restore-pam-contexts`. Once the reporter holds its root-owned lock and
 binds its current listeners, it runs vendor `restorecon` on only the two
 private sockets with a two-second startup bound. Relabel failure is logged
 without stopping normal reporting; installer activation requires both
-labels. No permissions are added for untested console/graphical domains.
+labels. No permissions are added for untested console/XRDP domains.
 Uninstall removes the corresponding context rules and reserved priority-400
 module, including a previous manual copy. Automatic install/restart/uninstall
 on each real RHEL target remains to be tested.
@@ -239,6 +239,36 @@ default) with the documented [GTK3 modal hint](https://docs.gtk.org/gtk3/method.
 This is application/window-manager modality, not a desktop lock or enforced
 acknowledgment. GTK's ordinary main loop avoids gtk_dialog_run's implicit
 modality. No privilege elevation or root display access.
+
+The owner confirmed token issuance at GDM PAM intake, token presence in
+the desktop terminal, the configured autostart launcher, and direct GTK
+dialog rendering; automatic and immediate manual launcher delivery did
+not show the notice. The diagnostic candidate preserves the strict
+same-session correlation and adds fixed stages on both sides. The
+launcher logs to the system journal with tag rollcall-graphical and can
+also print the same fixed categories on stderr via --diagnostics.
+The reporter logs graphical claim receipt, peer identity, no logind
+association versus other correlation failures, token/session rejection,
+and delivery; the GTK worker returns failure if initialization or dialog
+creation fails. No identity, token, session data, raw exceptions or
+paths appear in diagnostic message text.
+
+After a fresh GDM login, inspect (from an existing admin session):
+
+```bash
+sudo journalctl -t rollcall-graphical --since "3 minutes ago" -o cat
+sudo journalctl -u rollcall-test-client.service --since "3 minutes ago" -o cat | grep -E 'PAM notice:|PAM graphical'
+```
+
+If no dialog appeared, run as the graphical desktop user within 60
+seconds of a fresh login:
+
+```bash
+/opt/rollcall-test/bin/graphical-notice --diagnostics
+```
+
+Report only the fixed diagnostic messages, not session contents or token
+values.
 
 Desktop startup mechanisms are an explicit integration gate: a GNOME
 autostart launched by a shared systemd user manager may not belong to the
