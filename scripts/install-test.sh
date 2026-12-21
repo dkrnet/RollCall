@@ -63,7 +63,7 @@ Usage: sudo bash scripts/install-test.sh [--port PORT] [--allow-existing-apache]
   its database/configuration/keys/logs in a private archive. NEVER removes RPMs.
   Register installed test code with active fapolicyd; no policy-rule changes.
   No PAM changes unless --pam-test is explicitly selected; that option applies
-  narrow SELinux policy for SSH PAM sockets. No SSH, firewall or SELinux
+  temporary SELinux permissions for selected SSH/GDM PAM services. No SSH, firewall or SELinux
   enforcement changes.
 HELP
 }
@@ -359,8 +359,10 @@ ensure_context() {
         save "context-$i" "$p"
     fi
 }
-# The live SSH test confirmed only sock_file write was needed. Keep the
-# permission scoped to two PAM socket files, not the general var_run_t type.
+# Live SSH/GDM tests confirmed socket-file write and Unix datagram sendto.
+# The file permission is scoped to the two private PAM socket files. The
+# sendto permission covers the shared unconfined_service_t peer domain and
+# is explicitly temporary, isolated-host-only policy, not the RPM policy.
 ensure_pam_selinux() {
     local modules record="$STATE/rollcall_test_pam.cil"
     modules=$(semodule --list-modules=full) || die "Cannot list SELinux policy modules."
@@ -370,12 +372,27 @@ ensure_pam_selinux() {
     if ! exists "$record" && awk '$1 == 400 && $2 == "rollcall_test_pam" {found=1} END {exit !found}' <<< "$modules"; then
         die "Existing manual RollCall PAM SELinux module; uninstall the earlier test deployment first."
     fi
-    write_file "$record" 0600 <<'CIL'
+    local services
+    services=$(saved pam-services)
+    {
+        cat <<'CIL'
 (type rollcall_test_pam_socket_t)
 (typeattributeset file_type (rollcall_test_pam_socket_t))
 (roletype object_r rollcall_test_pam_socket_t)
-(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))
 CIL
+        if grep -Fxq sshd <<< "$services"; then
+            cat <<'CIL'
+(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))
+(allow sshd_t unconfined_service_t (unix_dgram_socket (sendto)))
+CIL
+        fi
+        if grep -Fxq gdm-password <<< "$services"; then
+            cat <<'CIL'
+(allow xdm_t rollcall_test_pam_socket_t (sock_file (write)))
+(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))
+CIL
+        fi
+    } | write_file "$record" 0600
     semodule -X 400 -i "$record"
     ensure_context 3
     ensure_context 4
@@ -693,6 +710,7 @@ configure_pam_test() {
         if grep -Eq '^(gdm-password|xrdp-sesman|xrdp)$' <<< "$services"; then graphical=yes; fi
         printf 'PAM test services (existing files only):\n%s\n' "$services"
         printf 'Keep an independent root console/recovery session open. Review each service stack; the optional entry will be appended after existing session setup.\n'
+        printf 'Isolated test SELinux policy grants selected SSH/GDM domains private PAM socket-file write and datagram sendto toward the shared unconfined_service_t domain; this broader peer-domain permission is not production policy.\n'
         confirm "Prepare PAM test integration for these services on this isolated test host" || die "PAM test preparation declined."
         save pam-graphical "$graphical"
         save pam-services "$services"
@@ -782,7 +800,7 @@ WRAPPER
 cd "$OPT" || exit 0
 unset PYTHONHOME
 export PYTHONPATH="$OPT/src" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-exec /usr/bin/timeout -k 1s 125s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock"
+exec /usr/bin/timeout -k 1s 125s "$PY" -m rollcall.client.graphical_notice --socket "$RUN/pam-notice.sock" "\$@"
 WRAPPER
         sed "s|/usr/libexec/rollcall/graphical-notice|$OPT/bin/graphical-notice|" "$SOURCE/config/pam/rollcall-graphical.desktop.example" |
             write_file "$STATE/pam-desktop-content" 0600

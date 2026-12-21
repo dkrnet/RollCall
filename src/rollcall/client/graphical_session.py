@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Resolve an actual logind session for a kernel-derived peer PID, not its environment."""
 import ctypes as C
+import logging
 import subprocess
 import sys
 
@@ -9,6 +10,12 @@ from rollcall.client.sd_bus import LogindBus
 from rollcall.common.auth_protocol import identifier
 
 SERVICES = ("gdm-password", "xrdp", "xrdp-sesman")
+LOG = logging.getLogger(__name__)
+_FAILURES = ("no peer logind session", "session properties or association mismatch", "session lookup unavailable")
+
+
+class NoSessionAssociation(ValueError):
+    """Kernel-derived PID does not map to a logind session."""
 
 
 def verify_session(pid, uid, deadline):
@@ -18,14 +25,26 @@ def verify_session(pid, uid, deadline):
             [sys.executable, "-m", "rollcall.client.graphical_session"],
             input=wire.encode({"pid": pid, "uid": uid}), stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, check=True, timeout=deadline.remaining())
-        fields = wire.object_fields(wire.decode(result.stdout, maximum=4096), ("session", "start", "epoch"))
+        decoded = wire.decode(result.stdout, maximum=4096)
+        if type(decoded) is dict and set(decoded) == {"failure"}:
+            category = decoded["failure"]
+            if type(category) is str and category in _FAILURES:
+                LOG.info("PAM graphical correlation: %s", category)
+            else:
+                LOG.info("PAM graphical correlation: invalid worker response")
+            return None
+        fields = wire.object_fields(decoded, ("session", "start", "epoch"))
         sid = identifier(fields["session"], maximum=256)
         start = fields["start"]
         epoch = fields["epoch"]
         if type(start) is int and start > 0 and type(epoch) is list and len(epoch) == 2:
             return sid, start, tuple(identifier(v, maximum=128) for v in epoch)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        LOG.info("PAM graphical correlation: worker deadline")
+        return None
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         pass
+    LOG.info("PAM graphical correlation: invalid or unavailable worker response")
     return None
 
 
@@ -44,7 +63,7 @@ def _pid_session(pid):
     def string(name, arg, kind):
         ptr = C.c_void_p()
         if fn(name, [kind, C.POINTER(C.c_void_p)])(arg, C.byref(ptr)) < 0:
-            raise ValueError("No OS session association")
+            raise NoSessionAssociation("No OS session association")
         try:
             return C.string_at(ptr).decode("utf-8")
         finally:
@@ -81,9 +100,10 @@ if __name__ == "__main__":
     try:
         request = wire.object_fields(wire.decode(sys.stdin.buffer.read(4097), maximum=4096), ("pid", "uid"))
         result = _lookup(request["pid"], request["uid"])
-        if result is not None:
-            sys.stdout.buffer.write(wire.encode(result))
-        else:
-            sys.exit(1)
+        if result is None:
+            result = {"failure": "session properties or association mismatch"}
+    except NoSessionAssociation:
+        result = {"failure": "no peer logind session"}
     except (OSError, ValueError, AttributeError, RuntimeError):
-        sys.exit(1)
+        result = {"failure": "session lookup unavailable"}
+    sys.stdout.buffer.write(wire.encode(result))

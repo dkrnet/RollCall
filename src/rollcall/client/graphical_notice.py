@@ -4,6 +4,7 @@ import argparse
 import os
 import subprocess
 import sys
+import syslog
 
 from rollcall.client.notice_protocol import GRAPHICAL_ENV, NOTICE_SOCKET, valid_token
 from rollcall.common import wire
@@ -23,25 +24,62 @@ def validate(result):
     return result
 
 
+def journal_stage(message):
+    # Fixed categories only; never log notice contents, tokens, paths or exceptions.
+    try:
+        syslog.openlog("rollcall-graphical")
+        syslog.syslog(syslog.LOG_INFO, message)
+    except (OSError, RuntimeError):
+        pass
+
+
 def main(argv=None, *, call=protected_local_call, run=subprocess.run, environ=None, uid=os.getuid,
-         euid=os.geteuid):
+         euid=os.geteuid, report=journal_stage):
     parser = argparse.ArgumentParser(description="Display the current graphical PAM login notice")
     parser.add_argument("--socket", type=absolute_path, default=RUNTIME_DIRECTORY / NOTICE_SOCKET)
+    parser.add_argument("--diagnostics", action="store_true", help="Print fixed diagnostic stages to stderr")
     args = parser.parse_args(argv)
+
+    def stage(category):
+        message = "RollCall graphical notice: " + category
+        report(message)
+        if args.diagnostics:
+            print(message, file=sys.stderr)
+
     environ = os.environ if environ is None else environ
     token = environ.pop(GRAPHICAL_ENV, None)
-    if (uid() == 0 or uid() != euid() or not valid_token(token)
-            or not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"))):
+    stage("launcher started")
+    if uid() == 0 or uid() != euid():
+        stage("user identity unavailable")
         return 0
+    if not valid_token(token):
+        stage("token absent or invalid")
+        return 0
+    if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
+        stage("desktop display unavailable")
+        return 0
+    stage("claim requested")
     try:
         result = validate(call(args.socket, "graphical-notice", {"token": token},
                                listener_uid=0, timeout=.5))
+    except TimeoutError:
+        stage("claim deadline")
+        return 0
+    except (ValueError, OSError, RuntimeError):
+        stage("claim unavailable or rejected")
+        return 0
+    stage("claim received; starting dialog")
+    try:
         # Text never appears in argv, the environment, a temporary file or logs.
         run([sys.executable, "-m", "rollcall.client.gtk_notice"], input=wire.encode(result),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DIALOG_SECONDS,
             check=True)
+    except subprocess.TimeoutExpired:
+        stage("dialog lifetime reached")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
-        pass
+        stage("dialog execution unavailable")
+    else:
+        stage("dialog completed")
     return 0
 
 

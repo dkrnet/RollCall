@@ -506,6 +506,7 @@ class TestTemporaryInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = shell(r'''
                 STATE="$1"
+                saved() { [[ $1 == pam-services ]] || exit 99; printf 'sshd\ngdm-password\n'; }
                 write_file() {
                     if [[ -e $1 ]]; then cmp -s "$1" -; else cat > "$1"; fi
                 }
@@ -537,6 +538,9 @@ class TestTemporaryInstaller(unittest.TestCase):
                 "(typeattributeset file_type (rollcall_test_pam_socket_t))",
                 "(roletype object_r rollcall_test_pam_socket_t)",
                 "(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))",
+                "(allow sshd_t unconfined_service_t (unix_dgram_socket (sendto)))",
+                "(allow xdm_t rollcall_test_pam_socket_t (sock_file (write)))",
+                "(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))",
             ])
             for entry in ("500 rollcall_test_pam cil", "400 rollcall_test_pam pp"):
                 result = shell(r'''
@@ -547,6 +551,22 @@ class TestTemporaryInstaller(unittest.TestCase):
                 ''', tmp, entry)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Conflicting RollCall PAM SELinux module", result.stderr)
+
+    def test_pam_policy_omits_unselected_desktop_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"
+                saved() { printf 'sshd\nlogin\n'; }
+                write_file() { cat > "$1"; }
+                semodule() { :; }
+                ensure_context() { :; }
+                ensure_pam_selinux
+            ''', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
+            self.assertIn("sshd_t unconfined_service_t", policy)
+            self.assertNotIn("xdm_t", policy)
+            self.assertNotIn("var_run_t", policy)
 
     def test_pam_readiness_checks_both_private_socket_types(self):
         result = shell(r'''

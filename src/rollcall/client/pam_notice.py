@@ -70,6 +70,13 @@ class NoticeStore:
             self._purge(self.clock())
             item = self.items.get(token)
             if item is None or item[1] != owner or item[3] != graphical_session:
+                if graphical_session is not None:
+                    if item is None:
+                        LOG.info("PAM graphical claim: token unknown, expired or consumed")
+                    elif item[1] != owner:
+                        LOG.info("PAM graphical claim: token identity mismatch")
+                    else:
+                        LOG.info("PAM graphical claim: token session or channel mismatch")
                 return None
             del self.items[token]
             if graphical_session is None:
@@ -184,7 +191,7 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
             if token is not None:
                 connection.settimeout(deadline.remaining())
                 connection.sendall(token.encode("ascii"))
-                LOG.info("PAM notice: issued")
+                LOG.info("PAM notice: issued (graphical)" if graphical else "PAM notice: issued")
             else:
                 LOG.info("PAM notice: capacity unavailable")
         except TimeoutError:
@@ -197,12 +204,17 @@ def serve_login(connection, config, identity, store, deadline, *, resolve=resolv
 
 def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=verify_session):
     with connection:
+        graphical = False
+        stage = "intake"
         try:
             request = wire.object_fields(wire.receive_frame(connection, deadline, maximum=4096),
                                          ("version", "operation", "body"))
             if (type(request["version"]) is not int or request["version"] != 1
                     or request["operation"] not in ("notice", "graphical-notice")):
                 return
+            graphical = request["operation"] == "graphical-notice"
+            if graphical:
+                LOG.info("PAM graphical claim: received")
             body = request["body"]
             columns = DEFAULT_TERMINAL_COLUMNS
             if request["operation"] == "notice" and type(body) is dict and "columns" in body:
@@ -213,22 +225,38 @@ def serve_claim(connection, store, deadline, *, resolve=resolve_uid, session=ver
             else:
                 body = wire.object_fields(body, ("token",))
             if not valid_token(body["token"]):
+                if graphical:
+                    LOG.info("PAM graphical claim: invalid token")
                 return
+            stage = "peer identity"
             peer = peer_credentials(connection)
             user = peer.uid
             owner = resolve(user, deadline)
             if type(owner) is not UserIdentity or owner.uid != user:
+                if graphical:
+                    LOG.info("PAM graphical claim: identity verification failed")
                 return
             graphical_session = None
-            if request["operation"] == "graphical-notice":
+            if graphical:
+                stage = "session correlation"
                 graphical_session = session(peer.pid, owner.uid, deadline)
                 if graphical_session is None or user == 0:
+                    LOG.info("PAM graphical claim: session correlation unavailable")
                     return
+            stage = "token redemption"
             text = store.claim(body["token"], owner, graphical_session=graphical_session, columns=columns)
             if text is None:
                 return
+            stage = "reply delivery"
             wire.send_frame(connection, {"status": 200, "body": wire.success({"text": text} if graphical_session is None else text)}, deadline)
+            if graphical:
+                LOG.info("PAM graphical claim: delivered")
+        except TimeoutError:
+            if graphical:
+                LOG.info("PAM graphical claim: %s deadline", stage)
         except (ValueError, OSError, RuntimeError):
+            if graphical:
+                LOG.info("PAM graphical claim: %s failed", stage)
             return
 
 
