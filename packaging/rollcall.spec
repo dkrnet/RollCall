@@ -8,7 +8,9 @@
 %global rc_python_rpm python3.12
 %global rc_crypto_rpm python3.12-cryptography
 %global rc_wsgi_rpm python3.12-mod_wsgi
-%elif 0%{?rhel} == 9
+%else
+# EL8 RPM 4.14 requires nested conditionals.
+%if 0%{?rhel} == 9
 %global rc_python /usr/bin/python3.9
 %global rc_purelib %{_prefix}/lib/python3.9/site-packages
 %global rc_python_rpm python3
@@ -16,6 +18,7 @@
 %global rc_wsgi_rpm python3-mod_wsgi
 %else
 %{error:RollCall requires RHEL 8.10 or RHEL 9}
+%endif
 %endif
 # Compile against the selected runtime, not the RHEL 8 platform Python.
 %global __python3 %{rc_python}

@@ -15,6 +15,23 @@ check() {
     shift
     echo "Checking $expected: $*"
     rpmspec --define "rhel $release" "$@" -P "$spec" > "$tmp/parsed"
+    # Regression guard: verify both target interpreter selections through
+    # the vendor parser (EL8 RPM 4.14 cannot parse newer conditional syntax).
+    if [[ "$release" == 8 ]]; then
+        grep -Eq '^BuildRequires:[[:space:]]+python3\.12$' "$tmp/parsed"
+        grep -Eq '^BuildRequires:[[:space:]]+python3\.12-cryptography$' "$tmp/parsed"
+        grep -Fq -- '--python "/usr/bin/python3.12"' "$tmp/parsed"
+        if [[ "$expected" != client ]]; then
+            grep -Eq '^Requires:[[:space:]]+python3\.12-mod_wsgi$' "$tmp/parsed"
+        fi
+    else
+        grep -Eq '^BuildRequires:[[:space:]]+python3$' "$tmp/parsed"
+        grep -Eq '^BuildRequires:[[:space:]]+python3-cryptography$' "$tmp/parsed"
+        grep -Fq -- '--python "/usr/bin/python3.9"' "$tmp/parsed"
+        if [[ "$expected" != client ]]; then
+            grep -Eq '^Requires:[[:space:]]+python3-mod_wsgi$' "$tmp/parsed"
+        fi
+    fi
     rpmspec --define "rhel $release" "$@" -q --builtrpms --qf '%{NAME}\n' "$spec" \
         | grep -Ex "rollcall-(common|client|server)" | sort -u > "$tmp/packages"
     printf '%s\n' rollcall-common > "$tmp/expected"
