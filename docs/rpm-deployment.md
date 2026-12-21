@@ -183,7 +183,17 @@ The root-owned socket paths use group rollcall_proxy for HTTPS, and
 rollcall_local for repository-local administration. Add authorized users to
 rollcall_local for socket access and the appropriate distinct central NSS
 roles (rollcall_enrollment, rollcall_admins, rollcall_auditors); refresh login
-group memberships. Repository-local root remains authorized. No group grants
+group memberships. FreeIPA/SSSD-backed groups can be used rather than local
+groups: use their canonical NSS names in the `[groups]` settings of
+`/etc/rollcall/server.conf`, and set `SocketGroup=your_ipa_access_group`
+under `[Socket]` with `systemctl edit rollcall-admin.socket`. Stop
+`rollcall-httpd`, `rollcall-server`, `rollcall-admin.socket` and
+`rollcall-proxy.socket`, run `systemctl daemon-reload`, then start
+`rollcall-httpd` to recreate the listeners and reload role configuration.
+Use a fresh login so supplementary groups are current; verify `id`,
+`getent group GROUP`, `ls -lZ /run/rollcall/admin.sock`, and
+`rollcall-admin hosts --all` as the authorized non-root account. Enrollment
+testing must omit `--sudo` to exercise the enrollment group. Repository-local root remains authorized. No group grants
 network administrative mutation. Preserve the 0700 rollcall-owned
 /var/lib/rollcall directory. The service uses the systemd named socket
 descriptors and authenticates proxy UID separately from local callers.
@@ -274,14 +284,45 @@ expected reports. Journal diagnostics:
 listener; the reporter must be root for validated local peer identities,
 logind and private host key access.
 
-A separate explicit site decision must activate the service-specific
-optional PAM entries and the example profile and graphical autostart hooks
-(under /usr/share/doc/rollcall/pam). Never replace a PAM stack or edit
-authselect-generated global stacks. Keep an independent root recovery
-session before making PAM changes. A user's .hushlogin may suppress console
-login output; this was confirmed during RHEL 9 source testing. Console/SSH,
-GDM and XRDP login notices worked in owner testing on RHEL 8 and 9; no RPM
-acceptance has yet occurred.
+Explicitly enable PAM after enrollment and reporter startup:
+
+```bash
+sudo rollcall-setup --enable-pam
+# Or request activation after successful client enrollment:
+sudo rollcall-setup repository.example --ssh-user enrollment-admin --enable-pam
+```
+
+Keep an independent root recovery session open. Activation checks the installed
+module, helpers and active reporter's standard PAM socket permissions/SELinux
+labels; it appends the optional directive once to existing supported
+`login`, `sshd`, `gdm-password` and `xrdp-sesman` service-specific stacks and
+installs the corresponding terminal profile and graphical desktop hooks.
+It never changes shared authselect stacks. Exact previously manually installed
+sample lines/hooks are recognized. Backups of each changed stack are retained
+under the root-private `/etc/rollcall/pam-setup/` directory. Modified or
+duplicate RollCall entries, shared stack references and unrelated hook
+content require manual review, not automatic overwrite. Other site edits
+remain intact. Test a fresh login; a user's .hushlogin can suppress terminal
+output. Activation does not enable reporter startup at boot.
+
+Before uninstalling, or to disable login notices without removing the client:
+
+```bash
+sudo rollcall-setup --disable-pam
+```
+
+This removes only the exact recognized optional lines and unchanged RollCall
+hooks; the reporter and enrollment remain configured. Neither command needs
+a repository hostname in standalone mode. If interrupted, resolve any
+reported conflict and repeat the command. Do not remove the PAM RPM while it
+is still referenced by a manually customized stack. Manual setup remains
+possible using the samples in `/usr/share/doc/rollcall/pam`.
+
+Owner reported successful basic RPM repository and reporter operation across
+RHEL 8/9 server/client combinations; FreeIPA-managed administration/enrollment
+group access worked on the RHEL 8 repository after a full service/socket
+restart and fresh login, with RHEL 8 and 9 clients. PAM activation/notice
+testing in the installed RPM environment remains a distinct gate.
 
 ## Upgrade, rollback and acceptance
 
