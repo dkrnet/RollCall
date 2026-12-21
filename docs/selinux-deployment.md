@@ -58,6 +58,17 @@ environment, so its success did not exercise these RPM policy boundaries.
 Check for complete inventory receipt and absence of libffi/user-site AVCs
 in the actual installed reporter domain on both targets.
 
+The graphical-session worker also uses libsystemd to identify the cgroup
+hierarchy for verified session correlation. Owner testing recorded a
+`rollcall_client_t` denial of `getattr` on `cgroup_t:filesystem` at
+`/sys/fs/cgroup`; the client policy grants only this metadata operation
+through `fs_getattr_cgroup`. Do not grant cgroup directory/file access
+or modification, or make the domain permissive. SSH and console notification
+delivery worked; GDM and XRDP worked with permissive SELinux, so repeat both
+graphical tests under enforcing policy after upgrading the client RPM and
+check for further AVCs. This observed denial is not by itself proof that all
+graphical permissions have been qualified.
+
 Both service units specify the dedicated SELinux process context and retain
 NoNewPrivileges. They do not silently select an unconfined fallback if an
 enabled policy lacks the role type. Named file transitions and file contexts
