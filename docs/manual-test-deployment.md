@@ -249,13 +249,11 @@ installer installs a priority-400 CIL module named `rollcall_test_pam`
 and persistent file contexts for only
 `/run/rollcall-test/pam-hint.sock` and
 `/run/rollcall-test/pam-login.sock` (the SELinux context expressions use
-the RHEL policy's equivalent `/var/run` paths). The module permits
-`sshd_t` to write socket files of type `rollcall_test_pam_socket_t`.
+the RHEL policy's equivalent `/var/run` paths). The module permits the selected SSH (`sshd_t`) and GDM (`xdm_t`) domains to write socket files of type `rollcall_test_pam_socket_t` and permits their observed Unix datagram `sendto` toward `unconfined_service_t`. This latter permission is broader than a single RollCall socket; the installer explicitly discloses it during isolated-host preparation and production must use a dedicated reporter domain or equivalent socket confinement.
 The opt-in reporter unit applies these labels to its freshly bound
 sockets on every startup, including restart; no manual chcon is needed.
 Other socket labels, enforcement, booleans and SSH configuration are
-unchanged. No speculative permissions for console or graphical login
-domains are included.
+unchanged. No speculative permissions for console or XRDP domains are included.
 After enrollment, reporter listener readiness and verification of both
 private socket labels, a separate confirmation
 enables the entries. There is no restart of SSH, GDM or XRDP. A declined
@@ -295,6 +293,19 @@ Repeat the label check and a fresh SSH login after
 CIL module and chcon fix were confirmed to permit the SSH login notice;
 the automatic install and restart path still needs live validation on both
 RHEL releases.
+
+For a missing graphical dialog after a fresh login, inspect the fixed
+launcher and reporter diagnostics:
+
+```bash
+sudo journalctl -t rollcall-graphical --since "3 minutes ago" -o cat
+sudo journalctl -u rollcall-test-client.service --since "3 minutes ago" -o cat | grep -E 'PAM notice:|PAM graphical'
+```
+
+Within 60 seconds of a fresh desktop login, the graphical user may also
+run `/opt/rollcall-test/bin/graphical-notice --diagnostics` to print fixed
+stages (the token is one-use, so a previously successful claim will not
+repeat). Report only these fixed messages.
 
 For failure after a fresh login, inspect local SELinux denials with
 `sudo ausearch -m AVC,USER_AVC -ts recent` and, if applicable, the local
