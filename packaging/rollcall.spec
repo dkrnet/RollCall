@@ -21,6 +21,40 @@
 %global __python3 %{rc_python}
 %global __brp_python_bytecompile %{nil}
 
+# RPM 4.14 (EL8) and newer expose --with/--without as _with_/_without_ macros.
+# Default to both roles; explicitly selecting a role restricts the build.
+%if 0%{?_without_all:1} || (0%{?_with_all:1} && (0%{?_without_server:1} || 0%{?_without_client:1}))
+%{error:Use --with all without role exclusions}
+%endif
+%if (0%{?_with_server:1} && 0%{?_without_server:1}) || (0%{?_with_client:1} && 0%{?_without_client:1})
+%{error:Conflicting RollCall build role options}
+%endif
+%global rc_build_server 1
+%global rc_build_client 1
+%if 0%{?_without_server:1} || (0%{?_with_client:1} && !0%{?_with_server:1} && !0%{?_with_all:1})
+%global rc_build_server 0
+%endif
+%if 0%{?_without_client:1} || (0%{?_with_server:1} && !0%{?_with_client:1} && !0%{?_with_all:1})
+%global rc_build_client 0
+%endif
+%if !%{rc_build_server} && !%{rc_build_client}
+%{error:Select at least one RollCall role}
+%endif
+%global rc_policy_modules rollcall_common.pp
+%if %{rc_build_server}
+%global rc_policy_modules %{rc_policy_modules} rollcall_server.pp
+%endif
+%if %{rc_build_client}
+%global rc_policy_modules %{rc_policy_modules} rollcall_client.pp
+%endif
+%global rc_stage_roles %{nil}
+%if %{rc_build_server}
+%global rc_stage_roles %{rc_stage_roles} --role server
+%endif
+%if %{rc_build_client}
+%global rc_stage_roles %{rc_stage_roles} --role client
+%endif
+
 Name:           rollcall
 Version:        0.1.0
 Release:        0.1.dev0%{?dist}
@@ -30,9 +64,11 @@ URL:            https://github.com/dkrnet/RollCall
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  %{rc_python_rpm}
+%if %{rc_build_client}
 BuildRequires:  gcc
-BuildRequires:  make
 BuildRequires:  pam-devel
+%endif
+BuildRequires:  make
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  selinux-policy-devel
 BuildRequires:  findutils
@@ -58,6 +94,7 @@ Requires(post): systemd
 %description common
 Shared protocol, configuration and authentication code.
 
+%if %{rc_build_server}
 %package server
 Summary:        RollCall repository and local administration
 BuildArch:      noarch
@@ -84,7 +121,9 @@ Requires(postun): systemd
 %description server
 Central repository service, protected local administration and dedicated
 Apache HTTPS configuration. Requires explicit deployment configuration.
+%endif
 
+%if %{rc_build_client}
 %package client
 Summary:        RollCall host agent, user query and PAM integration
 Requires:       rollcall-common = %{version}-%{release}
@@ -108,19 +147,22 @@ Requires(postun): systemd
 %description client
 Privileged host reporter, user CLI, and optional login notification
 components. Does not enroll or modify PAM on installation.
+%endif
 
 %prep
 %autosetup
 
 %build
+%if %{rc_build_client}
 make -C pam CC="%{__cc}" CFLAGS="%{optflags}" LDFLAGS="%{?build_ldflags}"
-make -C packaging/selinux -f /usr/share/selinux/devel/Makefile rollcall_common.pp rollcall_client.pp rollcall_server.pp
+%endif
+make -C packaging/selinux -f /usr/share/selinux/devel/Makefile %{rc_policy_modules}
 
 %install
 %{rc_python} packaging/stage.py --root "%{buildroot}" \
     --python "%{rc_python}" --purelib "%{rc_purelib}" \
     --libdir "%{_libdir}" --unitdir "%{_unitdir}" --tmpfilesdir "%{_tmpfilesdir}" \
-    --policy-dir packaging/selinux
+    --policy-dir packaging/selinux %{rc_stage_roles}
 # Generate deterministic bytecode for the chosen interpreter, with deployed paths.
 %{rc_python} -m compileall -q -f --invalidation-mode checked-hash \
     -s "%{buildroot}" "%{buildroot}%{rc_purelib}/rollcall"
@@ -130,6 +172,7 @@ PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_selinux_policy.py
 
+%if %{rc_build_server}
 %pre server
 set -e
 for group in rollcall rollcall_proxy rollcall_local rollcall_admins rollcall_auditors rollcall_enrollment; do
@@ -152,6 +195,7 @@ for account in rollcall rollcall_proxy; do
     fi
 done
 test "$(id -u rollcall)" != "$(id -u rollcall_proxy)"
+%endif
 
 %post common
 # Replace the package-owned priority-200 module, including on upgrade.
@@ -162,6 +206,7 @@ if selinuxenabled; then
     restorecon -i /run/rollcall || exit 1
 fi
 
+%if %{rc_build_server}
 %post server
 # Replace the package-owned priority-200 module, including on upgrade.
 semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_server.pp || exit 1
@@ -171,7 +216,9 @@ if selinuxenabled; then
         /run/rollcall-httpd /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www || exit 1
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
+%endif
 
+%if %{rc_build_client}
 %post client
 # Replace the package-owned priority-200 module, including on upgrade.
 semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_client.pp || exit 1
@@ -182,17 +229,22 @@ if selinuxenabled; then
         /run/rollcall/query.sock /run/rollcall/pam-notice.sock || exit 1
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
+%endif
 
+%if %{rc_build_server}
 %preun server
 if [ "$1" -eq 0 ]; then
     systemctl disable --now rollcall-httpd.service rollcall-admin.socket rollcall-proxy.socket >/dev/null 2>&1 || :
     systemctl stop rollcall-server.service >/dev/null 2>&1 || :
 fi
+%endif
 
+%if %{rc_build_client}
 %preun client
 if [ "$1" -eq 0 ]; then
     systemctl disable --now rollcall-client.service >/dev/null 2>&1 || :
 fi
+%endif
 
 %postun common
 # Do not remove the replacement module during an RPM upgrade.
@@ -203,6 +255,7 @@ if [ "$1" -eq 0 ]; then
     fi
 fi
 
+%if %{rc_build_server}
 %postun server
 # Do not remove the replacement module during an RPM upgrade.
 if [ "$1" -eq 0 ]; then
@@ -214,7 +267,9 @@ if [ "$1" -eq 0 ]; then
     fi
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
+%endif
 
+%if %{rc_build_client}
 %postun client
 # Do not remove the replacement module during an RPM upgrade.
 if [ "$1" -eq 0 ]; then
@@ -227,6 +282,7 @@ if [ "$1" -eq 0 ]; then
     fi
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
+%endif
 
 %files common
 %license LICENSE
@@ -244,6 +300,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_tmpfilesdir}/rollcall.conf
 %ghost %dir /run/rollcall
 
+%if %{rc_build_server}
 %files server
 %{rc_purelib}/rollcall/server
 %{_sbindir}/rollcall-admin
@@ -259,7 +316,9 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_unitdir}/rollcall-proxy.socket
 %{_unitdir}/rollcall-admin.socket
 %{_datadir}/selinux/packages/targeted/rollcall_server.pp
+%endif
 
+%if %{rc_build_client}
 %files client
 %{rc_purelib}/rollcall/client
 %{_bindir}/rollcall
@@ -272,6 +331,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_unitdir}/rollcall-client.service
 %{_docdir}/rollcall/pam
 %{_datadir}/selinux/packages/targeted/rollcall_client.pp
+%endif
 
 %changelog
 * Sun Dec 20 2026 RollCall Contributors - 0.1.0-0.1.dev0
