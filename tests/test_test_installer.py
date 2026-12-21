@@ -627,6 +627,7 @@ class TestTemporaryInstaller(unittest.TestCase):
                 "(allow sshd_t unconfined_service_t (unix_stream_socket (connectto)))",
                 "(allow xdm_t rollcall_test_pam_socket_t (sock_file (write)))",
                 "(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))",
+                "(allow xdm_t unconfined_service_t (unix_stream_socket (connectto)))",
             ])
             for entry in ("500 rollcall_test_pam cil", "400 rollcall_test_pam pp"):
                 result = shell(r'''
@@ -668,7 +669,7 @@ class TestTemporaryInstaller(unittest.TestCase):
             policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
             self.assertIn("(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))", policy)
             self.assertNotIn("sshd_t", policy)
-            self.assertNotIn("connectto", policy)
+            self.assertIn("(allow xdm_t unconfined_service_t (unix_stream_socket (connectto)))", policy)
             self.assertNotIn("var_run_t", policy)
 
     def test_pam_readiness_checks_both_private_socket_types(self):
