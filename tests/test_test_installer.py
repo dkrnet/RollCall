@@ -963,6 +963,28 @@ CLI
             self.assertTrue((Path(tmp)/"host-id").exists())
             self.assertNotIn("Run on the repository:", result.stdout)
 
+    def test_fresh_client_setup_persists_existing_uuid_returned_by_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r'''
+                STATE="$1"; PY="$2"; ROLE=client
+                mkdir -p "$STATE/first" "$STATE/reinstalled"
+                BASE="$STATE"
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                ssh_enrollment() {
+                    # The authority has one existing identity and returns the
+                    # same successful response on both independent installs.
+                    printf '%s\n' '{"ok":true,"result":{"host_id":"4f058d6c-6670-4505-a3d1-f4a2c408ef16","credential_ref":"fixture"}}' > "$6"
+                }
+                for install in first reinstalled; do
+                    STATE="$BASE/$install"
+                    automatic_enrollment "$(printf '%064d' 1)" ssh_host client.example admin direct
+                    [[ $HOST_ID == 4f058d6c-6670-4505-a3d1-f4a2c408ef16 ]]
+                done
+                cmp "$BASE/first/host-id" "$BASE/reinstalled/host-id"
+            ''', tmp, sys.executable)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Enrollment confirmed", result.stdout)
+
     def test_remote_enrollment_uses_interactive_or_batch_ssh_and_direct_or_sudo(self):
         for batch, method in ((0, "sudo"), (0, "direct"), (1, "sudo"), (1, "direct")):
             with self.subTest(batch=batch, method=method), tempfile.TemporaryDirectory() as tmp:
