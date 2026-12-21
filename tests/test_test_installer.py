@@ -624,6 +624,7 @@ class TestTemporaryInstaller(unittest.TestCase):
                 "(roletype object_r rollcall_test_pam_socket_t)",
                 "(allow sshd_t rollcall_test_pam_socket_t (sock_file (write)))",
                 "(allow sshd_t unconfined_service_t (unix_dgram_socket (sendto)))",
+                "(allow sshd_t unconfined_service_t (unix_stream_socket (connectto)))",
                 "(allow xdm_t rollcall_test_pam_socket_t (sock_file (write)))",
                 "(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))",
             ])
@@ -649,8 +650,25 @@ class TestTemporaryInstaller(unittest.TestCase):
             ''', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
             policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
-            self.assertIn("sshd_t unconfined_service_t", policy)
+            self.assertIn("(allow sshd_t unconfined_service_t (unix_stream_socket (connectto)))", policy)
             self.assertNotIn("xdm_t", policy)
+            self.assertNotIn("var_run_t", policy)
+
+    def test_pam_policy_does_not_grant_ssh_stream_permission_without_ssh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r"""
+                STATE="$1"
+                saved() { printf 'gdm-password\nlogin\n'; }
+                write_file() { cat > "$1"; }
+                semodule() { :; }
+                ensure_context() { :; }
+                ensure_pam_selinux
+            """, tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            policy = (Path(tmp) / "rollcall_test_pam.cil").read_text()
+            self.assertIn("(allow xdm_t unconfined_service_t (unix_dgram_socket (sendto)))", policy)
+            self.assertNotIn("sshd_t", policy)
+            self.assertNotIn("connectto", policy)
             self.assertNotIn("var_run_t", policy)
 
     def test_pam_readiness_checks_both_private_socket_types(self):
