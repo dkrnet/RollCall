@@ -1,0 +1,19 @@
+[Unit]
+Description=RollCall enrolled host reporter
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service systemd-logind.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/libexec/rollcall/reporter
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

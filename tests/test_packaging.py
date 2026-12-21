@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Isolated checks for the candidate SPEC and staged payload (not RPM builds)."""
+import ast
+import importlib.util
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = (ROOT / "packaging/rollcall.spec").read_text()
+spec = importlib.util.spec_from_file_location("rollcall_rpm_stage", ROOT / "packaging/stage.py")
+stage_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage_module)
+
+
+class PackagingTests(unittest.TestCase):
+    def stage(self, root, version):
+        fake_pam = root / "fake-pam"
+        fake_pam.write_bytes(b"fixture only; actual build uses vendor headers")
+        payload = root / "payload"
+        payload.mkdir()
+        lib = f"/usr/lib/python{version}/site-packages"
+        stage_module.stage(payload, f"/usr/bin/python{version}", lib,
+                           "/usr/lib64", "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", fake_pam)
+        return payload, lib.lstrip("/")
+
+    def test_both_interpreters_role_payload_and_permissions(self):
+        for version in ("3.9", "3.12"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                payload, lib = self.stage(Path(tmp), version)
+                for role in ("common", "server", "client"):
+                    expected = sorted(p.relative_to(ROOT / "src/rollcall")
+                                      for p in (ROOT / "src/rollcall" / role).rglob("*.py"))
+                    installed = sorted(p.relative_to(payload / lib / "rollcall")
+                                       for p in (payload / lib / "rollcall" / role).rglob("*.py"))
+                    self.assertEqual(expected, installed)
+                    for p in installed:
+                        ast.parse((payload / lib / "rollcall" / p).read_text(), feature_version=(3, 9))
+                for name in ("usr/bin/rollcall", "usr/sbin/rollcall-admin",
+                             "usr/libexec/rollcall/reporter", "usr/libexec/rollcall/login-notice"):
+                    wrapper = payload / name
+                    self.assertTrue(wrapper.read_text().startswith(f"#!/usr/bin/python{version} -I\n"))
+                    self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o755)
+                for name in ("server", "graphical-notice"):
+                    wrapper = payload / "usr/libexec/rollcall" / name
+                    self.assertIn(f"exec ", wrapper.read_text())
+                    self.assertIn(f"/usr/bin/python{version} -I", wrapper.read_text())
+                    subprocess.run(["bash", "-n", str(wrapper)], check=True)
+                self.assertEqual(stat.S_IMODE((payload / "etc/rollcall/client.conf").stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE((payload / "etc/rollcall/server.conf").stat().st_mode), 0o640)
+                self.assertEqual(stat.S_IMODE((payload / "var/lib/rollcall").stat().st_mode), 0o700)
+                self.assertTrue((payload / "usr/lib64/security/pam_rollcall.so").exists())
+                self.assertFalse((payload / "etc/pam.d").exists())
+                self.assertFalse((payload / "etc/profile.d").exists())
+                self.assertFalse((payload / "etc/xdg/autostart").exists())
+                self.assertFalse((payload / "etc/httpd/conf.d").exists())
+                self.assertFalse((payload / "etc/systemd/system").exists())
+
+    def test_spec_role_partition_and_no_implicit_activation(self):
+        sections = dict(re.findall(r"(?ms)^%files (\w+)\n(.*?)(?=^%files |^%changelog)", SPEC))
+        self.assertEqual(set(sections), {"common", "server", "client"})
+        self.assertIn("%{rc_purelib}/rollcall/common", sections["common"])
+        self.assertIn("%{rc_purelib}/rollcall/server", sections["server"])
+        self.assertIn("%{rc_purelib}/rollcall/client", sections["client"])
+        self.assertIn("%{_sbindir}/rollcall-admin", sections["server"])
+        self.assertNotIn("rollcall-admin", sections["client"])
+        self.assertNotIn("httpd", sections["client"])
+        self.assertNotIn("pam_rollcall.so", sections["server"])
+        self.assertEqual(SPEC.count("Requires:       rollcall-common = %{version}-%{release}"), 2)
+        self.assertNotRegex(SPEC, r"Requires:\s+rollcall-(?:server|client)")
+        self.assertIn("python3.12-cryptography", SPEC)
+        self.assertIn("python3.12-mod_wsgi", SPEC)
+        self.assertIn("python3-mod_wsgi", SPEC)
+        self.assertIn("%config(noreplace)", sections["server"])
+        self.assertIn("%config(noreplace)", sections["client"])
+        self.assertIn("%attr(0700,rollcall,rollcall)", sections["server"])
+        for fragment in ("systemctl enable", "systemctl start", "systemctl restart",
+                         "firewall-cmd", "setenforce", "semanage", "semodule", "authselect",
+                         "fapolicyd-cli", "dnf remove", "userdel", "groupdel"):
+            self.assertNotIn(fragment, SPEC)
+        self.assertEqual(SPEC.count('if [ "$1" -eq 0 ]; then'), 2)
+
+    def test_service_boundaries_and_apache_standalone(self):
+        units = ROOT / "packaging/systemd"
+        proxy = (units / "rollcall-proxy.socket").read_text()
+        local = (units / "rollcall-admin.socket").read_text()
+        for body, path, name, group in ((proxy, "https-proxy.sock", "proxy", "rollcall_proxy"),
+                                        (local, "admin.sock", "local", "rollcall_local")):
+            self.assertIn("ListenStream=/run/rollcall/" + path, body)
+            self.assertIn("FileDescriptorName=" + name, body)
+            self.assertIn("SocketGroup=" + group, body)
+            self.assertIn("SocketMode=0660", body)
+            self.assertIn("SocketUser=root", body)
+        server = (units / "rollcall-server.service").read_text()
+        self.assertIn("User=rollcall\n", server)
+        self.assertIn("Sockets=rollcall-proxy.socket rollcall-admin.socket", server)
+        self.assertIn("NoNewPrivileges=yes", server)
+        client = (units / "rollcall-client.service").read_text()
+        self.assertIn("User=root", client)
+        self.assertNotIn("rollcall-server", client)
+        apache = (units / "rollcall-httpd.service").read_text()
+        self.assertIn("-f /etc/httpd/conf/rollcall.conf", apache)
+        self.assertNotIn("httpd.service\n", client)
+        config = (ROOT / "packaging/apache/rollcall.conf").read_text()
+        self.assertIn("Listen 127.0.0.1:8443 https", config)
+        self.assertIn("user=rollcall_proxy group=rollcall_proxy", config)
+        self.assertNotIn("conf.d/", config)
+        self.assertNotIn("/opt/rollcall-test", config)
+        wsgi = (ROOT / "packaging/apache/rollcall.wsgi").read_text()
+        self.assertIn('"/run/rollcall/https-proxy.sock"', wsgi)
+        self.assertNotIn("admin.sock", wsgi)
+
+    def test_stage_rejects_real_root_and_path_escape(self):
+        with self.assertRaises(ValueError):
+            stage_module.stage("/", "/usr/bin/python3.9", "/usr/lib", "/usr/lib64",
+                               "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                stage_module.stage(tmp, "/usr/bin/python3.9", "/../unsafe", "/usr/lib64",
+                                   "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"))
+
+
+if __name__ == "__main__":
+    unittest.main()

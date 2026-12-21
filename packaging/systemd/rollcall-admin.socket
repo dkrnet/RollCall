@@ -1,0 +1,15 @@
+[Unit]
+Description=RollCall protected repository-local socket
+After=systemd-tmpfiles-setup.service
+
+[Socket]
+ListenStream=/run/rollcall/admin.sock
+FileDescriptorName=local
+Service=rollcall-server.service
+Accept=no
+SocketUser=root
+SocketGroup=rollcall_local
+SocketMode=0660
+DirectoryMode=0755
+Backlog=4
+RemoveOnStop=yes

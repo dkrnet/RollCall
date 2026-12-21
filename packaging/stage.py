@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Stage the explicitly partitioned RPM payload, never install into the host."""
+import argparse
+from pathlib import Path
+import shutil
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module):
+    root = Path(root).resolve()
+    if root == Path("/") or not root.is_dir():
+        raise ValueError("An existing non-root build directory is required")
+
+    def dest(path):
+        path = Path(path)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Absolute confined installation path required")
+        target = root / path.relative_to("/")
+        if not target.resolve().is_relative_to(root):
+            raise ValueError("Staging path escapes the build directory")
+        return target
+
+    def put(source, target, mode=0o644):
+        target = dest(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(mode)
+
+    def write(target, content, mode=0o755):
+        target = dest(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        target.chmod(mode)
+
+    if python not in ("/usr/bin/python3.9", "/usr/bin/python3.12"):
+        raise ValueError("Unsupported target interpreter")
+    package = ROOT / "src/rollcall"
+    install_package = Path(purelib) / "rollcall"
+    put(package / "__init__.py", install_package / "__init__.py")
+    for role in ("common", "server", "client"):
+        for source in sorted((package / role).rglob("*.py")):
+            put(source, install_package / source.relative_to(package))
+
+    # The server wrapper must exec in-place: systemd LISTEN_PID remains valid.
+    for path, module in {
+        "/usr/bin/rollcall": "rollcall.client.cli",
+        "/usr/sbin/rollcall-admin": "rollcall.server.admin_cli",
+        "/usr/libexec/rollcall/reporter": "rollcall.client.reporter",
+        "/usr/libexec/rollcall/login-notice": "rollcall.client.login_notice",
+    }.items():
+        write(path, f"#!{python} -I\nfrom {module} import main\nraise SystemExit(main())\n")
+    write("/usr/libexec/rollcall/graphical-notice",
+          f'#!/bin/bash\nexec /usr/bin/timeout -k 1s 140s {python} -I '
+          '-m rollcall.client.graphical_notice "$@"\n')
+    write("/usr/libexec/rollcall/server",
+          '#!/bin/bash\nset -eu\n'
+          ': "${ROLLCALL_AUDIENCE:?Configure the repository HTTPS origin}"\n'
+          'proxy_uid=$(id -u rollcall_proxy)\n'
+          f'exec {python} -I -m rollcall.server.service '
+          '--audience "$ROLLCALL_AUDIENCE" --proxy-uid "$proxy_uid"\n')
+
+    put(ROOT / "config/server.conf.example", "/etc/rollcall/server.conf", 0o640)
+    put(ROOT / "config/client.conf.example", "/etc/rollcall/client.conf", 0o600)
+    put(ROOT / "packaging/rollcall-server.env", "/etc/sysconfig/rollcall-server", 0o600)
+    for name in ("rollcall.conf", "rollcall.wsgi"):
+        target = "/etc/httpd/conf/" if name.endswith(".conf") else "/usr/libexec/rollcall/wsgi/"
+        put(ROOT / "packaging/apache" / name, target + name)
+    for source in (ROOT / "packaging/systemd").iterdir():
+        put(source, Path(unitdir) / source.name)
+    put(ROOT / "packaging/rollcall-tmpfiles.conf", Path(tmpfilesdir) / "rollcall.conf")
+    put(pam_module, Path(libdir) / "security/pam_rollcall.so", 0o755)
+    for source in (ROOT / "config/pam").iterdir():
+        put(source, Path("/usr/share/doc/rollcall/pam") / source.name)
+    put(ROOT / "README.md", "/usr/share/doc/rollcall/README.md")
+    put(ROOT / "docs/rpm-deployment.md", "/usr/share/doc/rollcall/rpm-deployment.md")
+    dest("/usr/libexec/rollcall/empty-www").mkdir(exist_ok=True)
+    dest("/var/lib/rollcall").mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("root", "python", "purelib", "libdir", "unitdir", "tmpfilesdir"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--pam-module", type=Path, default=ROOT / "pam/build/pam_rollcall.so")
+    stage(**vars(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    main()

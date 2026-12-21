@@ -1,0 +1,15 @@
+[Unit]
+Description=RollCall private HTTPS proxy socket
+After=systemd-tmpfiles-setup.service
+
+[Socket]
+ListenStream=/run/rollcall/https-proxy.sock
+FileDescriptorName=proxy
+Service=rollcall-server.service
+Accept=no
+SocketUser=root
+SocketGroup=rollcall_proxy
+SocketMode=0660
+DirectoryMode=0755
+Backlog=16
+RemoveOnStop=yes

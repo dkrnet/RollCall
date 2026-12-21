@@ -1,0 +1,169 @@
+# Phase 10 RPM deployment — payload candidate
+
+**Status:** development candidate, not a released or live-validated RPM.
+The source-test installer remains the verified end-to-end test path.
+The first Phase 10 PR establishes the package payload and inactive service
+units. Production SELinux domain/socket policy, the RPM-installed automatic
+setup command, real target RPM builds, and live acceptance are remaining gates.
+Do not install the broad source-test SELinux grants on a production host or
+disable SELinux/fapolicyd to make this candidate work.
+
+## Supported targets and build dependencies
+
+| Target | Python interpreter | Crypto RPM | Apache WSGI RPM (server only) |
+| --- | --- | --- | --- |
+| RHEL 8.10 | /usr/bin/python3.12 | python3.12-cryptography | python3.12-mod_wsgi |
+| RHEL 9 | /usr/bin/python3.9 | python3-cryptography | python3-mod_wsgi |
+
+The source-test installer has been exercised with these distribution packages
+on the owner's RHEL 8/9 hosts. Red Hat documents the concurrent Python suite
+exception for mod_wsgi on RHEL 8 ([Python installation documentation](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/epub/configuring_basic_system_settings/managing_services_with_systemd-services-restart))
+and the RHEL 9 [package manifest](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/package_manifest/repositories).
+Never replace a different Python mod_wsgi on an established Apache host just
+to install RollCall. Inspect the proposed DNF transaction and select a compatible
+repository host if necessary. The standalone listener cannot resolve a
+system-wide mod_wsgi RPM conflict.
+
+Build on each target using subscribed/site-approved mirrored RPM repositories:
+`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, and the
+selected Python RPM. Runtime dependencies are declared in the SPEC, including
+GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
+mod_wsgi for the server. No PyPI dependency, system Python alternatives change,
+or build-time network download is required. The packaging helper stages code
+directly into the selected interpreter's vendor site-packages and compiles
+bytecode with that interpreter. The native PAM bridge makes the client
+architecture-specific; common/server contain architecture-independent source
+and bytecode. Build and test separately on the two RHEL versions.
+
+Example from a reviewed Git checkout, on an isolated builder:
+
+```bash
+mkdir -p ~/rpmbuild/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
+git archive --format=tar --prefix=rollcall-0.1.0/ HEAD |
+  gzip -n > ~/rpmbuild/SOURCES/rollcall-0.1.0.tar.gz
+cp packaging/rollcall.spec ~/rpmbuild/SPECS/
+rpmbuild -ba ~/rpmbuild/SPECS/rollcall.spec
+```
+
+Use only the resulting packages from the matching platform, architecture
+and same build. The version/release is a pre-release placeholder, not an
+approved release tag. Check `rpm -qpl`, `rpm -qpR`, and `rpm -qp --scripts`
+for each artifact before approving installation. A basic build and the
+%check stage do not constitute SELinux or real login acceptance.
+
+## Package layout and activation boundaries
+
+- `rollcall-common`: shared Python code, root-owned runtime parent and docs.
+- `rollcall-server`: central service, local admin CLI in /usr/sbin, two
+  distinct Unix sockets, standalone /etc/httpd/conf/rollcall.conf, WSGI
+  script and server configuration. Dedicated non-login accounts rollcall
+  (database owner) and rollcall_proxy (WSGI process); neither may administer
+  hosts merely by running as a service account.
+- `rollcall-client`: root reporter, /usr/bin/rollcall, native PAM module,
+  terminal/GUI helpers, and sample login hooks. The client does **not**
+  install rollcall-admin or Apache.
+
+Each role depends on the exact matching common version/release, not on the
+other role. Install both to track the repository host. Package scriptlets
+create required server identities and runtime directory and reload systemd
+unit metadata. They do not enable/start services, enroll, edit login stacks,
+change the firewall, install site SELinux grants, modify fapolicyd rules,
+or remove dependencies. Config files use `%config(noreplace)`.
+On final role removal only that role's services are stopped/disabled;
+accounts and database contents remain. Remove any manually activated PAM
+lines/hooks **before** erasing the client package.
+
+The following are **configuration plans for later policy-qualified testing**,
+not directions to bypass the outstanding SELinux acceptance gate.
+
+### Repository
+
+Choose an unused SELinux-permitted HTTPS port, preferably 8443. The packaged
+Apache config listens only on loopback until the administrator explicitly
+sets the desired address and DNS name. It is outside conf.d and only the
+dedicated rollcall-httpd.service loads it. Do not add it to another Apache
+instance's include list. Configure site-provided server certificate/key,
+publish the verified public CA at an administrator-readable path, and set
+ROLLCALL_AUDIENCE in /etc/sysconfig/rollcall-server to the exact HTTPS
+origin (including port). Ensure the TLS certificate SAN matches that name.
+Check the site Apache modules, socket permissions and labels; do not change
+another service's port or TLS policy. Firewall opening is an explicit site
+decision, not an RPM install action.
+
+The root-owned socket paths use group rollcall_proxy for HTTPS, and
+rollcall_local for repository-local administration. Add authorized users to
+rollcall_local for socket access and the appropriate distinct central NSS
+roles (rollcall_enrollment, rollcall_admins, rollcall_auditors); refresh login
+group memberships. Repository-local root remains authorized. No group grants
+network administrative mutation. Preserve the 0700 rollcall-owned
+/var/lib/rollcall directory. The service uses the systemd named socket
+descriptors and authenticates proxy UID separately from local callers.
+
+After policy qualification and configuration, validate with
+`httpd -t -f /etc/httpd/conf/rollcall.conf`. Start explicitly via
+`systemctl start rollcall-httpd.service` (pulls in the central service and both
+sockets); enable only after successful site acceptance. Check the actual
+TLS endpoint with the verified CA, and use
+`journalctl -u rollcall-server -u rollcall-httpd` for diagnostics.
+
+### Client and PAM
+
+The installed client.conf is deliberately incomplete: no invented UUID,
+CA or origin. In the final Phase 10 workflow, a separately invoked client
+setup utility will retrieve the public CA via host-key-verified SSH, use
+the administrator's SSH/sudo authentication and persist the existing or new
+UUID returned by repository-local rollcall-admin. That utility is **not
+included in this first payload PR**. Manual enrollment remains supported:
+use the installed root-only `rollcall enrollment-info` to inspect the derived
+machine identity, independently verify and transfer only the compatible
+SSH host public key, and run the authorized server command
+`rollcall-admin enroll --machine-derivative DERIVATIVE --public-key PATH --json`.
+Use its returned UUID in root-owned 0600 /etc/rollcall/client.conf along with
+the exact HTTPS origin, protected private-key path and independently verified
+CA file. Keep the private key on the client. Routine retry returns the same
+UUID only for an exact enabled binding. Do not rotate or reactivate implicitly.
+
+Once policy and configuration are qualified, start via
+`systemctl start rollcall-client.service`; enable only after observing the
+expected reports. Journal diagnostics:
+`journalctl -u rollcall-client`. The client has a private local query
+listener; the reporter must be root for validated local peer identities,
+logind and private host key access.
+
+A separate explicit site decision must activate the service-specific
+optional PAM entries and the example profile and graphical autostart hooks
+(under /usr/share/doc/rollcall/pam). Never replace a PAM stack or edit
+authselect-generated global stacks. Keep an independent root recovery
+session before making PAM changes. A user's .hushlogin may suppress console
+login output; this was confirmed during RHEL 9 source testing. Console/SSH,
+GDM and XRDP login notices worked in owner testing on RHEL 8 and 9; no RPM
+acceptance has yet occurred.
+
+## Upgrade, rollback and acceptance
+
+Back up configuration, public CA, protected TLS/host keys where appropriate,
+and repository state through site-approved protected storage. Stop the
+affected RollCall services and sockets before a maintenance backup or
+upgrade; do not stop an unrelated Apache instance. Use the repository
+SQLite consistent backup mechanism in docs/storage-design.md or a protected
+cold copy of the **entire** stopped data directory, including any SQLite
+sidecars. Keep backups out of public package artifacts. Restore only to an
+inactive repository with correct ownership and labels. Do not try to run an
+old binary against a newer database schema; restore the matching pre-upgrade
+backup and package/config set together if rollback is needed.
+
+Upgrade the matching package set in one transaction. Inspect .rpmnew and
+.rpmsave files rather than overwrite site settings; explicitly restart the
+updated services after the transaction. No automatic unenrollment occurs
+on uninstall. Do not remove the existing server database for client
+reinstallation testing.
+
+Remaining acceptance: production role-specific SELinux policy (including
+PAM and HTTPS private socket access without grants to all unconfined
+services), package-managed fapolicyd trust on enforcing hosts, streamlined
+authenticated enrollment with same-UUID recovery, real RPM builds and
+inspection, isolated independent/combined installs on each RHEL version,
+coexistence with an unrelated Apache instance, service startup/reboot,
+fully functional PAM logins, package upgrade and final erase with data and
+configuration retained as documented. This phase is not complete until
+these gates pass.
