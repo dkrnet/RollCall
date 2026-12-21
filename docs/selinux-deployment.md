@@ -58,16 +58,26 @@ environment, so its success did not exercise these RPM policy boundaries.
 Check for complete inventory receipt and absence of libffi/user-site AVCs
 in the actual installed reporter domain on both targets.
 
-The graphical-session worker also uses libsystemd to identify the cgroup
-hierarchy for verified session correlation. Owner testing recorded a
-`rollcall_client_t` denial of `getattr` on `cgroup_t:filesystem` at
-`/sys/fs/cgroup`; the client policy grants only this metadata operation
-through `fs_getattr_cgroup`. Do not grant cgroup directory/file access
-or modification, or make the domain permissive. SSH and console notification
-delivery worked; GDM and XRDP worked with permissive SELinux, so repeat both
-graphical tests under enforcing policy after upgrading the client RPM and
-check for further AVCs. This observed denial is not by itself proof that all
-graphical permissions have been qualified.
+The graphical-session worker uses libsystemd to identify the cgroup
+hierarchy for verified session correlation. The client policy permits
+`cgroup_t:filesystem getattr` through `fs_getattr_cgroup`. Owner testing
+then confirmed all four login notices under enforcing RHEL 9. RHEL 8
+still failed graphical correlation; XRDP worked with only the reporter
+domain permissive. The RHEL 8 legacy hierarchy produced additional AVCs
+for `tmpfs_t:filesystem getattr` and `cgroup_t:dir search`. The policy
+adds only those metadata and traversal permissions, not directory listing,
+file reads, hierarchy mutation or generic tmpfs file writes.
+
+Host address collection uses the fixed read-only command
+`/usr/sbin/ip -j address show`. RHEL 8 AVCs denied map, execute_no_trans,
+read, open and execute on `ifconfig_exec_t:file`. The client policy uses
+`sysnet_exec_ifconfig` to execute vendor tools with that label in the
+reporter domain, without transitioning to ifconfig_t or granting net_admin
+or netlink mutation. A net_admin denial during discovery was also reported;
+do not grant that capability without a demonstrated legitimate need.
+Repeat all four login tests and verify host IP/MAC data after upgrading
+the client RPM under enforcing policy on both targets. Permissive testing
+is diagnostic only; normal audit behavior and enforcing mode must be restored.
 
 Both service units specify the dedicated SELinux process context and retain
 NoNewPrivileges. They do not silently select an unconfined fallback if an

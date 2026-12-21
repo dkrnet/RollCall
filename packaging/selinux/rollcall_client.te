@@ -5,6 +5,8 @@ gen_require(`
     type init_t;
     type rollcall_runtime_t;
     type sshd_key_t;
+    type cgroup_t;
+    type tmpfs_t;
     attribute userdomain;
     class process2 nnp_transition;
 ')
@@ -47,10 +49,17 @@ dev_read_sysfs(rollcall_client_t)
 kernel_read_system_state(rollcall_client_t)
 kernel_read_network_state(rollcall_client_t)
 domain_read_all_domains_state(rollcall_client_t)
-# BUGFIX: graphical session correlation uses libsystemd to identify the
-# cgroup hierarchy. The observed denial is filesystem getattr, not access
-# to cgroup directory/file contents or authority to change the hierarchy.
+# BUGFIX: libsystemd graphical correlation detects the cgroup hierarchy.
+# RHEL 9 uses cgroup filesystem metadata; RHEL 8 also needs tmpfs
+# filesystem metadata and legacy cgroup directory traversal. No listing,
+# file reads or hierarchy mutation are granted by these additions.
 fs_getattr_cgroup(rollcall_client_t)
+allow rollcall_client_t tmpfs_t:filesystem getattr;
+allow rollcall_client_t cgroup_t:dir search;
+# Host identity uses ip -j address show. Execute vendor ifconfig-labeled
+# tools in the reporter domain, not ifconfig_t; no net_admin capability
+# or netlink mutation permission is added.
+sysnet_exec_ifconfig(rollcall_client_t)
 auth_use_nsswitch(rollcall_client_t)
 # BUGFIX: libffi's ctypes callbacks use anonymous memfd-backed executable
 # trampolines. Label reporter-created tmpfs files separately; never grant
