@@ -71,7 +71,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/rollcall-policy-build.log"
           if ! docker run --rm -v "$PWD:/source:ro" quay.io/rockylinux/rockylinux:${{ matrix.release }} \
-            bash -ec 'dnf -y install make selinux-policy-devel
+            bash -ec 'dnf -y install make findutils selinux-policy-devel
               cp -R /source/packaging/selinux /tmp/rollcall-policy
               cd /tmp/rollcall-policy
               make -f /usr/share/selinux/devel/Makefile rollcall_common.pp rollcall_client.pp rollcall_server.pp

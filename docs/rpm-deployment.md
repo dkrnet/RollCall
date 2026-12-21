@@ -24,7 +24,7 @@ repository host if necessary. The standalone listener cannot resolve a
 system-wide mod_wsgi RPM conflict.
 
 Build on each target using subscribed/site-approved mirrored RPM repositories:
-`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, `selinux-policy-devel`, and the
+`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, and the
 selected Python RPM. Runtime dependencies are declared in the SPEC, including
 GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
 mod_wsgi for the server. No PyPI dependency, system Python alternatives change,

@@ -33,6 +33,7 @@ BuildRequires:  make
 BuildRequires:  pam-devel
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  selinux-policy-devel
+BuildRequires:  findutils
 BuildRequires:  %{rc_crypto_rpm}
 
 %description
