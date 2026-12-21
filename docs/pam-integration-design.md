@@ -240,7 +240,7 @@ a Python binding that may be unavailable for Python 3.12 on RHEL 8. No new
 Python dependency; GTK3 is needed only for graphical clients. The worker
 lifetime is capped at 120 seconds including toolkit startup; the desktop
 startup hook must run asynchronously, not wait for dismissal. The scrollable
-dialog uses the administrator's [login] dialog_modal setting (false by
+dialog measures the complete plain-text notice with the widget’s [Pango layout](https://docs.gtk.org/gtk3/method.Widget.create_pango_layout.html) and caps its initial width to the primary (or first) monitor’s [work area](https://docs.gtk.org/gdk3/method.Monitor.get_workarea.html), allowing room for scrollbars and window decoration. The previous 720-pixel default remains the minimum where space allows and a fallback if monitor information is unavailable. The window manager controls placement. Long rows remain scrollable and unwrapped. The dialog uses the administrator's [login] dialog_modal setting (false by
 default) with the documented [GTK3 modal hint](https://docs.gtk.org/gtk3/method.Window.set_modal.html).
 This is application/window-manager modality, not a desktop lock or enforced
 acknowledgment. GTK's ordinary main loop avoids gtk_dialog_run's implicit
@@ -249,7 +249,7 @@ modality. No privilege elevation or root display access.
 The owner confirmed token issuance at GDM PAM intake, token presence in
 the desktop terminal, the configured autostart launcher, and direct GTK
 dialog rendering; automatic and immediate manual launcher delivery did
-not show the notice. The diagnostic candidate preserves the strict
+not show the notice initially. After diagnosis of the approximately 5.5-second NSS lookup and the increased asynchronous claim/worker budgets, the owner confirmed that the GDM popup appeared and automatically dismissed in nonmodal mode; its initial width was slightly insufficient. Monitor-aware sizing addresses that presentation issue. The exact tested release and XRDP results remain to be confirmed; graphical delivery has not yet passed the full RHEL matrix. The diagnostic candidate preserves the strict
 same-session correlation and adds fixed stages on both sides. The
 launcher logs to the system journal with tag rollcall-graphical and can
 also print the same fixed categories on stderr via --diagnostics.
