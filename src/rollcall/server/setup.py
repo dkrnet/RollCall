@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import resource
 import socket
 import ssl
@@ -49,7 +50,15 @@ def run(args, *, timeout=20, check=True):
         result.stdout = stdout.read(MAX_FILE)
         result.stderr = stderr.read(MAX_FILE)
     if check and result.returncode:
-        raise SetupError(f"{Path(args[0]).name} failed (exit {result.returncode}); inspect host configuration")
+        message = f"{Path(args[0]).name} failed (exit {result.returncode})"
+        if args[0] == OPENSSL:
+            # Preserve a bounded vendor diagnostic without logging key material
+            # or outputs from unrelated commands (e.g. local admin queries).
+            diagnostic = result.stderr[-2048:].decode("utf-8", errors="replace")
+            diagnostic = "".join(c if c.isprintable() or c in "\n\t" else " " for c in diagnostic).strip()
+            if diagnostic:
+                message += f" during {args[1]}: {diagnostic}"
+        raise SetupError(message + "; inspect host configuration")
     return result
 
 
@@ -193,16 +202,26 @@ def test_bundle(directory, host, *, command=run):
             tmp = Path(tmp)
             ca, ca_key, cert, key, csr, ext = [tmp / n for n in
                                                   ("ca.pem", "ca.key", "cert.pem", "key.pem", "leaf.csr", "leaf.ext")]
-            command([OPENSSL, "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-sha256",
-                     "-days", "30", "-subj", "/CN=RollCall isolated test CA",
-                     "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
-                     "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-                     "-keyout", str(ca_key), "-out", str(ca)])
+            # BUGFIX: OpenSSL 1.1.1 can duplicate CA extensions from its
+            # system req configuration when -x509 and -addext are combined.
+            # Sign a CSR with exactly one extension file instead. Keep the
+            # vendor OpenSSL configuration and crypto policy in effect.
+            ca_csr, ca_ext = tmp / "ca.csr", tmp / "ca.ext"
+            command([OPENSSL, "req", "-new", "-newkey", "rsa:3072", "-nodes", "-sha256",
+                     "-subj", "/CN=RollCall isolated test CA",
+                     "-keyout", str(ca_key), "-out", str(ca_csr)])
+            ca_ext.write_text("basicConstraints=critical,CA:TRUE,pathlen:0\n"
+                              "keyUsage=critical,keyCertSign,cRLSign\n"
+                              "subjectKeyIdentifier=hash\n")
+            command([OPENSSL, "x509", "-req", "-in", str(ca_csr), "-signkey", str(ca_key),
+                     "-set_serial", str(secrets.randbits(127) or 1), "-days", "30",
+                     "-sha256", "-extfile", str(ca_ext), "-out", str(ca)])
             command([OPENSSL, "req", "-new", "-newkey", "rsa:3072", "-nodes", "-sha256",
                      "-subj", "/CN=" + (host if len(host) <= 64 else "RollCall test repository"), "-keyout", str(key), "-out", str(csr)])
             ext.write_text("basicConstraints=critical,CA:FALSE\n"
                            "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                           "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:" + host + "\n")
+                           "extendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\n"
+                           "authorityKeyIdentifier=keyid:always\nsubjectAltName=DNS:" + host + "\n")
             command([OPENSSL, "x509", "-req", "-in", str(csr), "-CA", str(ca),
                      "-CAkey", str(ca_key), "-CAcreateserial", "-days", "30",
                      "-sha256", "-extfile", str(ext), "-out", str(cert)])
