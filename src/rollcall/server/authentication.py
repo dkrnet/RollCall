@@ -294,7 +294,18 @@ class CentralAuthority:
             raise AuthenticationError("Invalid enrollment")
         key = self._new_key(public_key, kind)
         with self.repository.transaction(write=True) as tx:
-            if tx.credential_binding(key.credential_ref) is not None:
+            binding = tx.credential_binding(key.credential_ref)
+            if binding is not None:
+                host = tx.host(binding[0])
+                # BUGFIX: a clean client reinstall can lose its assigned UUID
+                # while retaining its original host key and machine identity.
+                # Return the existing identity only; this is not rotation,
+                # reactivation, instance approval, or a change of attributes.
+                if (not confirm_duplicate_machine and binding[1]
+                        and host is not None and host.enabled
+                        and host.derived_machine_id == derived_machine_id
+                        and tx.trusted_key(key.credential_ref) == key):
+                    return host.host_id, key.credential_ref
                 raise AuthenticationError("Credential already registered; resolve conflict locally")
             duplicate = any(tx.hosts_for_derived_machine(derived_machine_id))
             if duplicate and not confirm_duplicate_machine:
