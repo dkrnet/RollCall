@@ -7,7 +7,8 @@ UNAVAILABLE = "RollCall: session information unavailable."
 TOKEN_BYTES = 32
 CLAIM_TIMEOUT = .5
 # Asynchronous desktop startup is outside the synchronous PAM/terminal budget.
-GRAPHICAL_CLAIM_TIMEOUT = 5.0
+GRAPHICAL_CLAIM_TIMEOUT = 15.0
+GRAPHICAL_NSS_TIMEOUT = 10.0
 MAX_NOTICE_TEXT = 20000
 DEFAULT_TERMINAL_COLUMNS = 80
 MAX_TERMINAL_COLUMNS = 10000

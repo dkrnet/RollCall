@@ -28,12 +28,12 @@ def canonical_name(name, nss):
     return ResolvedName(name, owner)
 
 
-def _resolve(request, deadline):
+def _resolve(request, deadline, *, worker_timeout=1):
     try:
         child = subprocess.run([sys.executable, "-m", "rollcall.client.identity_worker"],
                                input=wire.encode(request, maximum=MAX_REQUEST),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               timeout=min(1, deadline.remaining()), check=True)
+                               timeout=min(worker_timeout, deadline.remaining()), check=True)
         return wire.decode(child.stdout, maximum=MAX_REQUEST)
     except (TimeoutError, subprocess.TimeoutExpired):
         raise wire.DeadlineExceeded("NSS worker deadline") from None
@@ -49,8 +49,8 @@ def resolve_name(name, deadline):
     return ResolvedName(name, wire.construct(UserIdentity, response["owner"]))
 
 
-def resolve_uid(user, deadline):
-    response = wire.construct(UserIdentity, _resolve({"uid": user}, deadline))
+def resolve_uid(user, deadline, *, worker_timeout=1):
+    response = wire.construct(UserIdentity, _resolve({"uid": user}, deadline, worker_timeout=worker_timeout))
     if response.uid != user:
         raise AuthenticationError("Local identity mismatch")
     return response

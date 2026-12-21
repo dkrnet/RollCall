@@ -15,8 +15,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
 
 from rollcall.client import login_notice, graphical_notice, gtk_notice, graphical_session
-from rollcall.client.identity_worker import ResolvedName, canonical_name
-from rollcall.client.notice_protocol import CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT, unavailable
+from rollcall.client.identity_worker import ResolvedName, canonical_name, resolve_uid
+from rollcall.client.notice_protocol import CLAIM_TIMEOUT, GRAPHICAL_CLAIM_TIMEOUT, GRAPHICAL_NSS_TIMEOUT, unavailable
 from rollcall.client.config import ClientConfig
 from rollcall.client.host_identity import HostIdentity
 from rollcall.client.pam_notice import (
@@ -424,7 +424,7 @@ class NoticeTests(unittest.TestCase):
                         ends["identity"] = deadline.end
                         # Simulate a slow identity lookup that fits only the GUI budget.
                         if graphical:
-                            clock[0] += .7
+                            clock[0] += 5.5
                             deadline.remaining()
                         return OWNER
                     def session(pid, uid, deadline):
@@ -454,6 +454,26 @@ class NoticeTests(unittest.TestCase):
                     else:
                         self.assertNotIn("session", ends)
                     store.claim.assert_called_once()
+
+    def test_graphical_nss_worker_budget_is_separate_and_clamped(self):
+        for graphical in (False, True):
+            request = {"version": 1, "operation": "graphical-notice" if graphical else "notice",
+                       "body": {"token": "a"*64}}
+            store = Mock()
+            with patch("rollcall.client.pam_notice.wire.receive_frame", return_value=request), \
+                 patch("rollcall.client.pam_notice.peer_credentials", return_value=PeerCredentials(42,1000,0)), \
+                 patch("rollcall.client.pam_notice.resolve_uid", return_value=OWNER) as resolve:
+                serve_claim(MagicMock(), store, wire.Deadline(CLAIM_TIMEOUT),
+                            graphical_deadline=wire.Deadline(GRAPHICAL_CLAIM_TIMEOUT),
+                            session=Mock(return_value=None))
+            self.assertEqual(resolve.call_args.kwargs["worker_timeout"],
+                             GRAPHICAL_NSS_TIMEOUT if graphical else 1)
+        for seconds, cap, expected in ((15, GRAPHICAL_NSS_TIMEOUT, 10), (3, GRAPHICAL_NSS_TIMEOUT, 3), (15, 1, 1), (.5, 1, .5)):
+            with patch("rollcall.client.identity_worker.subprocess.run",
+                       return_value=Mock(stdout=wire.encode(wire.normalized(OWNER)))) as run, \
+                 patch("rollcall.common.wire.time.monotonic", return_value=100.):
+                self.assertEqual(resolve_uid(1000, wire.Deadline(seconds), worker_timeout=cap), OWNER)
+                self.assertEqual(run.call_args.kwargs["timeout"], expected)
 
     def test_graphical_claim_cannot_extend_expired_or_malformed_intake(self):
         for valid in (False, True):
