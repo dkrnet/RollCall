@@ -75,9 +75,12 @@ read, open and execute on `ifconfig_exec_t:file`. The client policy uses
 reporter domain, without transitioning to ifconfig_t or granting net_admin
 or netlink mutation. A net_admin denial during discovery was also reported;
 do not grant that capability without a demonstrated legitimate need.
-Repeat all four login tests and verify host IP/MAC data after upgrading
-the client RPM under enforcing policy on both targets. Permissive testing
-is diagnostic only; normal audit behavior and enforcing mode must be restored.
+After PR #79 the owner confirmed all four login services on both target
+versions with SELinux enforcing. Host IP/MAC data refresh, continued
+absence of relevant AVCs, and the remainder of the
+[Phase 10c acceptance checklist](rpm-deployment.md#phase-10c-acceptance-checklist)
+still need explicit evidence. Permissive testing is diagnostic only;
+normal audit behavior and enforcing mode must be restored.
 
 Both service units specify the dedicated SELinux process context and retain
 NoNewPrivileges. They do not silently select an unconfined fallback if an
