@@ -57,6 +57,90 @@ class TestTemporaryInstaller(unittest.TestCase):
         result = shell("parse_options --pam-test --uninstall")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_repeated_combined_install_options_supply_choices_and_confirmations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r"""
+                STATE="$1"
+                parse_options --yes --role both --repository repository.example.test \
+                    --repository-ip 192.0.2.10 --port 8443 --tls-mode test \
+                    --key-choice ssh --ssh-key /etc/ssh/ssh_host_rsa_key --pam-test --activate-pam
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                saved() { cat "$STATE/$1"; }
+                getent() { printf '192.0.2.10 STREAM repository.example.test\n'; }
+                ask() { exit 90; }
+                configure_endpoint
+                choose_port
+                [[ $ROLE == both && $REPO_IP == 192.0.2.10 && $REPO_PORT == 8443 ]]
+                read_choice pki-mode unused; [[ $REPLY == test ]]
+                read_choice key-choice unused; [[ $REPLY == ssh ]]
+                read_choice key-path unused; [[ $REPLY == /etc/ssh/ssh_host_rsa_key ]]
+                approve test
+                [[ $PAM_TEST == 1 && $ACTIVATE_PAM == 1 ]]
+                pam_services() { printf 'sshd\ngdm-password\n'; }
+                configure_pam_test
+                [[ $(saved pam-graphical) == yes ]]
+                automatic_enrollment() { save host-id 4f058d6c-6670-4505-a3d1-f4a2c408ef16; }
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ -e $STATE/host-id ]]
+                parse_options --uninstall --yes
+                [[ $ACTION == uninstall && $ASSUME_YES == 1 ]]
+                parse_options --yes --uninstall
+                [[ $ACTION == uninstall && $ASSUME_YES == 1 ]]
+            """, tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_streamlined_cli_supplies_ssh_account_and_enrollment_method(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r"""
+                STATE="$1"; ROLE=client; REPO_DNS=repository.example.test; CA="$1/ca.pem"
+                parse_options --client-repository repository.example.test --ssh-user admin@example.test \
+                    --sudo-enrollment --pam-test --activate-pam --yes
+                save() { printf '%s\n' "$2" > "$STATE/$1"; }
+                saved() { cat "$STATE/$1"; }
+                write_file() { cat > "$1"; }
+                ask() { exit 91; }
+                validate_public_ca() { :; }
+                fetch_repository_ca() { [[ $1 == admin@example.test ]] || exit 92; printf fixture > "$2"; }
+                automatic_enrollment() { [[ $4 == admin@example.test && $5 == sudo ]] || exit 93; }
+                client_ca
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ $(cat "$CA") == fixture ]]
+            """, tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_installer_options_reject_conflicts_and_preserve_unknown_enrollment_check(self):
+        for args in (("--uninstall","--role","both"), ("--activate-pam",),
+                     ("--role","bad"), ("--role","client","--role","both"),
+                     ("--client-repository","repo.example.test","--role","client"),
+                     ("--ssh-user","-bad"), ("--ca-file","/fixture"),
+                     ("--tls-cert","/fixture"), ("--key-choice","dedicated","--ssh-key","/etc/ssh/ssh_host_rsa_key")):
+            with self.subTest(args=args):
+                self.assertNotEqual(shell('parse_options "$@"', *args).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = shell(r"""
+                STATE="$1"; ROLE=both
+                parse_options --yes --role both
+                touch "$STATE/enrollment-attempted"
+                confirm() { [[ $* == *previous* ]] || exit 91; printf 'explicit retry check\n'; return 1; }
+                automatic_enrollment() { exit 92; }
+                ask() { REPLY=""; }
+                choose_enrollment "$(printf '%064d' 1)" ssh_host client.example
+                [[ $CLIENT_PAUSED == 1 ]]
+            """, tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("explicit retry check",result.stdout)
+
+    def test_supplied_choice_does_not_override_saved_deployment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/"role").write_text("client\n")
+            result = shell(r"""
+                STATE="$1"; saved() { cat "$STATE/$1"; }
+                parse_options --role both
+                read_choice role unused
+            """,tmp)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("differs from saved",result.stderr)
+
     def test_pam_service_selection_only_supported_existing_stacks(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("login", "sshd", "gdm-password", "gdm-launch-environment",
@@ -86,7 +170,8 @@ class TestTemporaryInstaller(unittest.TestCase):
                 pam_regular() { [[ -f $1 && ! -L $1 ]] || die unsafe; }
                 write_file() { cat > "$1"; }
                 pam_listeners_ready() { :; }
-                confirm() { :; }
+                parse_options --pam-test --activate-pam --yes
+                confirm() { exit 94; }
                 activate_pam_test
                 activate_pam_test
                 [[ $(grep -Fc pam_rollcall_test.so "$PAM_DIR/login") == 1 ]]
