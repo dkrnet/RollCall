@@ -3,7 +3,7 @@
 **Status:** development candidate, not a released or live-validated RPM.
 The source-test installer remains the verified end-to-end test path.
 The first Phase 10 PR establishes the package payload and inactive service
-units. Production SELinux domain/socket policy, real target RPM builds and live acceptance are remaining gates. The Phase 10b setup utility is a candidate with isolated tests; installed target qualification remains required.
+units. Production SELinux domain/socket policy is now an inactive candidate; see [confinement plan](selinux-deployment.md) for explicit module activation, RPM-managed fapolicyd trust and enforcing-host qualification. Real target RPM builds and live acceptance are remaining gates. The Phase 10b setup utility is a candidate with isolated tests; installed target qualification remains required.
 Do not install the broad source-test SELinux grants on a production host or
 disable SELinux/fapolicyd to make this candidate work.
 
@@ -24,7 +24,7 @@ repository host if necessary. The standalone listener cannot resolve a
 system-wide mod_wsgi RPM conflict.
 
 Build on each target using subscribed/site-approved mirrored RPM repositories:
-`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, and the
+`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, `selinux-policy-devel`, and the
 selected Python RPM. Runtime dependencies are declared in the SPEC, including
 GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
 mod_wsgi for the server. No PyPI dependency, system Python alternatives change,
@@ -61,6 +61,10 @@ for each artifact before approving installation. A basic build and the
 - `rollcall-client`: root reporter, /usr/bin/rollcall, native PAM module,
   terminal/GUI helpers, and sample login hooks. The client does **not**
   install rollcall-admin or Apache.
+Each role RPM owns its compiled policy module; common owns the shared runtime
+parent policy. Modules must be explicitly loaded and labels verified before
+service activation using the confinement plan; package erasure does not remove
+site-loaded modules automatically.
 
 Each role depends on the exact matching common version/release, not on the
 other role. Install both to track the repository host. Package scriptlets

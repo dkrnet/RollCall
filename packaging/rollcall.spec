@@ -32,6 +32,7 @@ BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  pam-devel
 BuildRequires:  systemd-rpm-macros
+BuildRequires:  selinux-policy-devel
 BuildRequires:  %{rc_crypto_rpm}
 
 %description
@@ -42,6 +43,8 @@ Summary:        Shared RollCall models and protocols
 BuildArch:      noarch
 Requires:       %{rc_python_rpm}
 Requires:       %{rc_crypto_rpm}
+Requires:       selinux-policy-targeted
+Requires:       policycoreutils
 Requires(post): systemd
 %description common
 Shared protocol, configuration and authentication code.
@@ -90,11 +93,13 @@ components. Does not enroll or modify PAM on installation.
 
 %build
 make -C pam CC="%{__cc}" CFLAGS="%{optflags}" LDFLAGS="%{?build_ldflags}"
+make -C packaging/selinux -f /usr/share/selinux/devel/Makefile rollcall_common.pp rollcall_client.pp rollcall_server.pp
 
 %install
 %{rc_python} packaging/stage.py --root "%{buildroot}" \
     --python "%{rc_python}" --purelib "%{rc_purelib}" \
-    --libdir "%{_libdir}" --unitdir "%{_unitdir}" --tmpfilesdir "%{_tmpfilesdir}"
+    --libdir "%{_libdir}" --unitdir "%{_unitdir}" --tmpfilesdir "%{_tmpfilesdir}" \
+    --policy-dir packaging/selinux
 # Generate deterministic bytecode for the chosen interpreter, with deployed paths.
 %{rc_python} -m compileall -q -f --invalidation-mode checked-hash \
     -s "%{buildroot}" "%{buildroot}%{rc_purelib}/rollcall"
@@ -102,6 +107,7 @@ make -C pam CC="%{__cc}" CFLAGS="%{optflags}" LDFLAGS="%{?build_ldflags}"
 %check
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
+PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_selinux_policy.py
 
 %pre server
 set -e
@@ -164,6 +170,8 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %dir %{_docdir}/rollcall
 %{_docdir}/rollcall/README.md
 %{_docdir}/rollcall/rpm-deployment.md
+%{_docdir}/rollcall/selinux-deployment.md
+%{_datadir}/selinux/packages/targeted/rollcall_common.pp
 %{_tmpfilesdir}/rollcall.conf
 %ghost %dir /run/rollcall
 
@@ -181,6 +189,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_unitdir}/rollcall-httpd.service
 %{_unitdir}/rollcall-proxy.socket
 %{_unitdir}/rollcall-admin.socket
+%{_datadir}/selinux/packages/targeted/rollcall_server.pp
 
 %files client
 %{rc_purelib}/rollcall/client
@@ -193,6 +202,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %config(noreplace) %attr(0600,root,root) %{_sysconfdir}/rollcall/client.conf
 %{_unitdir}/rollcall-client.service
 %{_docdir}/rollcall/pam
+%{_datadir}/selinux/packages/targeted/rollcall_client.pp
 
 %changelog
 * Sun Dec 20 2026 RollCall Contributors - 0.1.0-0.1.dev0

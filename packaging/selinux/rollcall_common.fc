@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+/var/run/rollcall -d gen_context(system_u:object_r:rollcall_runtime_t,s0)

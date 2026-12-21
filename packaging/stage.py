@@ -7,7 +7,7 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module):
+def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, policy_dir):
     root = Path(root).resolve()
     if root == Path("/") or not root.is_dir():
         raise ValueError("An existing non-root build directory is required")
@@ -75,6 +75,10 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module):
         put(source, Path("/usr/share/doc/rollcall/pam") / source.name)
     put(ROOT / "README.md", "/usr/share/doc/rollcall/README.md")
     put(ROOT / "docs/rpm-deployment.md", "/usr/share/doc/rollcall/rpm-deployment.md")
+    put(ROOT / "docs/selinux-deployment.md", "/usr/share/doc/rollcall/selinux-deployment.md")
+    for role in ("common", "client", "server"):
+        name = f"rollcall_{role}.pp"
+        put(Path(policy_dir) / name, "/usr/share/selinux/packages/targeted/" + name)
     dest("/usr/libexec/rollcall/empty-www").mkdir(exist_ok=True)
     dest("/var/lib/rollcall").mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -84,6 +88,7 @@ def main():
     for name in ("root", "python", "purelib", "libdir", "unitdir", "tmpfilesdir"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--pam-module", type=Path, default=ROOT / "pam/build/pam_rollcall.so")
+    parser.add_argument("--policy-dir", type=Path, required=True)
     stage(**vars(parser.parse_args()))
 
 
