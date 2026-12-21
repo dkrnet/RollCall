@@ -415,7 +415,10 @@ def configure(args, config=CONFIG):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repository", help="Repository DNS hostname")
+    parser.add_argument("repository", nargs="?", help="Repository DNS hostname (not required for standalone PAM changes)")
+    pam = parser.add_mutually_exclusive_group()
+    pam.add_argument("--enable-pam", action="store_true", help="Explicitly activate installed PAM integration")
+    pam.add_argument("--disable-pam", action="store_true", help="Deactivate installed PAM integration without reenrollment")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--ssh-user")
     parser.add_argument("--identity-file", type=Path, help="Optional absolute path to an SSH login key")
@@ -432,21 +435,49 @@ def main(argv=None):
     if os.geteuid() != 0:
         print("Run rollcall-setup as local root.", file=sys.stderr)
         return 3
+    if args.disable_pam and args.repository:
+        parser.error("--disable-pam is a standalone operation")
+    if not args.repository:
+        if not (args.enable_pam or args.disable_pam):
+            parser.error("Specify the repository hostname or a standalone PAM operation")
+        if (args.ssh_user or args.identity_file or args.sudo or args.batch or args.show_ssh_output
+                or args.ca_file or args.ca_sha256 or args.host_id or args.retry_confirmed or args.port != 8443):
+            parser.error("Enrollment options require a repository hostname")
     if args.identity_file is not None and not args.identity_file.is_absolute():
         parser.error("--identity-file requires an absolute path")
     if args.batch and args.show_ssh_output:
         parser.error("--show-ssh-output is for interactive setup")
     if bool(args.ca_file) != bool(args.ca_sha256) or (args.host_id and args.retry_confirmed):
         parser.error("Use manual CA file and digest together; choose one recovery method")
+    if args.enable_pam and args.repository:
+        print("PAM activation requested. Keep an independent root recovery session open.")
     try:
-        host_id = configure(args)
+        host_id = configure(args) if args.repository else None
     except SetupError as error:
         print("Setup incomplete: " + str(error), file=sys.stderr)
         return 4
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, EOFError, KeyboardInterrupt):
         print("Setup incomplete. Check SSH, repository authorization, TLS and service status; verify any uncertain enrollment before retry.", file=sys.stderr)
         return 4
-    print("Reporter active (not enabled); confirm inventory at repository. Host UUID: " + host_id)
+    if host_id is not None:
+        print("Reporter active (not enabled); confirm inventory at repository. Host UUID: " + host_id)
+    if args.enable_pam or args.disable_pam:
+        from rollcall.client.pam_setup import configure_pam, PamSetupError
+        if args.enable_pam and not args.repository:
+            print("Keep an independent root recovery session open while testing PAM.")
+        try:
+            services = configure_pam(args.enable_pam)
+        except (PamSetupError, SetupError) as error:
+            print("PAM setup incomplete: " + str(error), file=sys.stderr)
+            return 4
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+            print("PAM setup incomplete. Check reporter readiness and permissions; rerun or disable PAM.",
+                  file=sys.stderr)
+            return 4
+        if args.enable_pam:
+            print("PAM enabled: " + ", ".join(services) + ". Test a new login.")
+        else:
+            print("PAM disabled. Client enrollment and reporter are unchanged.")
     return 0
 
 

@@ -178,6 +178,7 @@ make -C packaging/selinux -f /usr/share/selinux/devel/Makefile %{rc_policy_modul
 %check
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
+PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_pam_setup.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_server_setup.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_selinux_policy.py
 
