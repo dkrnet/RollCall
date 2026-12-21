@@ -367,6 +367,51 @@ class NoticeTests(unittest.TestCase):
         bus.epoch.side_effect = [("bus",":1.2"),("bus",":1.3")]
         self.assertIsNone(lookup(42,1000,pid_session=lambda _:"s1",bus_factory=factory))
 
+    def test_gtk_dialog_width_measures_all_text_and_respects_monitor(self):
+        text = b"long header including origin\nshort"
+        for rendered, workarea, expected in ((400, 1920, 720), (850, 1920, 914),
+                                             (3000, 1280, 1232), (850, 640, 592)):
+            for primary in (True, False):
+                with self.subTest(rendered=rendered, workarea=workarea, primary=primary):
+                    gtk, gdk, pango, gobject = (Mock() for _ in range(4))
+                    libs = {"libgtk-3.so.0": gtk, "libgdk-3.so.0": gdk,
+                            "libpango-1.0.so.0": pango, "libgobject-2.0.so.0": gobject}
+                    def work(monitor, pointer):
+                        ctypes.cast(pointer, ctypes.POINTER(gtk_notice.Rectangle)).contents.width = workarea
+                    def measure(layout, pointer, height):
+                        ctypes.cast(pointer, ctypes.POINTER(ctypes.c_int)).contents.value = rendered
+                    gdk.gdk_display_get_primary_monitor.return_value = 2 if primary else None
+                    gdk.gdk_display_get_n_monitors.return_value = 1
+                    gdk.gdk_display_get_monitor.return_value = 3
+                    gdk.gdk_monitor_get_workarea.side_effect = work
+                    pango.pango_layout_get_pixel_size.side_effect = measure
+                    self.assertTrue(gtk_notice.show({"text":text.decode(), "dialog_modal":False},
+                                                    load=libs.__getitem__))
+                    self.assertEqual(gtk.gtk_window_set_default_size.call_args.args[1:], (expected,350))
+                    self.assertEqual(gtk.gtk_widget_create_pango_layout.call_args.args[1], text)
+                    gobject.g_object_unref.assert_called_once_with(gtk.gtk_widget_create_pango_layout.return_value)
+                    self.assertEqual(gtk.gtk_text_view_set_wrap_mode.call_args.args[1], 0)
+                    if primary:
+                        gdk.gdk_display_get_monitor.assert_not_called()
+                    else:
+                        gdk.gdk_display_get_monitor.assert_called_once_with(gtk.gtk_widget_get_display.return_value, 0)
+
+    def test_gtk_width_falls_back_if_monitor_or_measurement_unavailable(self):
+        gtk, gdk = Mock(), Mock()
+        self.assertEqual(gtk_notice.initial_width(1,b"test",gtk,Mock(side_effect=OSError)),720)
+        gdk.gdk_display_get_primary_monitor.return_value = None
+        gdk.gdk_display_get_n_monitors.return_value = 0
+        self.assertEqual(gtk_notice.initial_width(1,b"test",gtk,lambda _:gdk),720)
+        gdk.gdk_display_get_primary_monitor.return_value = 2
+        def work(monitor,pointer):
+            ctypes.cast(pointer,ctypes.POINTER(gtk_notice.Rectangle)).contents.width = 640
+        gdk.gdk_monitor_get_workarea.side_effect = work
+        def load(name):
+            if name == "libgdk-3.so.0":
+                return gdk
+            raise OSError("unavailable")
+        self.assertEqual(gtk_notice.initial_width(1,b"test",gtk,load),592)
+
     def test_gtk_respects_modality_and_plain_text(self):
         gtk, gobject = Mock(), Mock()
         for modal in (False, True):
