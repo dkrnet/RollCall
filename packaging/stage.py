@@ -45,6 +45,7 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module):
     # The server wrapper must exec in-place: systemd LISTEN_PID remains valid.
     for path, module in {
         "/usr/bin/rollcall": "rollcall.client.cli",
+        "/usr/sbin/rollcall-setup": "rollcall.client.setup",
         "/usr/sbin/rollcall-admin": "rollcall.server.admin_cli",
         "/usr/libexec/rollcall/reporter": "rollcall.client.reporter",
         "/usr/libexec/rollcall/login-notice": "rollcall.client.login_notice",
