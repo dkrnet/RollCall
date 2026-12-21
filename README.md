@@ -202,7 +202,7 @@ A single [SPEC](packaging/rollcall.spec) now defines matching
 `rollcall-common`, `rollcall-server` and `rollcall-client` payloads,
 conditional RHEL 8.10/9 interpreters, role-specific systemd units and isolated
 Apache configuration. See the [Phase 10 RPM build and deployment plan](docs/rpm-deployment.md).
-This is a **development candidate**, not a production release. The RPM-installed streamlined enrollment command is implemented for isolated regression testing; role-specific SELinux policy modules are packaged as an inactive candidate, with explicit site installation and RPM-managed fapolicyd trust documented in the [confinement plan](docs/selinux-deployment.md). Actual target RPM builds, enforcing-host policy and live installation/upgrade/uninstall qualification remain required. Do not use the temporary source-test SELinux policy in
+This is a **development candidate**, not a production release. The RPM-installed streamlined enrollment command is implemented for isolated regression testing; role-specific SELinux policy modules are installed, updated and removed automatically by the matching RPMs, with RPM-managed fapolicyd trust documented in the [confinement plan](docs/selinux-deployment.md). Actual target RPM builds, enforcing-host policy and live installation/upgrade/uninstall qualification remain required. Do not use the temporary source-test SELinux policy in
 production. Package installation does not start services, activate PAM,
 enroll or modify firewall settings.
 

@@ -2,6 +2,7 @@
 """Static policy boundary guards; compilation and enforcing hosts are separate."""
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,14 +54,81 @@ class PolicyTests(unittest.TestCase):
             self.assertIn(f"allow {peer} rollcall_client_t:unix_dgram_socket sendto;", client)
             self.assertIn(f"allow {peer} rollcall_client_t:unix_stream_socket connectto;", client)
 
-    def test_role_payload_is_inactive_and_trust_is_rpm_managed(self):
+    def test_role_payload_and_trust_is_rpm_managed(self):
         spec = (ROOT / "packaging/rollcall.spec").read_text()
         for text in ("selinux-policy-devel", "rollcall_common.pp", "rollcall_server.pp",
                      "rollcall_client.pp"):
             self.assertIn(text, spec)
-        for forbidden in ("semodule ", "%selinux_modules_install", "setenforce", "semanage ",
+        for forbidden in ("setenforce", "semanage ",
                           "fapolicyd-cli", "/etc/fapolicyd", "systemctl enable", "systemctl start"):
             self.assertNotIn(forbidden, spec)
+
+    def test_rpm_policy_lifecycle(self):
+        spec = (ROOT / "packaging/rollcall.spec").read_text()
+        sections = {
+            (phase, role): body
+            for phase, role, body in re.findall(
+                r"(?ms)^%(postun|post) (\w+)\n(.*?)(?=^%[a-z])", spec
+            )
+        }
+        # Mock the actual scriptlet commands; no real policy or filesystem changes.
+        mock = """
+semodule() { echo "semodule $*"; return "$MODULE_STATUS"; }
+restorecon() { echo "restorecon $*"; return "$LABEL_STATUS"; }
+selinuxenabled() { return "$SELINUX_STATUS"; }
+systemd-tmpfiles() { echo "tmpfiles $*"; }
+systemctl() { :; }
+"""
+        role_paths = {
+            "common": {"/run/rollcall"},
+            "server": {"/usr/libexec/rollcall/server", "/etc/rollcall/server.conf",
+                       "/var/lib/rollcall", "/run/rollcall/https-proxy.sock",
+                       "/run/rollcall/admin.sock", "/run/rollcall-httpd",
+                       "/usr/libexec/rollcall/wsgi", "/usr/libexec/rollcall/empty-www"},
+            "client": {"/usr/libexec/rollcall/reporter", "/etc/rollcall/client.conf",
+                       "/etc/rollcall/client-setup", "/run/rollcall/reporter",
+                       "/run/rollcall/pam-hint.sock", "/run/rollcall/pam-login.sock",
+                       "/run/rollcall/query.sock", "/run/rollcall/pam-notice.sock"},
+        }
+
+        def run(phase, role, count, *, enabled=True, module_status=0, label_status=0):
+            body = sections[phase, role].replace("%{_datadir}", "/usr/share").replace(
+                "%{_tmpfilesdir}", "/usr/lib/tmpfiles.d")
+            return subprocess.run(
+                ["bash", "-c", mock + body, "scriptlet", str(count)],
+                env={"SELINUX_STATUS": str(int(not enabled)), "MODULE_STATUS": str(module_status),
+                     "LABEL_STATUS": str(label_status)},
+                capture_output=True, text=True,
+            )
+
+        for role, paths in role_paths.items():
+            for phase, count in (("post", 1), ("post", 2), ("postun", 0)):
+                with self.subTest(role=role, phase=phase, count=count):
+                    result = run(phase, role, count)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    commands = result.stdout.splitlines()
+                    operation = (f"-i /usr/share/selinux/packages/targeted/rollcall_{role}.pp"
+                                 if phase == "post" else f"-r rollcall_{role}")
+                    self.assertEqual(commands[0], f"semodule -s targeted -X 200 {operation}")
+                    labels = [cmd for cmd in commands if cmd.startswith("restorecon ")]
+                    self.assertEqual(len(labels), 1)
+                    self.assertEqual(set(labels[0].split()[2:]), paths)
+                    self.assertEqual(labels[0].split()[1], "-i" if role == "common" else "-Ri")
+                    if role == "common" and phase == "post":
+                        self.assertTrue(commands[1].startswith("tmpfiles "))
+                    disabled = run(phase, role, count, enabled=False)
+                    self.assertEqual(disabled.returncode, 0)
+                    self.assertNotIn("restorecon", disabled.stdout)
+                    failed = run(phase, role, count, module_status=1)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertNotIn("restorecon", failed.stdout)
+                    self.assertNotEqual(run(phase, role, count, label_status=1).returncode, 0)
+            # Old RPM's erase scriptlet must not remove the newly installed policy.
+            self.assertEqual(run("postun", role, 1).stdout, "")
+        self.assertEqual(spec.count("Requires(post): rollcall-common = %{version}-%{release}"), 2)
+        self.assertEqual(spec.count("Requires(postun): rollcall-common"), 2)
+        self.assertEqual(spec.count("Requires(postun): policycoreutils"), 3)
+        self.assertEqual(spec.count("Requires(post): libselinux-utils"), 3)
 
 
 if __name__ == "__main__":
