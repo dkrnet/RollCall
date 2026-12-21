@@ -220,6 +220,18 @@ and corresponding host IDs.
      removed when the remote command exits. Enrollment happens through
      the same protected repository-local admin interface, not HTTPS.
      The UUID is saved and the reporter starts in the same run.
+     On an updated repository, a fresh client reinstall using the same machine
+     derivative and enabled trusted SSH host key automatically receives its
+     existing UUID; no manual unenrollment or UUID entry is needed. The
+     repository does not change its existing enrollment or approve a new boot.
+     Disabled/revoked credentials, conflicting identities, a changed key, and
+     an untrusted legacy binding still require local administrator resolution.
+     A dedicated key that was removed and regenerated during reinstall is a
+     changed key; recover the original securely or perform authorized rotation.
+     To test reuse, leave the repository database intact between the client's
+     first enrollment and uninstall/reinstall, and use an unchanged key and
+     machine identity. Compare the UUIDs and verify the reporter works.
+     The repository service must run the updated enrollment implementation.
    - **Manual:** decline automatic enrollment and press Enter at the UUID
      prompt to pause without starting the reporter. The installer prints
      a complete command with the actual derivative, hostname, key kind and
