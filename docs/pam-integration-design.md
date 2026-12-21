@@ -142,7 +142,7 @@ remain unchanged. CLI output follows the same width rule, while explicit
 The owner reported a successful SSH login notice after loading a narrow
 local CIL module and changing both private PAM socket labels from
 `var_run_t` to `rollcall_test_pam_socket_t`. The source-test installer
-automates socket-file write for selected SSH and GDM stacks (`sshd_t` and `xdm_t`), plus the live-observed datagram `sendto` permission toward `unconfined_service_t` for the selected domains. The latter is a broader receiving-domain permission, explicitly restricted to the isolated test installer and its confirmation; production needs a dedicated reporter domain or equivalent socket confinement. The installer installs
+automates socket-file write for selected SSH and GDM stacks (`sshd_t` and `xdm_t`), plus the live-observed datagram `sendto` permission toward `unconfined_service_t` for the selected domains. An SSH client-only host subsequently reported an additional denial: source sshd_t, target unconfined_service_t, class unix_stream_socket, permission connectto, despite correct private socket file labels. The installer grants that stream permission only for selected SSH service stacks. These peer-domain permissions are broader than one RollCall socket, explicitly restricted to the isolated test installer and its confirmation; production needs a dedicated reporter domain or equivalent socket confinement. The installer installs
 persistent contexts for those paths and starts the reporter with
 `--restore-pam-contexts`. Once the reporter holds its root-owned lock and
 binds its current listeners, it runs vendor `restorecon` on only the two
