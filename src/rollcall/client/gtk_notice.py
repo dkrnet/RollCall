@@ -19,10 +19,10 @@ def show(result, *, load=C.CDLL):
         return function
 
     if not fn("gtk_init_check", I, P, P)(None, None):
-        return
+        return False
     dialog = fn("gtk_dialog_new", P)()
     if not dialog:
-        return
+        return False
     fn("gtk_window_set_title", None, P, S)(dialog, b"RollCall login notice")
     fn("gtk_window_set_default_size", None, P, I, I)(dialog, 720, 350)
     fn("gtk_window_set_modal", None, P, I)(dialog, int(result["dialog_modal"]))
@@ -53,11 +53,13 @@ def show(result, *, load=C.CDLL):
     connect(dialog, b"destroy", C.cast(destroy_cb, P), None, None, 0)
     fn("gtk_widget_show_all", None, P)(dialog)
     fn("gtk_main", None)()
+    return True
 
 
 if __name__ == "__main__":
     if os.getuid() != 0 and os.getuid() == os.geteuid():
         try:
-            show(validate(wire.decode(sys.stdin.buffer.read(65537), maximum=65536)))
+            sys.exit(0 if show(validate(wire.decode(sys.stdin.buffer.read(65537), maximum=65536))) else 1)
         except (ValueError, OSError, AttributeError):
             pass
+    sys.exit(1)
