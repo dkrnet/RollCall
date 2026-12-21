@@ -67,10 +67,17 @@ jobs:
       # No policy is loaded into the CI host or container; actual Red Hat
       # RPM and enforcing-host qualification remain separate.
       - name: Compile role modules with EL reference policy
+        shell: bash
         run: |
-          docker run --rm -v "$PWD:/source:ro" quay.io/rockylinux/rockylinux:${{ matrix.release }} \
+          log="$RUNNER_TEMP/rollcall-policy-build.log"
+          if ! docker run --rm -v "$PWD:/source:ro" quay.io/rockylinux/rockylinux:${{ matrix.release }} \
             bash -ec 'dnf -y install make selinux-policy-devel
               cp -R /source/packaging/selinux /tmp/rollcall-policy
               cd /tmp/rollcall-policy
               make -f /usr/share/selinux/devel/Makefile rollcall_common.pp rollcall_client.pp rollcall_server.pp
-              test -s rollcall_common.pp && test -s rollcall_client.pp && test -s rollcall_server.pp'
+              test -s rollcall_common.pp && test -s rollcall_client.pp && test -s rollcall_server.pp' 2>&1 | tee "$log"; then
+            # Public compiler diagnostics only; retain failure status and full log.
+            details=$(tail -n 20 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | paste -sd '|' -)
+            printf '::error::%s\n' "$details"
+            exit 1
+          fi
