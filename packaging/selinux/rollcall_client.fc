@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+/usr/libexec/rollcall/reporter -- gen_context(system_u:object_r:rollcall_client_exec_t,s0)
+/etc/rollcall/client\.conf -- gen_context(system_u:object_r:rollcall_client_conf_t,s0)
+/etc/rollcall/client-setup -d gen_context(system_u:object_r:rollcall_client_conf_t,s0)
+/etc/rollcall/client-setup/ca\.pem -- gen_context(system_u:object_r:rollcall_client_conf_t,s0)
+/etc/rollcall/client-setup/host-key -- gen_context(system_u:object_r:rollcall_client_key_t,s0)
+/var/run/rollcall/reporter(/.*)? gen_context(system_u:object_r:rollcall_client_lock_t,s0)
+/var/run/rollcall/pam-hint\.sock -s gen_context(system_u:object_r:rollcall_pam_hint_socket_t,s0)
+/var/run/rollcall/pam-login\.sock -s gen_context(system_u:object_r:rollcall_pam_login_socket_t,s0)
+/var/run/rollcall/query\.sock -s gen_context(system_u:object_r:rollcall_query_socket_t,s0)
+/var/run/rollcall/pam-notice\.sock -s gen_context(system_u:object_r:rollcall_notice_socket_t,s0)

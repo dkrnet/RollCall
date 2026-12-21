@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+policy_module(rollcall_client, 1.0.0)
+
+gen_require(`
+    type init_t;
+    type rollcall_runtime_t;
+    type sshd_key_t;
+    attribute userdomain;
+    class process2 nnp_transition;
+')
+
+type rollcall_client_t;
+type rollcall_client_exec_t;
+init_daemon_domain(rollcall_client_t, rollcall_client_exec_t)
+allow init_t rollcall_client_t:process2 nnp_transition;
+
+type rollcall_client_conf_t;
+files_config_file(rollcall_client_conf_t)
+type rollcall_client_key_t;
+files_config_file(rollcall_client_key_t)
+type rollcall_client_lock_t;
+files_pid_file(rollcall_client_lock_t)
+type rollcall_pam_hint_socket_t;
+files_pid_file(rollcall_pam_hint_socket_t)
+type rollcall_pam_login_socket_t;
+files_pid_file(rollcall_pam_login_socket_t)
+type rollcall_query_socket_t;
+files_pid_file(rollcall_query_socket_t)
+type rollcall_notice_socket_t;
+files_pid_file(rollcall_notice_socket_t)
+
+# Local discovery and bounded child interpreters. No ptrace, signal to a
+# login process, or arbitrary Unix peer grant. D-Bus mediation is by peer;
+# the application and logind enforce method-level restrictions.
+corecmd_exec_bin(rollcall_client_t)
+libs_use_ld_so(rollcall_client_t)
+libs_use_shared_libs(rollcall_client_t)
+files_read_usr_files(rollcall_client_t)
+files_read_etc_files(rollcall_client_t)
+miscfiles_read_localization(rollcall_client_t)
+miscfiles_read_generic_certs(rollcall_client_t)
+dev_read_urand(rollcall_client_t)
+dev_rw_null(rollcall_client_t)
+dev_read_sysfs(rollcall_client_t)
+kernel_read_system_state(rollcall_client_t)
+kernel_read_network_state(rollcall_client_t)
+domain_read_all_domains_state(rollcall_client_t)
+auth_use_nsswitch(rollcall_client_t)
+logging_send_syslog_msg(rollcall_client_t)
+allow rollcall_client_t self:process { fork sigchld signal getsched };
+allow rollcall_client_t self:fifo_file rw_fifo_file_perms;
+allow rollcall_client_t self:netlink_route_socket { create_socket_perms nlmsg_read };
+allow rollcall_client_t self:unix_stream_socket create_stream_socket_perms;
+allow rollcall_client_t self:unix_dgram_socket create_socket_perms;
+allow rollcall_client_t self:tcp_socket create_stream_socket_perms;
+sysnet_dns_name_resolve(rollcall_client_t)
+corenet_tcp_connect_http_port(rollcall_client_t)
+corenet_tcp_sendrecv_http_port(rollcall_client_t)
+corenet_tcp_sendrecv_generic_if(rollcall_client_t)
+corenet_tcp_sendrecv_generic_node(rollcall_client_t)
+
+optional_policy(`
+    dbus_system_bus_client(rollcall_client_t)
+    systemd_dbus_chat_logind(rollcall_client_t)
+')
+
+# The already-approved signing key is either a vendor sshd host key or
+# the dedicated RollCall key. Read only, never modify SSH key labels or files.
+allow rollcall_client_t sshd_key_t:file read_file_perms;
+allow rollcall_client_t rollcall_client_conf_t:dir search_dir_perms;
+allow rollcall_client_t rollcall_client_conf_t:file read_file_perms;
+allow rollcall_client_t rollcall_client_key_t:file read_file_perms;
+
+# Parent is shared but names and types are role specific. No relabel capability
+# or restorecon invocation is needed on every start: named transitions apply
+# at bind/mkdir, including to recreated sockets after reboot.
+manage_dirs_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_client_lock_t)
+manage_files_pattern(rollcall_client_t, rollcall_client_lock_t, rollcall_client_lock_t)
+filetrans_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_client_lock_t, dir, "reporter")
+manage_sock_files_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_pam_hint_socket_t)
+manage_sock_files_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_pam_login_socket_t)
+manage_sock_files_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_query_socket_t)
+manage_sock_files_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_notice_socket_t)
+filetrans_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_pam_hint_socket_t, sock_file, "pam-hint.sock")
+filetrans_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_pam_login_socket_t, sock_file, "pam-login.sock")
+filetrans_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_query_socket_t, sock_file, "query.sock")
+filetrans_pattern(rollcall_client_t, rollcall_runtime_t, rollcall_notice_socket_t, sock_file, "pam-notice.sock")
+
+# Logged-in users can query and redeem one-use notices only. DAC, peer/NSS
+# identity verification and central authorization are still required.
+allow userdomain rollcall_runtime_t:dir search_dir_perms;
+allow userdomain { rollcall_query_socket_t rollcall_notice_socket_t }:sock_file write;
+allow userdomain rollcall_client_t:unix_stream_socket connectto;
+
+# PAM peers can write to the two private socket paths, with the transport
+# peer type restricted to this dedicated reporter. Root-only DAC and
+# kernel-credential checks are unchanged. Each optional vendor service
+# policy can be present independently.
+optional_policy(`
+    gen_require(` type local_login_t; ')
+    allow local_login_t rollcall_runtime_t:dir search_dir_perms;
+    allow local_login_t { rollcall_pam_hint_socket_t rollcall_pam_login_socket_t }:sock_file write;
+    allow local_login_t rollcall_client_t:unix_dgram_socket sendto;
+    allow local_login_t rollcall_client_t:unix_stream_socket connectto;
+')
+optional_policy(`
+    gen_require(` type sshd_t; ')
+    allow sshd_t rollcall_runtime_t:dir search_dir_perms;
+    allow sshd_t { rollcall_pam_hint_socket_t rollcall_pam_login_socket_t }:sock_file write;
+    allow sshd_t rollcall_client_t:unix_dgram_socket sendto;
+    allow sshd_t rollcall_client_t:unix_stream_socket connectto;
+')
+optional_policy(`
+    gen_require(` type xdm_t; ')
+    allow xdm_t rollcall_runtime_t:dir search_dir_perms;
+    allow xdm_t { rollcall_pam_hint_socket_t rollcall_pam_login_socket_t }:sock_file write;
+    allow xdm_t rollcall_client_t:unix_dgram_socket sendto;
+    allow xdm_t rollcall_client_t:unix_stream_socket connectto;
+')
+optional_policy(`
+    gen_require(` type xrdp_sesman_t; ')
+    allow xrdp_sesman_t rollcall_runtime_t:dir search_dir_perms;
+    allow xrdp_sesman_t { rollcall_pam_hint_socket_t rollcall_pam_login_socket_t }:sock_file write;
+    allow xrdp_sesman_t rollcall_client_t:unix_dgram_socket sendto;
+    allow xrdp_sesman_t rollcall_client_t:unix_stream_socket connectto;
+')

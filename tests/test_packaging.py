@@ -20,11 +20,15 @@ class PackagingTests(unittest.TestCase):
     def stage(self, root, version):
         fake_pam = root / "fake-pam"
         fake_pam.write_bytes(b"fixture only; actual build uses vendor headers")
+        policies = root / "policies"
+        policies.mkdir()
+        for role in ("common", "server", "client"):
+            (policies / f"rollcall_{role}.pp").write_bytes(b"fixture only; vendor policy compiler required")
         payload = root / "payload"
         payload.mkdir()
         lib = f"/usr/lib/python{version}/site-packages"
         stage_module.stage(payload, f"/usr/bin/python{version}", lib,
-                           "/usr/lib64", "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", fake_pam)
+                           "/usr/lib64", "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", fake_pam, policies)
         return payload, lib.lstrip("/")
 
     def test_both_interpreters_role_payload_and_permissions(self):
@@ -53,6 +57,10 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE((payload / "etc/rollcall/server.conf").stat().st_mode), 0o640)
                 self.assertEqual(stat.S_IMODE((payload / "var/lib/rollcall").stat().st_mode), 0o700)
                 self.assertTrue((payload / "usr/lib64/security/pam_rollcall.so").exists())
+                for role in ("common", "server", "client"):
+                    policy = payload / "usr/share/selinux/packages/targeted" / f"rollcall_{role}.pp"
+                    self.assertEqual(policy.read_bytes(), b"fixture only; vendor policy compiler required")
+                    self.assertEqual(stat.S_IMODE(policy.stat().st_mode), 0o644)
                 self.assertFalse((payload / "etc/pam.d").exists())
                 self.assertFalse((payload / "etc/profile.d").exists())
                 self.assertFalse((payload / "etc/xdg/autostart").exists())
@@ -63,6 +71,14 @@ class PackagingTests(unittest.TestCase):
         sections = dict(re.findall(r"(?ms)^%files (\w+)\n(.*?)(?=^%files |^%changelog)", SPEC))
         self.assertEqual(set(sections), {"common", "server", "client"})
         self.assertIn("%{rc_purelib}/rollcall/common", sections["common"])
+        for role in sections:
+            for other in sections:
+                module = f"rollcall_{other}.pp"
+                if role == other:
+                    self.assertIn(module, sections[role])
+                else:
+                    self.assertNotIn(module, sections[role])
+        self.assertIn("selinux-policy-devel", SPEC)
         self.assertIn("%{rc_purelib}/rollcall/server", sections["server"])
         self.assertIn("%{rc_purelib}/rollcall/client", sections["client"])
         self.assertIn("%{_sbindir}/rollcall-admin", sections["server"])
@@ -100,8 +116,13 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("User=rollcall\n", server)
         self.assertIn("Sockets=rollcall-proxy.socket rollcall-admin.socket", server)
         self.assertIn("NoNewPrivileges=yes", server)
+        self.assertIn("SELinuxContext=system_u:system_r:rollcall_server_t:s0", server)
+        self.assertIn("ConditionSecurity=selinux", server)
         client = (units / "rollcall-client.service").read_text()
         self.assertIn("User=root", client)
+        self.assertIn("SELinuxContext=system_u:system_r:rollcall_client_t:s0", client)
+        self.assertIn("ConditionSecurity=selinux", client)
+        self.assertIn("NoNewPrivileges=yes", client)
         self.assertNotIn("rollcall-server", client)
         apache = (units / "rollcall-httpd.service").read_text()
         self.assertIn("-f /etc/httpd/conf/rollcall.conf", apache)
@@ -118,11 +139,11 @@ class PackagingTests(unittest.TestCase):
     def test_stage_rejects_real_root_and_path_escape(self):
         with self.assertRaises(ValueError):
             stage_module.stage("/", "/usr/bin/python3.9", "/usr/lib", "/usr/lib64",
-                               "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"))
+                               "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"), Path("unused"))
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 stage_module.stage(tmp, "/usr/bin/python3.9", "/../unsafe", "/usr/lib64",
-                                   "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"))
+                                   "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", Path("unused"), Path("unused"))
 
 
 if __name__ == "__main__":

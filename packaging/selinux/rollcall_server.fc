@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+/usr/libexec/rollcall/server -- gen_context(system_u:object_r:rollcall_server_exec_t,s0)
+/etc/rollcall/server\.conf -- gen_context(system_u:object_r:rollcall_server_conf_t,s0)
+/var/lib/rollcall(/.*)? gen_context(system_u:object_r:rollcall_server_db_t,s0)
+/var/run/rollcall/https-proxy\.sock -s gen_context(system_u:object_r:rollcall_proxy_socket_t,s0)
+/var/run/rollcall/admin\.sock -s gen_context(system_u:object_r:rollcall_admin_socket_t,s0)
+/var/run/rollcall-httpd(/.*)? gen_context(system_u:object_r:httpd_var_run_t,s0)
+/usr/libexec/rollcall/wsgi(/.*)? gen_context(system_u:object_r:httpd_sys_content_t,s0)
+/usr/libexec/rollcall/empty-www(/.*)? gen_context(system_u:object_r:httpd_sys_content_t,s0)

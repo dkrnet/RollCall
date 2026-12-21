@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+policy_module(rollcall_common, 1.0.0)
+
+gen_require(`
+    type init_t;
+')
+
+# Shared, root-owned parent ONLY. Role modules own the individual names.
+type rollcall_runtime_t;
+files_pid_file(rollcall_runtime_t)
+allow init_t rollcall_runtime_t:dir manage_dir_perms;

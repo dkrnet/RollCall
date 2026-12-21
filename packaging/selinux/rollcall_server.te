@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+policy_module(rollcall_server, 1.0.0)
+
+gen_require(`
+    type init_t;
+    type rollcall_runtime_t;
+    type httpd_var_run_t;
+    type httpd_sys_content_t;
+    attribute userdomain;
+    class process2 nnp_transition;
+')
+
+type rollcall_server_t;
+type rollcall_server_exec_t;
+init_daemon_domain(rollcall_server_t, rollcall_server_exec_t)
+# Keep the systemd NoNewPrivileges constraint during the intended transition.
+allow init_t rollcall_server_t:process2 nnp_transition;
+
+type rollcall_server_conf_t;
+files_config_file(rollcall_server_conf_t)
+type rollcall_server_db_t;
+files_type(rollcall_server_db_t)
+type rollcall_proxy_socket_t;
+files_pid_file(rollcall_proxy_socket_t)
+type rollcall_admin_socket_t;
+files_pid_file(rollcall_admin_socket_t)
+
+# Python interpreter, NSS helpers and cryptography's normal vendor runtime.
+corecmd_exec_bin(rollcall_server_t)
+corecmd_exec_shell(rollcall_server_t)
+libs_use_ld_so(rollcall_server_t)
+libs_use_shared_libs(rollcall_server_t)
+files_read_usr_files(rollcall_server_t)
+files_read_etc_files(rollcall_server_t)
+miscfiles_read_localization(rollcall_server_t)
+dev_read_urand(rollcall_server_t)
+dev_rw_null(rollcall_server_t)
+kernel_read_system_state(rollcall_server_t)
+auth_use_nsswitch(rollcall_server_t)
+logging_send_syslog_msg(rollcall_server_t)
+allow rollcall_server_t self:process { fork sigchld signal getsched };
+allow rollcall_server_t self:fifo_file rw_fifo_file_perms;
+files_search_var_lib(rollcall_server_t)
+allow rollcall_server_t rollcall_server_conf_t:file read_file_perms;
+manage_dirs_pattern(rollcall_server_t, rollcall_server_db_t, rollcall_server_db_t)
+manage_files_pattern(rollcall_server_t, rollcall_server_db_t, rollcall_server_db_t)
+
+# systemd creates and owns both listener FDs, using the service's socket
+# context. The path types still distinguish proxy from administrative access.
+# Do NOT give the server permission to bind TCP or grant connectto init_t.
+allow init_t rollcall_server_t:unix_stream_socket create_stream_socket_perms;
+allow rollcall_server_t init_t:fd use;
+allow rollcall_server_t self:unix_stream_socket create_stream_socket_perms;
+manage_sock_files_pattern(init_t, rollcall_runtime_t, rollcall_proxy_socket_t)
+manage_sock_files_pattern(init_t, rollcall_runtime_t, rollcall_admin_socket_t)
+filetrans_pattern(init_t, rollcall_runtime_t, rollcall_proxy_socket_t, sock_file, "https-proxy.sock")
+filetrans_pattern(init_t, rollcall_runtime_t, rollcall_admin_socket_t, sock_file, "admin.sock")
+allow rollcall_server_t rollcall_runtime_t:dir search_dir_perms;
+
+# SELinux grants only the path, not an administrative role. DAC and kernel
+# peer credentials + repository NSS checks remain authoritative.
+allow userdomain rollcall_runtime_t:dir search_dir_perms;
+allow userdomain rollcall_admin_socket_t:sock_file write;
+allow userdomain rollcall_server_t:unix_stream_socket connectto;
+
+optional_policy(`
+    gen_require(`
+        type httpd_t;
+    ')
+    # The vendor httpd domain may access only the proxy path, never admin or DB.
+    # The proxy UID check additionally excludes unrelated Apache workers.
+    allow httpd_t rollcall_runtime_t:dir search_dir_perms;
+    allow httpd_t rollcall_proxy_socket_t:sock_file write;
+    allow httpd_t rollcall_server_t:unix_stream_socket connectto;
+')

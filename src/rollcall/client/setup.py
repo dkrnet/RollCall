@@ -218,7 +218,8 @@ def check_tls(origin, ca):
 
 
 def start_reporter():
-    subprocess.run(["/usr/sbin/restorecon", str(CONFIG)], check=True, timeout=15)
+    subprocess.run(["/usr/sbin/restorecon", "-R", str(CONFIG), str(CONFIG.parent / "client-setup")],
+                   check=True, timeout=15)
     subprocess.run(["/usr/bin/systemctl", "restart", SERVICE], check=True, timeout=45)
     subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", SERVICE],
                    check=True, timeout=10)

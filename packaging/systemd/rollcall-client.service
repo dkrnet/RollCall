@@ -3,7 +3,10 @@ Description=RollCall enrolled host reporter
 Wants=network-online.target
 After=network-online.target systemd-tmpfiles-setup.service systemd-logind.service
 
+ConditionSecurity=selinux
+
 [Service]
+SELinuxContext=system_u:system_r:rollcall_client_t:s0
 Type=simple
 User=root
 ExecStart=/usr/libexec/rollcall/reporter
