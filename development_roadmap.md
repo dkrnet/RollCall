@@ -137,7 +137,7 @@ Each phase is a focused development task with regression tests, a branch and pul
   No automatic service, PAM, firewall or enrollment activation.
 - **10b — operational integration:** factor the administrator-authorized SSH
   enrollment/CA retrieval workflow into the separately invoked RPM client
-  setup command (candidate implemented, target validation pending); production narrow SELinux process/socket policy for
+  setup command (candidate implemented, target validation pending); explicit server-only repository initialization command with validated TLS, scoped Apache configuration, and verified service startup (candidate implemented, target validation pending); production narrow SELinux process/socket policy for
   repository/HTTPS and client/PAM interfaces (inactive role-module candidate),
   RPM-managed trust and explicit activation/recovery/upgrade procedure. See
   [confinement plan](docs/selinux-deployment.md). Do not reuse the broad

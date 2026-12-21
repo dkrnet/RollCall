@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Explicit repository initialization for the server RPM; never run by scriptlets."""
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+from rollcall.common import wire
+
+
+class SetupError(ValueError):
+    pass
+
+
+MAX_FILE = 1024 * 1024
+HTTPD = "rollcall-httpd.service"
+SERVER = "rollcall-server.service"
+OPENSSL = "/usr/bin/openssl"
+SYSTEMCTL = "/usr/bin/systemctl"
+CURL = "/usr/bin/curl"
+
+
+def run(args, *, timeout=20, check=True):
+    """Only fixed executables, bounded execution, and no inherited user config."""
+    # Regular temp files and a child file-size limit cap stdout and stderr
+    # even if a broken local endpoint streams a response without Content-Length.
+    def limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE, MAX_FILE))
+
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        result = subprocess.run(
+            args, timeout=timeout, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"},
+            preexec_fn=limit,
+        )
+        stdout.seek(0)
+        stderr.seek(0)
+        result.stdout = stdout.read(MAX_FILE)
+        result.stderr = stderr.read(MAX_FILE)
+    if check and result.returncode:
+        raise SetupError(f"{Path(args[0]).name} failed (exit {result.returncode}); inspect host configuration")
+    return result
+
+
+def endpoint(host, port, address, *, command=run):
+    if (not isinstance(host, str) or len(host) > 253 or
+            not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                    for part in host.split(".")) or not 1 <= port <= 65535):
+        raise SetupError("Supply a repository DNS hostname and valid HTTPS port")
+    host = host.lower()
+    if host == "localhost":
+        raise SetupError("Use the repository network DNS name")
+    # Bounded NSS lookup, IPv4 only for this standalone Apache configuration.
+    result = command(["/usr/bin/getent", "ahostsv4", host], timeout=10)
+    try:
+        addresses = {str(ipaddress.IPv4Address(line.split()[0]))
+                     for line in result.stdout.decode("ascii").splitlines() if line.split()}
+        addresses = {a for a in addresses if not (ipaddress.IPv4Address(a).is_loopback
+                     or ipaddress.IPv4Address(a).is_unspecified
+                     or ipaddress.IPv4Address(a).is_multicast)}
+        if address is None:
+            if len(addresses) != 1:
+                raise SetupError("Specify --listen-address for an ambiguous or missing IPv4 DNS result")
+            address = next(iter(addresses))
+        address = str(ipaddress.IPv4Address(address))
+        if address not in addresses:
+            raise SetupError("Listen address must be a non-loopback IPv4 address resolved by the hostname")
+    except (UnicodeError, ipaddress.AddressValueError):
+        raise SetupError("Invalid IPv4 listen address or DNS result") from None
+    return host, address, "https://" + host + ("" if port == 443 else f":{port}")
+
+
+def protected_dir(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise SetupError(f"Unprotected directory: {path}")
+
+
+def read_file(path, *, private=False, optional=False):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & (0o077 if private else 0o022)):
+            raise SetupError(f"Unprotected file: {path}")
+        data = file.read(MAX_FILE + 1)
+        if not data or len(data) > MAX_FILE:
+            raise SetupError(f"Invalid file size: {path}")
+        return data
+
+
+def atomic_write(path, data, mode, *, group=None):
+    protected_dir(path.parent)
+    fd, name = tempfile.mkstemp(prefix=".rollcall-setup-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            if group is not None:
+                os.fchown(file.fileno(), -1, group)
+            os.fchmod(file.fileno(), mode)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(name, path)
+        dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def configure(apache, env, host, address, port, origin):
+    """Change only untouched RPM defaults or accept the exact same settings."""
+    def replace_lines(text, pattern, old, new, count):
+        matches = re.findall(pattern, text, re.MULTILINE)
+        if len(matches) != count or any(value not in (old, new) for value in matches):
+            raise SetupError("Existing endpoint configuration differs; use manual maintenance")
+        return re.sub(pattern, lambda m: m.group(0).replace(m.group(1), new, 1),
+                      text, flags=re.MULTILINE)
+
+    text = apache.decode("utf-8")
+    text = replace_lines(text, r"^Listen ([^\s]+) https$", "127.0.0.1:8443",
+                         f"{address}:{port}", 1)
+    text = replace_lines(text, r"^<VirtualHost ([^\s]+)>$", "127.0.0.1:8443",
+                         f"{address}:{port}", 1)
+    text = replace_lines(text, r"^[ \t]*ServerName ([^\s]+)$",
+                         "repository.example.invalid", host, 2)
+    for directive, path in (
+        ("SSLCertificateFile", "/etc/pki/tls/certs/rollcall.crt"),
+        ("SSLCertificateKeyFile", "/etc/pki/tls/private/rollcall.key"),
+    ):
+        matches = re.findall(r"^[ \t]*" + directive + r" ([^\s]+)$", text, re.MULTILINE)
+        if matches != [path]:
+            raise SetupError("Nonstandard TLS paths require manual maintenance")
+    env_text = env.decode("utf-8")
+    matches = re.findall(r"^ROLLCALL_AUDIENCE=(.*)$", env_text, re.MULTILINE)
+    if matches not in ([""], [origin]):
+        raise SetupError("Existing repository audience differs; use manual maintenance")
+    env_text = re.sub(r"^ROLLCALL_AUDIENCE=.*$", "ROLLCALL_AUDIENCE=" + origin,
+                      env_text, flags=re.MULTILINE)
+    return text.encode(), env_text.encode()
+
+
+def validate_tls(bundle, host, *, command=run):
+    _, _, ca = bundle
+    # Refuse private keys, comments, or other arbitrary data in the public CA.
+    pem = ca.decode("ascii")
+    pattern = r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----"
+    if not re.findall(pattern, pem) or re.sub(pattern, "", pem).strip():
+        raise SetupError("Expected a public CA certificate bundle only")
+    ssl.create_default_context(cadata=pem)
+    with tempfile.TemporaryDirectory(prefix="rollcall-tls-") as tmp:
+        paths = [Path(tmp) / name for name in ("cert.pem", "key.pem", "ca.pem")]
+        for path, data in zip(paths, bundle):
+            atomic_write(path, data, 0o600)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(paths[0]), str(paths[1]), password="")
+        command([OPENSSL, "verify", "-no-CApath", "-CAfile", str(paths[2]), "-untrusted", str(paths[0]),
+                 "-purpose", "sslserver", "-verify_hostname", host, str(paths[0])])
+        san = command([OPENSSL, "x509", "-in", str(paths[0]), "-noout", "-ext",
+                       "subjectAltName"]).stdout
+        if b"DNS:" not in san:
+            raise SetupError("Server certificate requires a DNS subject alternative name")
+
+
+def test_bundle(directory, host, *, command=run):
+    """Persist a complete test bundle for interrupted setup; discard CA signing key."""
+    protected_dir(directory.parent)
+    if directory.exists():
+        protected_dir(directory)
+        if directory.stat().st_mode & 0o077:
+            raise SetupError("Test PKI directory must be root-only")
+    else:
+        with tempfile.TemporaryDirectory(prefix=".rollcall-test-pki-", dir=directory.parent) as tmp:
+            tmp = Path(tmp)
+            ca, ca_key, cert, key, csr, ext = [tmp / n for n in
+                                                  ("ca.pem", "ca.key", "cert.pem", "key.pem", "leaf.csr", "leaf.ext")]
+            command([OPENSSL, "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-sha256",
+                     "-days", "30", "-subj", "/CN=RollCall isolated test CA",
+                     "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                     "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                     "-keyout", str(ca_key), "-out", str(ca)])
+            command([OPENSSL, "req", "-new", "-newkey", "rsa:3072", "-nodes", "-sha256",
+                     "-subj", "/CN=" + (host if len(host) <= 64 else "RollCall test repository"), "-keyout", str(key), "-out", str(csr)])
+            ext.write_text("basicConstraints=critical,CA:FALSE\n"
+                           "keyUsage=critical,digitalSignature,keyEncipherment\n"
+                           "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:" + host + "\n")
+            command([OPENSSL, "x509", "-req", "-in", str(csr), "-CA", str(ca),
+                     "-CAkey", str(ca_key), "-CAcreateserial", "-days", "30",
+                     "-sha256", "-extfile", str(ext), "-out", str(cert)])
+            key.chmod(0o600)
+            bundle = (read_file(cert), read_file(key, private=True), read_file(ca))
+            validate_tls(bundle, host, command=command)
+            # Publish the complete bundle together, never the CA signing key.
+            ready = tmp / "ready"
+            ready.mkdir(mode=0o700)
+            for name, data in zip(("cert.pem", "key.pem", "ca.pem"), bundle):
+                atomic_write(ready / name, data, 0o600)
+            os.rename(ready, directory)
+    return tuple(read_file(directory / name, private=True)
+                 for name in ("cert.pem", "key.pem", "ca.pem"))
+
+
+def check_bind(address, port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((address, port))
+
+
+def verify_startup(host, address, port, ca, *, command=run, sleep=time.sleep):
+    # A structurally invalid challenge is nonmutating but exercises the actual
+    # verified HTTPS -> WSGI -> central proxy path (not merely Apache listening).
+    with tempfile.TemporaryDirectory(prefix="rollcall-empty-capath-") as capath:
+        return _probe(host, address, port, ca, capath, command, sleep)
+
+
+def _probe(host, address, port, ca, capath, command, sleep):
+    for attempt in range(6):
+        result = command([CURL, "-q", "--noproxy", "*", "--resolve", f"{host}:{port}:{address}",
+                          "--cacert", str(ca), "--capath", capath, "--max-time", "4", "--max-filesize", "65536",
+                          "-sS", "-H", "Content-Type: application/json", "--data", "{}",
+                          "--write-out", "\n%{http_code}", f"https://{host}:{port}/v1/challenges"],
+                         timeout=6, check=False)
+        if result.returncode == 0:
+            raw, _, status = result.stdout.rpartition(b"\n")
+            if status == b"400" and json.loads(raw) == wire.error(400):
+                return
+            if status not in (b"502", b"503"):
+                raise SetupError("Unexpected verified HTTPS response")
+        elif result.returncode not in (7, 28, 52, 56):
+            raise SetupError("HTTPS verification failed; verify certificate, hostname and Apache logs")
+        if attempt != 5:
+            sleep(1)
+    raise SetupError("Repository HTTPS endpoint did not become ready")
+
+
+def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_startup):
+    host, address, origin = endpoint(args.hostname, args.port, args.listen_address, command=command)
+    path = lambda name: root / name.lstrip("/")
+    apache = path("/etc/httpd/conf/rollcall.conf")
+    env = path("/etc/sysconfig/rollcall-server")
+    tls = tuple(path(name) for name in ("/etc/pki/tls/certs/rollcall.crt",
+                "/etc/pki/tls/private/rollcall.key", "/etc/rollcall/repository-ca.pem"))
+    for file in (apache, env, *tls):
+        protected_dir(file.parent)
+    lock_path = path("/etc/rollcall/.server-setup.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise SetupError("Unprotected setup lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        command(["/usr/sbin/selinuxenabled"])
+        old = (read_file(apache), read_file(env, private=True))
+        new = configure(*old, host, address, args.port, origin)
+        existing = tuple(read_file(file, private=i == 1, optional=True) for i, file in enumerate(tls))
+        active = any(command([SYSTEMCTL, "is-active", "--quiet", unit],
+                             check=False).returncode == 0 for unit in (SERVER, HTTPD))
+        if active and (old != new or any(part is None for part in existing)):
+            raise SetupError("Stop the RollCall services before changing endpoint configuration")
+        bind(address, 0)
+        if not active:
+            bind(address, args.port)
+        sources = (args.cert, args.key, args.ca)
+        if all(sources):
+            bundle = tuple(read_file(file, private=i == 1) for i, file in enumerate(sources))
+        elif all(part is not None for part in existing):
+            bundle = existing
+        elif args.test_tls:
+            state = path("/etc/rollcall/server-setup-test-pki")
+            if any(part is not None for part in existing) and not state.exists():
+                raise SetupError("Incomplete existing TLS set; recover manually or supply matching files")
+            bundle = test_bundle(state, host, command=command)
+        else:
+            raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --test-tls for isolated testing")
+        validate_tls(bundle, host, command=command)
+        if any(old_part is not None and old_part != new_part for old_part, new_part in zip(existing, bundle)):
+            raise SetupError("Existing TLS material differs; no automatic certificate replacement")
+        for file, previous, data, mode in zip(tls, existing, bundle, (0o644, 0o600, 0o644)):
+            if previous is None:
+                atomic_write(file, data, mode)
+        # This is validated public CA material, not a private key. The SSH
+        # enrollment administrator must be able to retrieve it.
+        ca_fd = os.open(tls[2], os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fchmod(ca_fd, 0o644)
+        finally:
+            os.close(ca_fd)
+        for file, previous, data in zip((apache, env), old, new):
+            if previous != data:
+                original = file.stat()
+                atomic_write(file, data, original.st_mode & 0o777, group=original.st_gid)
+        command(["/usr/sbin/restorecon", *map(str, (apache, env, *tls))])
+        # The unit creates /run/rollcall-httpd and checks Apache in ExecStartPre.
+        # A premature standalone httpd -t can fail on a fresh installation.
+        command([SYSTEMCTL, "start", HTTPD], timeout=60)
+        verify(host, address, args.port, tls[2], command=command)
+        command(["/usr/sbin/rollcall-admin", "status", "--all", "--json"])
+        if args.firewall_zone:
+            for flags in ([], ["--permanent"]):
+                command(["/usr/bin/firewall-cmd", *flags, "--zone=" + args.firewall_zone,
+                         f"--add-port={args.port}/tcp"])
+        if args.enable:
+            command([SYSTEMCTL, "enable", HTTPD])
+    return origin
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("hostname")
+    p.add_argument("--port", type=int, default=8443)
+    p.add_argument("--listen-address")
+    p.add_argument("--cert", type=Path)
+    p.add_argument("--key", type=Path)
+    p.add_argument("--ca", type=Path)
+    p.add_argument("--test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
+    p.add_argument("--enable", action="store_true", help="Enable RollCall at boot after verification")
+    p.add_argument("--firewall-zone", help="Explicitly open the selected TCP port in this existing firewalld zone")
+    return p
+
+
+def main(argv=None):
+    p = parser()
+    args = p.parse_args(argv)
+    supplied = (args.cert, args.key, args.ca)
+    if (any(supplied) and not all(supplied)) or (any(supplied) and args.test_tls):
+        p.error("Supply all of --cert, --key, --ca together, or --test-tls")
+    if args.firewall_zone and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.firewall_zone):
+        p.error("Invalid firewall zone")
+    if os.geteuid() != 0:
+        p.error("Repository setup requires root")
+    os.umask(0o077)
+    try:
+        origin = setup(args)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"RollCall server setup failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"RollCall repository is ready at {origin}")
+    if args.test_tls:
+        print("Test TLS is only for isolated testing; it is not automatically renewed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

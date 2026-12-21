@@ -76,6 +76,9 @@ BuildRequires:  systemd-rpm-macros
 BuildRequires:  selinux-policy-devel
 BuildRequires:  findutils
 BuildRequires:  %{rc_crypto_rpm}
+%if %{rc_build_server}
+BuildRequires:  openssl
+%endif
 
 %description
 RollCall is a repository and host agent for distributed OS session observation.
@@ -108,6 +111,8 @@ Requires:       httpd
 Requires:       mod_ssl
 Requires:       %{rc_wsgi_rpm}
 Requires:       mailcap
+Requires:       openssl
+Requires:       /usr/bin/curl
 Requires:       bash
 Requires:       coreutils
 Requires:       policycoreutils
@@ -173,6 +178,7 @@ make -C packaging/selinux -f /usr/share/selinux/devel/Makefile %{rc_policy_modul
 %check
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
+PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_server_setup.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_selinux_policy.py
 
 %if %{rc_build_server}
@@ -307,6 +313,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %files server
 %{rc_purelib}/rollcall/server
 %{_sbindir}/rollcall-admin
+%{_sbindir}/rollcall-server-setup
 %{_libexecdir}/rollcall/server
 %{_libexecdir}/rollcall/wsgi
 %dir %{_libexecdir}/rollcall/empty-www

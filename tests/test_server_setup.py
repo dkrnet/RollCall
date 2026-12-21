@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Isolated server setup tests: no live service, listener, firewall or OS identity changes."""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from rollcall.common import wire
+from rollcall.server import setup
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE = (b"fixture server cert", b"fixture key", b"fixture CA")
+
+
+class ServerSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.calls = []
+        self.active = False
+        self.binds = []
+        for name in ("etc/httpd/conf", "etc/sysconfig", "etc/pki/tls/certs",
+                     "etc/pki/tls/private", "etc/rollcall", "var/lib/rollcall"):
+            (self.root / name).mkdir(parents=True, mode=0o700)
+        self.apache = self.root / "etc/httpd/conf/rollcall.conf"
+        self.env = self.root / "etc/sysconfig/rollcall-server"
+        self.apache.write_bytes((ROOT / "packaging/apache/rollcall.conf").read_bytes())
+        self.apache.chmod(0o640)
+        self.env.write_bytes((ROOT / "packaging/rollcall-server.env").read_bytes())
+        self.env.chmod(0o600)
+        self.tls = [self.root / name for name in ("etc/pki/tls/certs/rollcall.crt",
+                    "etc/pki/tls/private/rollcall.key", "etc/rollcall/repository-ca.pem")]
+        self.database = self.root / "var/lib/rollcall/existing-db"
+        self.database.write_bytes(b"persistent repository")
+
+    def command(self, args, **kwargs):
+        self.calls.append(args)
+        status = 0
+        data = b""
+        if args[0] == "/usr/bin/getent":
+            data = b"192.0.2.10 STREAM repository.example\n192.0.2.10 DGRAM\n"
+        if args[:2] == [setup.SYSTEMCTL, "is-active"]:
+            status = 0 if self.active else 3
+        if args[:2] == [setup.SYSTEMCTL, "start"]:
+            self.active = True
+        return subprocess.CompletedProcess(args, status, stdout=data, stderr=b"")
+
+    def verify(self, *args, **kwargs):
+        self.calls.append(["verified", *args])
+
+    def invoke(self, *args):
+        options = setup.parser().parse_args(["repository.example", *args])
+        return setup.setup(options, root=self.root, command=self.command,
+                           bind=lambda *args: self.binds.append(args), verify=self.verify)
+
+    def install_fixture(self):
+        for file, data, mode in zip(self.tls, BUNDLE, (0o644, 0o600, 0o600)):
+            file.write_bytes(data)
+            file.chmod(mode)
+
+    def test_existing_certificates_and_repeat(self):
+        self.install_fixture()
+        with patch.object(setup, "validate_tls") as validate:
+            self.assertEqual(self.invoke(), "https://repository.example:8443")
+            validate.assert_called_once()
+            self.assertIn(b"Listen 192.0.2.10:8443 https", self.apache.read_bytes())
+            self.assertEqual(self.apache.read_text().count("ServerName repository.example"), 2)
+            self.assertIn(b"ROLLCALL_AUDIENCE=https://repository.example:8443", self.env.read_bytes())
+            self.assertEqual(stat.S_IMODE(self.tls[2].stat().st_mode), 0o644)
+            self.assertEqual([p.read_bytes() for p in self.tls], list(BUNDLE))
+            self.assertEqual(self.database.read_bytes(), b"persistent repository")
+            self.assertIn([setup.SYSTEMCTL, "start", setup.HTTPD], self.calls)
+            self.assertEqual(stat.S_IMODE(self.apache.stat().st_mode), 0o640)
+            self.assertFalse(any(c[0] == "/usr/sbin/httpd" for c in self.calls))
+            self.assertIn("ExecStartPre=/usr/sbin/httpd -t", (ROOT / "packaging/systemd/rollcall-httpd.service").read_text())
+            self.assertFalse(any("firewall-cmd" in c[0] or "enable" in c for c in self.calls))
+            before = self.apache.stat().st_ino, self.env.stat().st_ino
+            self.invoke()
+            self.assertEqual(before, (self.apache.stat().st_ino, self.env.stat().st_ino))
+            self.assertEqual(self.binds, [("192.0.2.10", 0), ("192.0.2.10", 8443), ("192.0.2.10", 0)])
+
+    def test_test_tls_and_explicit_activation_options(self):
+        with patch.object(setup, "test_bundle", return_value=BUNDLE) as generate, \
+                patch.object(setup, "validate_tls"):
+            self.invoke("--test-tls", "--port", "443", "--enable", "--firewall-zone", "internal")
+            generate.assert_called_once()
+            self.assertEqual([p.read_bytes() for p in self.tls], list(BUNDLE))
+            self.assertIn(b"ROLLCALL_AUDIENCE=https://repository.example\n", self.env.read_bytes())
+            self.assertIn([setup.SYSTEMCTL, "enable", setup.HTTPD], self.calls)
+            self.assertIn(["/usr/bin/firewall-cmd", "--zone=internal", "--add-port=443/tcp"], self.calls)
+            self.assertIn(["/usr/bin/firewall-cmd", "--permanent", "--zone=internal", "--add-port=443/tcp"], self.calls)
+            self.invoke("--test-tls", "--port", "443")
+            generate.assert_called_once()
+
+    def test_managed_tls_finishes_matching_partial_install(self):
+        source = self.root / "supplied"
+        source.mkdir()
+        files = [source / name for name in ("cert", "key", "ca")]
+        for file, data in zip(files, BUNDLE):
+            file.write_bytes(data)
+            file.chmod(0o600)
+        self.tls[0].write_bytes(BUNDLE[0])
+        with patch.object(setup, "validate_tls"):
+            self.invoke("--cert", str(files[0]), "--key", str(files[1]), "--ca", str(files[2]))
+        self.assertEqual([file.read_bytes() for file in self.tls], list(BUNDLE))
+        self.assertEqual(stat.S_IMODE(self.tls[1].stat().st_mode), 0o600)
+
+    def test_failed_https_verification_does_not_enable_or_open_firewall(self):
+        self.install_fixture()
+        options = setup.parser().parse_args(["repository.example", "--enable", "--firewall-zone", "internal"])
+        with patch.object(setup, "validate_tls"), self.assertRaises(setup.SetupError):
+            def refuse(*args, **kwargs):
+                raise setup.SetupError("TLS failure")
+            setup.setup(options, root=self.root, command=self.command,
+                        bind=lambda *_: None, verify=refuse)
+        self.assertFalse(any("enable" in call or "firewall-cmd" in call[0] for call in self.calls))
+        self.assertEqual(self.database.read_bytes(), b"persistent repository")
+
+    def test_missing_tls_and_incomplete_existing_bundle_are_not_overwritten(self):
+        before = self.apache.read_bytes()
+        with self.assertRaises(setup.SetupError):
+            self.invoke()
+        self.tls[0].write_bytes(BUNDLE[0])
+        with self.assertRaises(setup.SetupError):
+            self.invoke("--test-tls")
+        self.assertEqual(self.apache.read_bytes(), before)
+        self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "start"] for c in self.calls))
+
+    def test_conflicts_and_active_service_change_refused(self):
+        self.install_fixture()
+        before = self.apache.read_bytes()
+        with patch.object(setup, "validate_tls"):
+            self.active = True
+            with self.assertRaises(setup.SetupError):
+                self.invoke()
+            self.active = False
+            self.invoke()
+            with self.assertRaises(setup.SetupError):
+                self.invoke("--port", "443")
+            supplied = self.root / "supplied"
+            supplied.mkdir()
+            for name, data in zip(("cert", "key", "ca"), (b"different cert", BUNDLE[1], BUNDLE[2])):
+                (supplied / name).write_bytes(data)
+                (supplied / name).chmod(0o600)
+            with self.assertRaises(setup.SetupError):
+                self.invoke("--cert", str(supplied / "cert"), "--key", str(supplied / "key"),
+                            "--ca", str(supplied / "ca"))
+            self.assertEqual(self.tls[0].read_bytes(), BUNDLE[0])
+            self.assertNotEqual(self.apache.read_bytes(), before)
+            self.assertEqual(self.database.read_bytes(), b"persistent repository")
+
+    def test_invalid_config_or_private_key_permissions(self):
+        self.install_fixture()
+        self.tls[1].chmod(0o644)
+        with self.assertRaises(setup.SetupError):
+            self.invoke()
+        self.tls[1].chmod(0o600)
+        self.apache.write_bytes(self.apache.read_bytes().replace(b"127.0.0.1:8443", b"0.0.0.0:443"))
+        with self.assertRaises(setup.SetupError):
+            self.invoke()
+
+    def test_verified_https_response_and_failures(self):
+        calls = []
+        def command(args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(args, 7, stdout=b"")
+            data = json.dumps(wire.error(400)).encode() + b"\n400"
+            return subprocess.CompletedProcess(args, 0, stdout=data)
+        setup.verify_startup("repository.example", "192.0.2.10", 8443, self.tls[2],
+                             command=command, sleep=lambda _: None)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--cacert", calls[0])
+        self.assertIn("--capath", calls[0])
+        self.assertNotIn("-k", calls[0])
+        for exitcode, body in ((60, b""), (0, b"{}\n400")):
+            def invalid(args, **kwargs):
+                return subprocess.CompletedProcess(args, exitcode, stdout=body)
+            with self.assertRaises(setup.SetupError):
+                setup.verify_startup("repository.example", "192.0.2.10", 8443, self.tls[2],
+                                     command=invalid, sleep=lambda _: self.fail("Should not retry"))
+
+    def test_invalid_endpoint_refused(self):
+        for host in ("-example", "https://example", "x;foo", "localhost"):
+            with self.assertRaises(setup.SetupError):
+                setup.endpoint(host, 8443, None, command=self.command)
+        with self.assertRaises(setup.SetupError):
+            setup.endpoint("repository.example", 8443, "0.0.0.0", command=self.command)
+
+    def test_real_openssl_test_bundle(self):
+        executable = os.environ.get("ROLLCALL_TEST_OPENSSL") or shutil.which("openssl")
+        if not executable or b"OpenSSL" not in subprocess.check_output([executable, "version"]):
+            self.skipTest("Vendor-compatible OpenSSL required for real isolated certificate generation")
+        directory = self.root / "etc/rollcall/test-pki"
+        with patch.object(setup, "OPENSSL", executable):
+            bundle = setup.test_bundle(directory, "repository.example")
+            setup.validate_tls(bundle, "repository.example")
+            self.assertEqual(bundle, setup.test_bundle(directory, "repository.example"))
+            self.assertEqual({p.name for p in directory.iterdir()}, {"cert.pem", "key.pem", "ca.pem"})
+            with self.assertRaises(setup.SetupError):
+                setup.validate_tls(bundle, "different.example")
+
+
+if __name__ == "__main__":
+    unittest.main()

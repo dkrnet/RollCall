@@ -23,6 +23,7 @@ classifiers = [
 [project.scripts]
 rollcall = "rollcall.client.cli:main"
 rollcall-admin = "rollcall.server.admin_cli:main"
+rollcall-server-setup = "rollcall.server.setup:main"
 rollcall-setup = "rollcall.client.setup:main"
 
 [project.optional-dependencies]

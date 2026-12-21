@@ -44,7 +44,7 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(expected, installed)
                     for p in installed:
                         ast.parse((payload / lib / "rollcall" / p).read_text(), feature_version=(3, 9))
-                for name in ("usr/bin/rollcall", "usr/sbin/rollcall-admin", "usr/sbin/rollcall-setup",
+                for name in ("usr/bin/rollcall", "usr/sbin/rollcall-admin", "usr/sbin/rollcall-server-setup", "usr/sbin/rollcall-setup",
                              "usr/libexec/rollcall/reporter", "usr/libexec/rollcall/login-notice"):
                     wrapper = payload / name
                     self.assertTrue(wrapper.read_text().startswith(f"#!/usr/bin/python{version} -I\n"))
@@ -100,6 +100,7 @@ class PackagingTests(unittest.TestCase):
                         self.assertFalse((single / "etc/httpd").exists())
                         self.assertFalse((single / "var/lib/rollcall").exists())
                         self.assertFalse((single / "usr/sbin/rollcall-admin").exists())
+                        self.assertFalse((single / "usr/sbin/rollcall-server-setup").exists())
 
     def test_stage_rejects_empty_or_unknown_roles(self):
         for roles in ((), ("common",), ("bad", "client")):
@@ -127,6 +128,8 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("%{rc_purelib}/rollcall/client", sections["client"])
         self.assertIn("%{_sbindir}/rollcall-admin", sections["server"])
         self.assertNotIn("rollcall-admin", sections["client"])
+        self.assertIn("%{_sbindir}/rollcall-server-setup", sections["server"])
+        self.assertNotIn("rollcall-server-setup", sections["client"])
         self.assertIn("%{_sbindir}/rollcall-setup", sections["client"])
         self.assertNotIn("rollcall-setup", sections["server"])
         self.assertNotIn("httpd", sections["client"])

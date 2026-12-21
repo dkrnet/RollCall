@@ -106,6 +106,67 @@ not directions to bypass the outstanding SELinux acceptance gate.
 
 ### Repository
 
+#### Recommended RPM server setup
+
+On the repository host, run the server-only setup command as root after
+installing rollcall-common and rollcall-server. For an isolated test with
+no existing TLS credentials:
+
+```bash
+sudo rollcall-server-setup repository.example --test-tls
+```
+
+Use the actual repository DNS name. The default HTTPS port is 8443; use
+`--port PORT` for a site-approved SELinux HTTP port. The command resolves
+the name to a single non-loopback IPv4 listener; if DNS has multiple IPv4
+addresses specify the intended local address with `--listen-address IP`.
+IPv6-only, custom TLS paths and custom endpoint maintenance use the manual
+procedure below.
+
+For a site-signed certificate, first place the three files at the standard
+paths below, then run `sudo rollcall-server-setup repository.example`.
+Alternatively supply all three existing root-owned regular files with
+`--cert PATH --key PATH --ca PATH`; private keys must be root-only and
+unencrypted for unattended Apache startup. The certificate must have a
+matching DNS SAN, valid chain and matching private key. The command
+publishes only the public CA bundle for client enrollment. Test TLS is
+explicitly opt-in: it generates a 30-day RSA/SHA-256 CA and server certificate
+with DNS SAN using the vendor OpenSSL utility. Its CA private key is not
+retained after successful generation; the protected
+/etc/rollcall/server-setup-test-pki directory retains the generated leaf key,
+certificate and public CA so that interrupted installation can be resumed.
+No automatic rotation, renewal, or trust-anchor replacement occurs; test
+credentials are not for production. Verify the test CA independently when
+enrolling clients. An expired test certificate requires deliberate
+administrator-led replacement and client trust review.
+
+The command configures the default packaged standalone Apache listener and
+repository HTTPS audience, restores labels on the affected configuration and
+TLS files, uses the dedicated unit’s Apache configuration preflight, starts only rollcall-httpd.service
+(and its required central service/sockets), probes the actual HTTPS API
+with certificate and hostname verification, and checks the protected local
+admin status. The central service initializes its database automatically.
+It never changes the server database directly, overwrites different TLS
+material, adopts a different configured endpoint, or starts unrelated
+Apache. Repeat the same command to resume after a service or configuration
+failure; existing valid TLS, site settings and database are preserved. It
+does not restart a running configured instance. For endpoint changes or
+certificate rotation stop the RollCall services and use the manual
+maintenance procedure; do not remove retained state to bypass a conflict.
+If setup reports a failure, inspect `httpd -t -f /etc/httpd/conf/rollcall.conf`
+and `journalctl -u rollcall-server -u rollcall-httpd` before retrying.
+
+Add `--enable` to enable RollCall at boot after verification. By default
+the firewall is not modified. With site authorization, explicitly add
+`--firewall-zone ZONE` to open the selected TCP port in that existing
+firewalld zone both immediately and permanently after successful startup;
+no firewall daemon or other zone/port is changed. If firewalld is not
+installed or running, omit the option and use the site's firewall procedure.
+Enrollment/admin NSS groups, PAM activation and host enrollment remain
+separate administrator decisions. The RPM transaction never invokes setup.
+
+#### Manual repository setup
+
 Choose an unused SELinux-permitted HTTPS port, preferably 8443. The packaged
 Apache config listens only on loopback until the administrator explicitly
 sets the desired address and DNS name. It is outside conf.d and only the
@@ -127,10 +188,11 @@ network administrative mutation. Preserve the 0700 rollcall-owned
 /var/lib/rollcall directory. The service uses the systemd named socket
 descriptors and authenticates proxy UID separately from local callers.
 
-After policy qualification and configuration, validate with
-`httpd -t -f /etc/httpd/conf/rollcall.conf`. Start explicitly via
-`systemctl start rollcall-httpd.service` (pulls in the central service and both
-sockets); enable only after successful site acceptance. Check the actual
+After policy qualification and configuration, start explicitly via
+`systemctl start rollcall-httpd.service` (creates the Apache runtime directory,
+validates the Apache configuration, and pulls in the central service and both
+sockets). Once the runtime directory exists, use
+`httpd -t -f /etc/httpd/conf/rollcall.conf` for a standalone configuration check; enable only after successful site acceptance. Check the actual
 TLS endpoint with the verified CA, and use
 `journalctl -u rollcall-server -u rollcall-httpd` for diagnostics.
 
