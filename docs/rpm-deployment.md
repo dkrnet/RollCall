@@ -24,8 +24,9 @@ repository host if necessary. The standalone listener cannot resolve a
 system-wide mod_wsgi RPM conflict.
 
 Build on each target using subscribed/site-approved mirrored RPM repositories:
-`rpm-build`, `gcc`, `make`, `pam-devel`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, and the
-selected Python RPM. Runtime dependencies are declared in the SPEC, including
+`rpm-build`, `make`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, and the
+selected Python RPM and cryptography RPM. Client or combined builds also
+require `gcc` and `pam-devel`; server-only builds do not. Runtime dependencies are declared in the SPEC, including
 GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
 mod_wsgi for the server. No PyPI dependency, system Python alternatives change,
 or build-time network download is required. The packaging helper stages code
@@ -43,6 +44,29 @@ git archive --format=tar --prefix=rollcall-0.1.0/ HEAD |
 cp packaging/rollcall.spec ~/rpmbuild/SPECS/
 rpmbuild -ba ~/rpmbuild/SPECS/rollcall.spec
 ```
+
+### Select the RPMs to build
+
+Run the desired command against the same SPEC and source archive:
+
+| Command (from the source checkout) | Application RPMs produced |
+| --- | --- |
+| `rpmbuild -bb --with client packaging/rollcall.spec` | common + client |
+| `rpmbuild -bb --with server packaging/rollcall.spec` | common + server |
+| `rpmbuild -bb --with all packaging/rollcall.spec` | common + client + server |
+| `rpmbuild -bb packaging/rollcall.spec` | common + client + server (default) |
+
+`--without server` and `--without client` are equivalent to selecting
+the other role. Both positive role options together also select both.
+Conflicting choices (including excluding both roles or combining
+`--with all` with a role exclusion) are rejected. Client-only and
+server-only builds compile and stage only the selected role plus common,
+including the corresponding SELinux modules. A server-only build does not
+compile the PAM module or require PAM development headers. The common RPM
+is always built. Use the same reviewed source revision and version/release
+for separately built role packages; do not mix different source revisions
+with identical version/release. Existing RPMs from earlier builds remain
+in the output directory; inspect the current build output.
 
 Use only the resulting packages from the matching platform, architecture
 and same build. The version/release is a pre-release placeholder, not an

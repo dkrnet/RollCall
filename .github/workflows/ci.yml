@@ -66,12 +66,13 @@ jobs:
       # Compile using the EL-compatible reference-policy development kit.
       # No policy is loaded into the CI host or container; actual Red Hat
       # RPM and enforcing-host qualification remain separate.
-      - name: Compile role modules with EL reference policy
+      - name: Check RPM build conditionals and compile role modules
         shell: bash
         run: |
           log="$RUNNER_TEMP/rollcall-policy-build.log"
           if ! docker run --rm -v "$PWD:/source:ro" quay.io/rockylinux/rockylinux:${{ matrix.release }} \
-            bash -ec 'dnf -y install make findutils selinux-policy-devel
+            bash -ec 'dnf -y install make findutils selinux-policy-devel rpm-build systemd-rpm-macros
+              bash /source/packaging/check-build-roles.sh /source/packaging/rollcall.spec ${{ matrix.release }}
               cp -R /source/packaging/selinux /tmp/rollcall-policy
               cd /tmp/rollcall-policy
               make -f /usr/share/selinux/devel/Makefile rollcall_common.pp rollcall_client.pp rollcall_server.pp

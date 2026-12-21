@@ -17,18 +17,19 @@ spec.loader.exec_module(stage_module)
 
 
 class PackagingTests(unittest.TestCase):
-    def stage(self, root, version):
+    def stage(self, root, version, roles=None):
         fake_pam = root / "fake-pam"
-        fake_pam.write_bytes(b"fixture only; actual build uses vendor headers")
+        if roles is None or "client" in roles:
+            fake_pam.write_bytes(b"fixture only; actual build uses vendor headers")
         policies = root / "policies"
         policies.mkdir()
-        for role in ("common", "server", "client"):
+        for role in ("common", *(roles if roles is not None else ("server", "client"))):
             (policies / f"rollcall_{role}.pp").write_bytes(b"fixture only; vendor policy compiler required")
         payload = root / "payload"
         payload.mkdir()
         lib = f"/usr/lib/python{version}/site-packages"
         stage_module.stage(payload, f"/usr/bin/python{version}", lib,
-                           "/usr/lib64", "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", fake_pam, policies)
+                           "/usr/lib64", "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d", fake_pam, policies, role=roles)
         return payload, lib.lstrip("/")
 
     def test_both_interpreters_role_payload_and_permissions(self):
@@ -66,6 +67,49 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse((payload / "etc/xdg/autostart").exists())
                 self.assertFalse((payload / "etc/httpd/conf.d").exists())
                 self.assertFalse((payload / "etc/systemd/system").exists())
+
+    def test_single_role_payload_is_exact_subset_of_combined_payload(self):
+        for version in ("3.9", "3.12"):
+            for role, other in (("client", "server"), ("server", "client")):
+                with self.subTest(version=version, role=role), tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    combined_root = base / "combined"
+                    single_root = base / "single"
+                    other_root = base / "other"
+                    for root in (combined_root, single_root, other_root):
+                        root.mkdir()
+                    combined, lib = self.stage(combined_root, version)
+                    single, _ = self.stage(single_root, version, (role,))
+                    opposite, _ = self.stage(other_root, version, (other,))
+                    def paths(root):
+                        return {p.relative_to(root) for p in root.rglob("*")}
+                    def files(root):
+                        return {p.relative_to(root): (p.read_bytes(), stat.S_IMODE(p.stat().st_mode))
+                                for p in root.rglob("*") if p.is_file()}
+                    self.assertEqual(paths(combined), paths(single) | paths(opposite))
+                    self.assertEqual(files(combined), {**files(single), **files(opposite)})
+                    self.assertFalse((single / lib / "rollcall" / other).exists())
+                    self.assertTrue((single / lib / "rollcall/common").is_dir())
+                    self.assertFalse((single / "usr/share/selinux/packages/targeted" /
+                                      f"rollcall_{other}.pp").exists())
+                    if role == "server":
+                        self.assertFalse((single / "usr/lib64/security/pam_rollcall.so").exists())
+                        self.assertFalse((single / "etc/rollcall/client.conf").exists())
+                        self.assertFalse((single / "usr/share/doc/rollcall/pam").exists())
+                    else:
+                        self.assertFalse((single / "etc/httpd").exists())
+                        self.assertFalse((single / "var/lib/rollcall").exists())
+                        self.assertFalse((single / "usr/sbin/rollcall-admin").exists())
+
+    def test_stage_rejects_empty_or_unknown_roles(self):
+        for roles in ((), ("common",), ("bad", "client")):
+            with self.subTest(roles=roles), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with self.assertRaises(ValueError):
+                    stage_module.stage(root, "/usr/bin/python3.9", "/usr/lib", "/usr/lib64",
+                                       "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d",
+                                       Path("unused"), Path("unused"), role=roles)
+                self.assertEqual(list(root.iterdir()), [])
 
     def test_spec_role_partition_and_no_implicit_activation(self):
         sections = dict(re.findall(r"(?ms)^%files (\w+)\n(.*?)(?=^%files |^%changelog)", SPEC))
