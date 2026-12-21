@@ -193,6 +193,20 @@ class ServerSetupTests(unittest.TestCase):
         with self.assertRaises(setup.SetupError):
             setup.endpoint("repository.example", 8443, "0.0.0.0", command=self.command)
 
+    def test_openssl_failure_includes_bounded_diagnostic(self):
+        def fail(args, **kwargs):
+            kwargs["stderr"].write(b"x" * 3000 + b"\nerror 20 at 0 depth lookup")
+            return subprocess.CompletedProcess(args, 2)
+        with patch.object(setup.subprocess, "run", side_effect=fail):
+            with self.assertRaises(setup.SetupError) as error:
+                setup.run([setup.OPENSSL, "verify"])
+            self.assertIn("error 20 at 0 depth lookup", str(error.exception))
+            self.assertIn("during verify", str(error.exception))
+            self.assertLess(len(str(error.exception)), 2200)
+            with self.assertRaises(setup.SetupError) as other:
+                setup.run([setup.SYSTEMCTL, "start", setup.HTTPD])
+            self.assertNotIn("error 20", str(other.exception))
+
     def test_real_openssl_test_bundle(self):
         executable = os.environ.get("ROLLCALL_TEST_OPENSSL") or shutil.which("openssl")
         if not executable or b"OpenSSL" not in subprocess.check_output([executable, "version"]):
@@ -201,6 +215,13 @@ class ServerSetupTests(unittest.TestCase):
         with patch.object(setup, "OPENSSL", executable):
             bundle = setup.test_bundle(directory, "repository.example")
             setup.validate_tls(bundle, "repository.example")
+            # REGRESSION GUARD: older OpenSSL req -x509 -addext could
+            # duplicate Basic Constraints from its system config.
+            for name in ("ca.pem", "cert.pem"):
+                decoded = subprocess.check_output([executable, "x509", "-in",
+                                                    str(directory / name), "-noout", "-text"])
+                self.assertEqual(decoded.count(b"X509v3 Basic Constraints:"), 1)
+                self.assertEqual(decoded.count(b"X509v3 Key Usage:"), 1)
             self.assertEqual(bundle, setup.test_bundle(directory, "repository.example"))
             self.assertEqual({p.name for p in directory.iterdir()}, {"cert.pem", "key.pem", "ca.pem"})
             with self.assertRaises(setup.SetupError):

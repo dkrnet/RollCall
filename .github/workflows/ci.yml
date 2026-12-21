@@ -66,12 +66,22 @@ jobs:
       # Compile using the EL-compatible reference-policy development kit.
       # No policy is loaded into the CI host or container; actual Red Hat
       # RPM and enforcing-host qualification remain separate.
-      - name: Check RPM build conditionals and compile role modules
+      - name: Check RPM build conditionals, test TLS and compile role modules
         shell: bash
         run: |
           log="$RUNNER_TEMP/rollcall-policy-build.log"
           if ! docker run --rm -v "$PWD:/source:ro" quay.io/rockylinux/rockylinux:${{ matrix.release }} \
-            bash -ec 'dnf -y install make findutils selinux-policy-devel rpm-build systemd-rpm-macros
+            bash -ec 'dnf -y install make findutils selinux-policy-devel rpm-build systemd-rpm-macros openssl
+              if [ ${{ matrix.release }} = 8 ]; then
+                dnf -y install python3.12
+                rc_python=/usr/bin/python3.12
+              else
+                dnf -y install python3
+                rc_python=/usr/bin/python3.9
+              fi
+              cd /source
+              openssl version
+              PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src ROLLCALL_TEST_OPENSSL=/usr/bin/openssl "$rc_python" -m unittest discover -s tests -p test_server_setup.py
               bash /source/packaging/check-build-roles.sh /source/packaging/rollcall.spec ${{ matrix.release }}
               cp -R /source/packaging/selinux /tmp/rollcall-policy
               cd /tmp/rollcall-policy
