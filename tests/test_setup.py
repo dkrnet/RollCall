@@ -2,6 +2,7 @@
 """Isolated RPM client setup tests; no real SSH, systemd or machine identities."""
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +10,7 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import redirect_stderr, redirect_stdout
 
 from rollcall.client import setup
 
@@ -35,7 +37,7 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(setup.SetupError):
             setup.ssh_args("repo", "-x", True)
         for sudo, batch, expected in ((False, True, "$(/usr/sbin/rollcall-admin"),
-                                      (True, False, "$(sudo /usr/sbin/rollcall-admin"),
+                                      (True, False, "$(sudo -p 'RollCall repository sudo password: ' /usr/sbin/rollcall-admin"),
                                       (True, True, "$(sudo -n /usr/sbin/rollcall-admin")):
             cmd = setup.remote_command(DERIVATIVE, "ssh_host", "test-host", PUBLIC.canonical_key, sudo, batch)
             self.assertIn(expected, cmd)
@@ -43,6 +45,72 @@ class SetupTests(unittest.TestCase):
             self.assertNotIn("PRIVATE KEY", cmd)
         with self.assertRaises(setup.SetupError):
             setup.remote_command(DERIVATIVE, "ssh_host", "a;id", PUBLIC.canonical_key, False, True)
+
+    def test_private_connection_reuse_cleanup_and_passwordless_defaults(self):
+        with patch("rollcall.client.setup.subprocess.run") as run, setup.SSHConnection(self.args) as connection:
+            first = connection.command()
+            second = connection.command(enrollment=True)
+            self.assertIn("ControlMaster=auto", first)
+            self.assertIn("ControlPersist=300", first)
+            self.assertIn("ControlPath=" + str(connection.control), first)
+            self.assertIn("ControlPath=" + str(connection.control), second)
+            self.assertEqual(connection.control.parent.stat().st_mode & 0o777, 0o700)
+            self.assertIn("BatchMode=yes", first)
+            self.assertNotIn("PreferredAuthentications=password", first)
+            connection.control.touch()
+            control_dir = connection.control.parent
+        self.assertIn("-O", run.call_args.args[0])
+        self.assertIn("exit", run.call_args.args[0])
+        self.assertFalse(control_dir.exists())
+        self.args.batch = False
+        self.args.identity_file = Path("/fixture/key with spaces")
+        with patch("builtins.input") as prompt, setup.SSHConnection(self.args) as connection:
+            command = connection.command()
+            self.assertIn("BatchMode=no", command)
+            self.assertIn("StrictHostKeyChecking=ask", command)
+            self.assertIn("-T", command)
+            self.assertEqual(command[command.index("-i") + 1], str(self.args.identity_file))
+            self.assertNotIn("PreferredAuthentications=password", command)
+            prompt.assert_not_called()
+
+    def test_connection_cleanup_preserves_failure(self):
+        with patch("rollcall.client.setup.subprocess.run", side_effect=OSError("fixture")) as run:
+            with self.assertRaisesRegex(setup.SetupError, "original"):
+                with setup.SSHConnection(self.args) as connection:
+                    connection.command()
+                    connection.control.touch()
+                    directory = connection.control.parent
+                    raise setup.SetupError("original")
+        run.assert_called_once()
+        self.assertFalse(directory.exists())
+
+    def test_ssh_output_capture_hides_noise_and_relays_only_sudo_prompt(self):
+        command = [sys.executable, "-c",
+                   "import sys,time; sys.stderr.write('ssh noise'); sys.stderr.flush(); "
+                   "sys.stdout.write('banner: RollCall repository '); sys.stdout.flush(); "
+                   "time.sleep(.05); sys.stdout.write('sudo password: result')"]
+        with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+            captured = setup.capture_ssh(command, timeout=5, maximum=1024, stage="test", sudo_prompt=True)
+        self.assertIn(b"result", captured)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), setup.SUDO_PROMPT.decode())
+        out, err = io.BytesIO(), io.BytesIO()
+        with patch.object(setup.sys, "stdout", SimpleNamespace(buffer=out)), \
+                patch.object(setup.sys, "stderr", SimpleNamespace(buffer=err)):
+            self.assertEqual(setup.capture_ssh(command, timeout=5, maximum=1024,
+                                              stage="test", show_output=True), captured)
+        self.assertEqual(out.getvalue(), captured)
+        self.assertEqual(err.getvalue(), b"ssh noise")
+        with self.assertRaisesRegex(setup.SetupError, "output exceeds limit"):
+            setup.capture_ssh(command, timeout=5, maximum=1, stage="test")
+        with patch.object(setup, "MAX_RESULT", 1), self.assertRaisesRegex(setup.SetupError, "output exceeds limit"):
+            setup.capture_ssh(command, timeout=5, maximum=1024, stage="test")
+        with self.assertRaisesRegex(setup.SetupError, "deadline"):
+            setup.capture_ssh([sys.executable, "-c", "import time; time.sleep(2)"],
+                              timeout=.1, maximum=1024, stage="test")
+        with self.assertRaisesRegex(setup.SetupError, "failed"):
+            setup.capture_ssh([sys.executable, "-c", "raise SystemExit(1)"],
+                              timeout=5, maximum=1024, stage="test")
 
     def test_key_fallback_and_saved_key_no_regeneration(self):
         fake = SimpleNamespace(CryptoPolicy=SimpleNamespace(system=lambda: object()))
@@ -86,7 +154,7 @@ class SetupTests(unittest.TestCase):
         self.config.write_text("[client]\n[login]\ndialog_modal = true\n")
         self.config.chmod(0o600)
         self.args = argparse.Namespace(repository="repo.example", port=8443, ssh_user="admin",
-                                      batch=True, sudo=False, ca_file=None, ca_sha256=None,
+                                      batch=True, sudo=False, show_ssh_output=False, identity_file=None, ca_file=None, ca_sha256=None,
                                       host_id=None, retry_confirmed=False)
         self.state = self.config.parent / "client-setup"
         for target, values in (
@@ -111,6 +179,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(setup.configure(self.args, self.config), HOST)
         self.enroll_ssh.assert_called_once()
         self.fetch_ca.assert_called_once()
+        self.assertIs(self.fetch_ca.call_args.args[0], self.enroll_ssh.call_args.args[0])
         (self.state / "ca.pem").write_bytes(b"changed")
         with self.assertRaises(setup.SetupError):
             setup.configure(self.args, self.config)
