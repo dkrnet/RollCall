@@ -1,0 +1,21 @@
+[Unit]
+Description=RollCall dedicated Apache HTTPS endpoint
+Requires=rollcall-server.service
+After=network-online.target rollcall-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=rollcall-httpd
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/sbin/restorecon -R /run/rollcall-httpd
+ExecStartPre=/usr/sbin/restorecon /run/rollcall/https-proxy.sock
+ExecStartPre=/usr/sbin/httpd -t -f /etc/httpd/conf/rollcall.conf
+ExecStart=/usr/sbin/httpd -DFOREGROUND -f /etc/httpd/conf/rollcall.conf
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
