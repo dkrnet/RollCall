@@ -39,7 +39,7 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(expected, installed)
                     for p in installed:
                         ast.parse((payload / lib / "rollcall" / p).read_text(), feature_version=(3, 9))
-                for name in ("usr/bin/rollcall", "usr/sbin/rollcall-admin",
+                for name in ("usr/bin/rollcall", "usr/sbin/rollcall-admin", "usr/sbin/rollcall-setup",
                              "usr/libexec/rollcall/reporter", "usr/libexec/rollcall/login-notice"):
                     wrapper = payload / name
                     self.assertTrue(wrapper.read_text().startswith(f"#!/usr/bin/python{version} -I\n"))
@@ -67,6 +67,8 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("%{rc_purelib}/rollcall/client", sections["client"])
         self.assertIn("%{_sbindir}/rollcall-admin", sections["server"])
         self.assertNotIn("rollcall-admin", sections["client"])
+        self.assertIn("%{_sbindir}/rollcall-setup", sections["client"])
+        self.assertNotIn("rollcall-setup", sections["server"])
         self.assertNotIn("httpd", sections["client"])
         self.assertNotIn("pam_rollcall.so", sections["server"])
         self.assertEqual(SPEC.count("Requires:       rollcall-common = %{version}-%{release}"), 2)

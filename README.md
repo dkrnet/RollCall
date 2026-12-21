@@ -194,7 +194,7 @@ One SPEC file, `packaging/rollcall.spec`, will build three RPMs in Phase 10:
 
 Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
-Phase 10 will include a separately invoked client setup/enrollment utility in the client RPM. After installing the package, supply the repository hostname (optional HTTPS port) and a repository enrollment administrator account; verified SSH retrieves the public CA and invokes authorized repository-local enrollment with the same streamlined process exercised by the test installer. Interactive SSH/sudo, explicit batch mode and manual recovery will be supported. The package transaction itself will not enroll the host. The exact utility command name and options will be finalized during Phase 10.
+Phase 10 will include a separately invoked client setup/enrollment utility in the client RPM. After installing the package, supply the repository hostname (optional HTTPS port) and a repository enrollment administrator account; verified SSH retrieves the public CA and invokes authorized repository-local enrollment with the same streamlined process exercised by the test installer. Interactive SSH/sudo, explicit batch mode and manual recovery will be supported. The package transaction itself will not enroll the host. The Phase 10b candidate provides `sudo rollcall-setup repository.example --ssh-user administrator` (default HTTPS port 8443; use `--port` to override). Add `--sudo` for repository-side sudo and `--batch` for explicitly noninteractive SSH. The reporter starts but is not enabled automatically. See the deployment plan for public CA publication, recovery and the remaining policy qualification gates.
 
 ## RPM deployment (Phase 10 candidate)
 
@@ -202,10 +202,7 @@ A single [SPEC](packaging/rollcall.spec) now defines matching
 `rollcall-common`, `rollcall-server` and `rollcall-client` payloads,
 conditional RHEL 8.10/9 interpreters, role-specific systemd units and isolated
 Apache configuration. See the [Phase 10 RPM build and deployment plan](docs/rpm-deployment.md).
-This is the **inactive payload candidate**, not a production release:
-the RPM-installed streamlined enrollment command, production SELinux policy,
-actual target RPM builds and live installation/upgrade/uninstall qualification
-remain required. Do not use the temporary source-test SELinux policy in
+This is a **development candidate**, not a production release. The RPM-installed streamlined enrollment command is implemented for isolated regression testing; production SELinux policy, actual target RPM builds and live installation/upgrade/uninstall qualification remain required. Do not use the temporary source-test SELinux policy in
 production. Package installation does not start services, activate PAM,
 enroll or modify firewall settings.
 

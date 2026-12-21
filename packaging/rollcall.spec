@@ -101,6 +101,7 @@ make -C pam CC="%{__cc}" CFLAGS="%{optflags}" LDFLAGS="%{?build_ldflags}"
 
 %check
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
+PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
 
 %pre server
 set -e
@@ -184,6 +185,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %files client
 %{rc_purelib}/rollcall/client
 %{_bindir}/rollcall
+%{_sbindir}/rollcall-setup
 %{_libexecdir}/rollcall/reporter
 %{_libexecdir}/rollcall/login-notice
 %{_libexecdir}/rollcall/graphical-notice

@@ -3,8 +3,7 @@
 **Status:** development candidate, not a released or live-validated RPM.
 The source-test installer remains the verified end-to-end test path.
 The first Phase 10 PR establishes the package payload and inactive service
-units. Production SELinux domain/socket policy, the RPM-installed automatic
-setup command, real target RPM builds, and live acceptance are remaining gates.
+units. Production SELinux domain/socket policy, real target RPM builds and live acceptance are remaining gates. The Phase 10b setup utility is a candidate with isolated tests; installed target qualification remains required.
 Do not install the broad source-test SELinux grants on a production host or
 disable SELinux/fapolicyd to make this candidate work.
 
@@ -83,7 +82,7 @@ Apache config listens only on loopback until the administrator explicitly
 sets the desired address and DNS name. It is outside conf.d and only the
 dedicated rollcall-httpd.service loads it. Do not add it to another Apache
 instance's include list. Configure site-provided server certificate/key,
-publish the verified public CA at an administrator-readable path, and set
+publish the verified public CA certificate bundle (no private key) at `/etc/rollcall/repository-ca.pem`, readable by the SSH enrollment administrator, and set
 ROLLCALL_AUDIENCE in /etc/sysconfig/rollcall-server to the exact HTTPS
 origin (including port). Ensure the TLS certificate SAN matches that name.
 Check the site Apache modules, socket permissions and labels; do not change
@@ -109,18 +108,63 @@ TLS endpoint with the verified CA, and use
 ### Client and PAM
 
 The installed client.conf is deliberately incomplete: no invented UUID,
-CA or origin. In the final Phase 10 workflow, a separately invoked client
-setup utility will retrieve the public CA via host-key-verified SSH, use
-the administrator's SSH/sudo authentication and persist the existing or new
-UUID returned by repository-local rollcall-admin. That utility is **not
-included in this first payload PR**. Manual enrollment remains supported:
+CA or origin. After production policy qualification, invoke the client setup
+command explicitly (it is never called by an RPM scriptlet):
+
+```bash
+sudo rollcall-setup repository.example --ssh-user enrollment-admin
+# Optional repository-side sudo and a different HTTPS port:
+sudo rollcall-setup repository.example --port 443 --ssh-user enrollment-admin --sudo
+# Noninteractive operation with an independently preverified SSH host key:
+sudo rollcall-setup repository.example --ssh-user enrollment-admin --batch
+```
+
+Default HTTPS port is 8443; the SSH connection uses port 22. The utility
+uses the local root SSH identity and standard known-hosts files, with
+independent host-key verification (check the fingerprint out of band on first
+use). It intentionally does not load arbitrary SSH configuration, forward
+agents or persist passwords. CA retrieval and enrollment are separate bounded
+SSH connections using the same account; SSH may prompt again. Direct
+enrollment is the default; `--sudo` uses remote sudo (interactive terminal,
+or `sudo -n` in explicit batch mode). The server publishes the public CA at
+the path above. The setup validates the public PEM, pins its digest and
+verifies the HTTPS hostname and certificate before any enrollment. It chooses
+a compatible root-owned SSH RSA, ECDSA or Ed25519 key, or creates a dedicated
+RSA key without changing SSH key permissions. Only the public key and
+necessary enrollment attributes are sent via administrator SSH; the protected
+local rollcall-admin mediates the write.
+
+Setup retains its root-only state, pinned CA and any dedicated key in
+`/etc/rollcall/client-setup/` (including after RPM erase). It preserves the
+existing configuration settings, although INI comments and formatting are
+normalized on first setup. It will not overwrite a different or manually
+configured enrollment. A confirmed UUID is persisted before configuration
+and service activation, so a failed startup can be resumed with the same
+command without a second enrollment. On success the reporter is restarted
+and checked active, not enabled; confirm repository receipt and explicitly
+enable it if desired. An active service does not prove a successful report.
+
+If an enrollment acknowledgement is missing, independently inspect the
+repository host and credential binding. Use `--host-id UUID` only after
+verifying the assigned UUID belongs to this exact machine derivative and
+trusted key; use `--retry-confirmed` only after verifying no enrollment was
+created. Setup refuses a changed pinned CA or key, changed origin, and an
+unconfirmed retry. For verified manual CA transfer, use `--ca-file PATH
+--ca-sha256 TRUSTED_DIGEST`; the digest must be obtained independently.
+A changed repository trust anchor or credential requires administrator-led
+manual recovery, not removal of state to bypass the guard. For a prepared
+setup, the private state.json identifies the selected key path and public
+fingerprint; use `ssh-keygen -y -f KEY_PATH` to export only its public key.
+
+Manual enrollment remains supported:
 use the installed root-only `rollcall enrollment-info` to inspect the derived
 machine identity, independently verify and transfer only the compatible
 SSH host public key, and run the authorized server command
 `rollcall-admin enroll --machine-derivative DERIVATIVE --public-key PATH --json`.
 Use its returned UUID in root-owned 0600 /etc/rollcall/client.conf along with
 the exact HTTPS origin, protected private-key path and independently verified
-CA file. Keep the private key on the client. Routine retry returns the same
+CA file; alternatively resume a prepared setup using the verified UUID as
+described above. Keep the private key on the client. Routine retry returns the same
 UUID only for an exact enabled binding. Do not rotate or reactivate implicitly.
 
 Once policy and configuration are qualified, start via
