@@ -259,7 +259,7 @@ class NoticeTests(unittest.TestCase):
             call = Mock(return_value={"text":"private fixture", "dialog_modal":modal})
             run = Mock(side_effect=subprocess.TimeoutExpired("fixture", 120))
             env = {GRAPHICAL_ENV:"a"*64, "WAYLAND_DISPLAY":"fixture"}
-            graphical_notice.main([], call=call, run=run, environ=env, uid=lambda:1000, euid=lambda:1000)
+            graphical_notice.main([], call=call, run=run, environ=env, uid=lambda:1000, euid=lambda:1000, report=Mock())
             self.assertNotIn(GRAPHICAL_ENV, env)
             self.assertEqual(call.call_args.args[1], "graphical-notice")
             args, kwargs = run.call_args
@@ -269,14 +269,69 @@ class NoticeTests(unittest.TestCase):
         for env, uid in (({"DISPLAY":"fixture"},1000), ({GRAPHICAL_ENV:"a"*64},1000),
                          ({GRAPHICAL_ENV:"a"*64,"DISPLAY":"fixture"},0)):
             call = Mock()
-            graphical_notice.main([], call=call, run=Mock(), environ=env, uid=lambda:uid,euid=lambda:uid)
+            graphical_notice.main([], call=call, run=Mock(), environ=env, uid=lambda:uid,euid=lambda:uid, report=Mock())
             call.assert_not_called()
         for result in ({"text":"\x1b", "dialog_modal":False}, {"text":"safe","dialog_modal":1},
                        {"text":"safe"}):
             run = Mock()
             graphical_notice.main([], call=Mock(return_value=result), run=run,
-                environ={GRAPHICAL_ENV:"a"*64,"DISPLAY":"fixture"},uid=lambda:1000,euid=lambda:1000)
+                environ={GRAPHICAL_ENV:"a"*64,"DISPLAY":"fixture"},uid=lambda:1000,euid=lambda:1000, report=Mock())
             run.assert_not_called()
+
+    def test_graphical_launcher_diagnostics_are_fixed_and_distinguish_stages(self):
+        fixture = "private fixture"
+        token = "a"*64
+        for call, run, category in (
+                (Mock(side_effect=PermissionError(fixture)), Mock(), "claim unavailable or rejected"),
+                (Mock(side_effect=TimeoutError(fixture)), Mock(), "claim deadline"),
+                (Mock(return_value={"text":fixture,"dialog_modal":False}),
+                 Mock(side_effect=subprocess.CalledProcessError(1, fixture)), "dialog execution unavailable"),
+                (Mock(return_value={"text":fixture,"dialog_modal":False}), Mock(), "dialog completed")):
+            report = Mock()
+            err = io.StringIO()
+            with patch("rollcall.client.graphical_notice.sys.stderr", err):
+                graphical_notice.main(["--diagnostics"], call=call, run=run,
+                    environ={GRAPHICAL_ENV:token,"DISPLAY":fixture},
+                    uid=lambda:1000,euid=lambda:1000,report=report)
+            messages = "\n".join(c.args[0] for c in report.call_args_list)
+            self.assertIn("launcher started", messages)
+            self.assertIn(category, messages)
+            self.assertIn(category, err.getvalue())
+            self.assertNotIn(fixture, messages + err.getvalue())
+            self.assertNotIn(token, messages + err.getvalue())
+        report = Mock()
+        graphical_notice.main([], call=Mock(), run=Mock(), environ={"DISPLAY":fixture},
+                              uid=lambda:1000,euid=lambda:1000,report=report)
+        self.assertIn("token absent or invalid", report.call_args.args[0])
+
+    def test_graphical_claim_logs_fixed_correlation_and_token_failures(self):
+        sid = ("session-a", 200, ("bus", ":1.2"))
+        token, _, _ = self.issue(graphical=True, session=sid)
+        with self.assertLogs("rollcall.client.pam_notice", level="INFO") as logs:
+            self.assertIsNone(self.claim(token, OWNER, graphical=True))
+            self.assertIsNone(self.claim(token, OWNER, graphical=True, session=("other", 200, ("bus", ":1.2"))))
+            self.assertIsNotNone(self.claim(token, OWNER, graphical=True, session=sid))
+            self.assertIsNone(self.claim(token, OWNER, graphical=True, session=sid))
+        messages = "\n".join(logs.output)
+        self.assertIn("session correlation unavailable", messages)
+        self.assertIn("token session or channel mismatch", messages)
+        self.assertIn("delivered", messages)
+        self.assertIn("token unknown, expired or consumed", messages)
+        self.assertNotIn(token, messages)
+        self.assertNotIn(OWNER.username, messages)
+        self.assertNotIn(sid[0], messages)
+
+    def test_session_worker_failure_categories_are_fixed(self):
+        with patch("rollcall.client.graphical_session.subprocess.run") as run:
+            for category, expected in (
+                    ("no peer logind session", "no peer logind session"),
+                    ("session properties or association mismatch", "session properties or association mismatch"),
+                    ("private fixture", "invalid worker response")):
+                run.return_value.stdout = wire.encode({"failure":category})
+                with self.assertLogs("rollcall.client.graphical_session", level="INFO") as logs:
+                    self.assertIsNone(graphical_session.verify_session(42,1000,wire.Deadline(.5)))
+                self.assertIn(expected, logs.output[0])
+                self.assertNotIn("private fixture", logs.output[0])
 
     def test_session_worker_validates_and_times_out(self):
         with patch("rollcall.client.graphical_session.subprocess.run") as run:
@@ -313,14 +368,16 @@ class NoticeTests(unittest.TestCase):
     def test_gtk_respects_modality_and_plain_text(self):
         gtk, gobject = Mock(), Mock()
         for modal in (False, True):
-            gtk_notice.show({"text":"<fixture>", "dialog_modal":modal},
-                load=lambda name: gtk if name == "libgtk-3.so.0" else gobject)
+            self.assertTrue(gtk_notice.show({"text":"<fixture>", "dialog_modal":modal},
+                load=lambda name: gtk if name == "libgtk-3.so.0" else gobject))
             self.assertEqual(gtk.gtk_window_set_modal.call_args.args[1], int(modal))
             self.assertEqual(gtk.gtk_text_buffer_set_text.call_args.args[1:], (b"<fixture>",9))
             gtk.gtk_dialog_run.assert_not_called()
             self.assertEqual(gtk.gtk_text_view_set_monospace.call_args.args[1], 1)
             self.assertEqual(gtk.gtk_text_view_set_wrap_mode.call_args.args[1], 0)
         gtk.gtk_main.assert_called()
+        gtk.gtk_init_check.return_value = 0
+        self.assertFalse(gtk_notice.show({"text":"fixture", "dialog_modal":False}, load=lambda _: gtk))
 
     def test_nonroot_malformed_and_mismatch_never_sign(self):
         for options in ({"peer":1000}, {"username":b"\x00"}, {"ms":0},
