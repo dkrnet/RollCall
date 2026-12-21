@@ -1,0 +1,5 @@
+# Example only. Do not copy this file over any existing PAM service or authselect stack.
+# The administrator may add a single OPTIONAL session line to each reviewed
+# service-specific stack (sshd, login, gdm-password, xrdp-sesman).
+# Activate only after the production SELinux policy and login hooks are deployed.
+session optional pam_rollcall.so socket=/run/rollcall/pam-hint.sock notice_socket=/run/rollcall/pam-login.sock timeout_ms=1500
