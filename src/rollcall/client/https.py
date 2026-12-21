@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.auth_protocol import AuthenticationError, RequestClaim, GENERATION_DIGEST
 from rollcall.common.host_keys import CryptoPolicy, HostSigner
 
@@ -110,7 +111,7 @@ def authenticated_call(*, origin, key_path, host_id, boot_id, machine_derivative
                "purpose": purpose, "body": body, "connection_ms": int(connection_timeout * 1000)}
     # Worker bounds entire exchange, even if DNS, TLS, a slow response or local key I/O stalls.
     try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.https"],
+        child = subprocess.run(worker_command("rollcall.client.https"),
                                input=wire.encode(request, maximum=wire.MAX_FRAME),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                timeout=deadline.remaining(), check=True)

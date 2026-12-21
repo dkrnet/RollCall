@@ -5,6 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from rollcall.common import wire
+from rollcall.common.worker import worker_command
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, identifier, uid
 from rollcall.common.local_identity import SystemNSS, matched_account
 
@@ -30,7 +31,7 @@ def canonical_name(name, nss):
 
 def _resolve(request, deadline, *, worker_timeout=1):
     try:
-        child = subprocess.run([sys.executable, "-m", "rollcall.client.identity_worker"],
+        child = subprocess.run(worker_command("rollcall.client.identity_worker"),
                                input=wire.encode(request, maximum=MAX_REQUEST),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                timeout=min(worker_timeout, deadline.remaining()), check=True)
