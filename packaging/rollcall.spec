@@ -341,6 +341,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{rc_purelib}/rollcall/client
 %{_bindir}/rollcall
 %{_sbindir}/rollcall-setup
+%{_libexecdir}/rollcall/client-defaults
 %{_libexecdir}/rollcall/reporter
 %{_libexecdir}/rollcall/login-notice
 %{_libexecdir}/rollcall/graphical-notice
