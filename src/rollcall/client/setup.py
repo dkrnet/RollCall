@@ -97,10 +97,36 @@ def system_ca():
                    for cert in context.get_ca_certs(binary_form=True)).encode("ascii")
 
 
+def read_password_file(path):
+    # Check the opened file, not a separate pathname lookup (no check/open race).
+    # Nonblocking open prevents a substituted FIFO from hanging root setup.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
+                raise SetupError("Password file must be a root-owned regular file with mode 0400 or 0600 and no hard links")
+            raw = stream.read(1026)
+    except OSError:
+        raise SetupError("Unable to open protected password file") from None
+    # One UTF-8 line, optionally terminated by LF; do not strip password spaces.
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if not 0 < len(raw) <= 1024 or b"\n" in raw or b"\r" in raw or b"\x00" in raw:
+        raise SetupError("Password file must contain one nonempty UTF-8 password line of at most 1024 bytes")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SetupError("Password file must contain valid UTF-8") from None
+
+
 def enrollment_credentials(args):
     username = args.user or input("Repository enrollment account: ").strip()
     if args.password is not None:
         password = args.password
+    elif args.password_file is not None:
+        password = read_password_file(args.password_file)
     elif args.password_stdin:
         raw = sys.stdin.buffer.readline(1026)
         if len(raw) > 1025:
@@ -112,7 +138,7 @@ def enrollment_credentials(args):
             try:
                 password = getpass.getpass("Repository enrollment password: ")
             except getpass.GetPassWarning:
-                raise SetupError("No secure password prompt; use --password-stdin") from None
+                raise SetupError("No secure password prompt; use --password-stdin or --password-file") from None
     if not username or not password or "\x00" in password or len(password.encode("utf-8")) > 1024:
         raise SetupError("Invalid enrollment credentials")
     return username, password
@@ -286,8 +312,9 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--user", help="Repository enrollment account (otherwise prompt)")
     passwords = parser.add_mutually_exclusive_group()
-    passwords.add_argument("--password", help="Enrollment password (visible in process arguments; prefer prompt or stdin); requires --user")
+    passwords.add_argument("--password", help="Enrollment password (visible in process arguments; prefer prompt, stdin or a protected file); requires --user")
     passwords.add_argument("--password-stdin", action="store_true", help="Read password from stdin for automation; requires --user")
+    passwords.add_argument("--password-file", type=Path, help="Read a root-owned regular password file (mode 0400 or 0600); requires --user")
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--ca-sha256")
     args, unknown = parser.parse_known_args(argv)
@@ -302,12 +329,13 @@ def main(argv=None):
     if not args.repository:
         if not (args.enable_pam or args.disable_pam):
             parser.error("Specify the repository hostname or a standalone PAM operation")
-        if args.user or args.password is not None or args.password_stdin or args.ca_file or args.ca_sha256 or args.port != 8443:
+        if (args.user or args.password is not None or args.password_stdin or args.password_file is not None
+                or args.ca_file or args.ca_sha256 or args.port != 8443):
             parser.error("Enrollment options require a repository hostname")
-    if (args.password is not None or args.password_stdin) and not args.user:
-        parser.error("--password and --password-stdin require --user")
+    if (args.password is not None or args.password_stdin or args.password_file is not None) and not args.user:
+        parser.error("--password, --password-stdin and --password-file require --user")
     if args.password is not None:
-        print("Warning: --password may expose credentials through process arguments or command logging; prefer --password-stdin or the prompt.", file=sys.stderr)
+        print("Warning: --password may expose credentials through process arguments or command logging; prefer --password-stdin, --password-file or the prompt.", file=sys.stderr)
     if bool(args.ca_file) != bool(args.ca_sha256):
         parser.error("Use manual CA file and digest together")
     if args.enable_pam and args.repository:
