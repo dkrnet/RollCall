@@ -97,6 +97,8 @@ auth_use_nsswitch(rollcall_enrollment_auth_t)
 auth_read_shadow(rollcall_enrollment_auth_t)
 auth_manage_faillog(rollcall_enrollment_auth_t)
 logging_send_syslog_msg(rollcall_enrollment_auth_t)
+# BUGFIX: PAM must be able to submit audit records under enforcing SELinux.
+logging_send_audit_msgs(rollcall_enrollment_auth_t)
 fs_tmpfs_filetrans(rollcall_enrollment_auth_t, rollcall_enrollment_auth_tmpfs_t, file)
 allow rollcall_enrollment_auth_t rollcall_enrollment_auth_tmpfs_t:file { create getattr open read write setattr map execute };
 allow rollcall_enrollment_auth_t self:process { getsched };
