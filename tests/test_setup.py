@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import sys
@@ -19,6 +20,7 @@ DERIVATIVE = "a" * 64
 CA = b"fixture CA"
 VALIDATE_CA = setup.validate_ca
 SELECT_KEY = setup.select_key
+ENROLL_API = setup.enroll_api
 PUBLIC = SimpleNamespace(canonical_key="ssh-rsa AAAA", credential_ref="fixture")
 
 
@@ -64,7 +66,7 @@ class SetupTests(unittest.TestCase):
         self.config.write_text("[client]\n[login]\ndialog_modal = true\n")
         self.config.chmod(0o600)
         self.args = argparse.Namespace(repository="repo.example", port=8443, user="admin",
-                                      password=None, password_stdin=False, ca_file=None, ca_sha256=None)
+                                      password=None, password_file=None, password_stdin=False, ca_file=None, ca_sha256=None)
         self.state = self.config.parent / "client-setup"
         for target, values in (
                 ("rollcall.client.host_identity.local_identifiers", {"return_value": (HOST, DERIVATIVE)}),
@@ -83,7 +85,7 @@ class SetupTests(unittest.TestCase):
         fixture = " fixture password "
         with patch("builtins.input", return_value="account") as username, \
                 patch.object(setup.getpass, "getpass", return_value=fixture) as prompt:
-            args = argparse.Namespace(user=None, password=None, password_stdin=False)
+            args = argparse.Namespace(user=None, password=None, password_file=None, password_stdin=False)
             self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
             args.user = "account"
             self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
@@ -102,10 +104,14 @@ class SetupTests(unittest.TestCase):
         for secret in ("", "x" * 1025, "x\x00y"):
             with self.assertRaises(setup.SetupError):
                 setup.enrollment_credentials(argparse.Namespace(
-                    user="account", password=secret, password_stdin=False))
+                    user="account", password=secret, password_file=None, password_stdin=False))
         for argv in (
                 ["repo.example", "--password", "fixture-secret"],
                 ["repo.example", "--password-stdin"],
+                ["repo.example", "--password-file", "/fixture"],
+                ["repo.example", "--user", "account", "--password-file", "/fixture", "--password-stdin"],
+                ["repo.example", "--user", "account", "--password-file", "/fixture", "--password", "fixture-secret"],
+                ["--disable-pam", "--user", "account", "--password-file", "/fixture"],
                 ["repo.example", "--user", "account", "--password", "fixture-secret", "--password-stdin"],
                 ["--enable-pam", "--user", "account", "--password", "fixture-secret"],
                 ["repo.example", "--user", "account", "--password", "fixture-secret", "extra-fixture-secret"]):
@@ -117,6 +123,99 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(exc.exception.code, 2)
                 configure.assert_not_called()
             self.assertNotIn("fixture-secret", output.getvalue())
+
+    def root_file_stat(self, path, uid=0):
+        # Exercise real open, file type, mode and link count on unprivileged CI.
+        inode = path.stat().st_ino
+        original = os.fstat
+        def fstat(fd):
+            info = original(fd)
+            if info.st_ino == inode:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=uid, st_nlink=info.st_nlink)
+            return info
+        return patch.object(setup.os, "fstat", side_effect=fstat)
+
+    def test_password_file_contents_and_modes(self):
+        path = self.config.parent / "password"
+        fixtures = ((b" fixture password ", " fixture password "),
+                    (b" fixture password \n", " fixture password "),
+                    (b"x" * 1024 + b"\n", "x" * 1024),
+                    ("café\n".encode(), "café"))
+        for mode in (0o400, 0o600):
+            for raw, expected in fixtures:
+                # Recreate mode-0400 fixtures without requiring root write permission.
+                if path.exists():
+                    path.unlink()
+                path.write_bytes(raw)
+                path.chmod(mode)
+                with self.root_file_stat(path):
+                    args = argparse.Namespace(user="account", password=None,
+                                              password_file=path, password_stdin=False)
+                    self.assertEqual(setup.enrollment_credentials(args), ("account", expected))
+                self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        path.write_bytes(b"fixture")
+        for mode in (0o644, 0o640, 0o660, 0o700, 0o200, 0o4600):
+            path.chmod(mode)
+            with self.root_file_stat(path), self.assertRaises(setup.SetupError):
+                setup.read_password_file(path)
+        path.chmod(0o600)
+        with self.root_file_stat(path, uid=12345), self.assertRaises(setup.SetupError):
+            setup.read_password_file(path)
+        for raw in (b"", b"\n", b"\xff", b"x\x00y", b"x\ny", b"x\r\n", b"x" * 1025, b"x" * 2048):
+            path.write_bytes(raw)
+            with self.root_file_stat(path), self.assertRaises(setup.SetupError):
+                setup.read_password_file(path)
+
+    def test_password_file_rejects_unsafe_paths(self):
+        path = self.config.parent / "password"
+        path.write_bytes(b"fixture")
+        path.chmod(0o600)
+        symlink = self.config.parent / "symlink"
+        symlink.symlink_to(path)
+        hardlink = self.config.parent / "hardlink"
+        os.link(path, hardlink)
+        fifo = self.config.parent / "fifo"
+        os.mkfifo(fifo, 0o600)
+        with self.root_file_stat(path):
+            for bad in (path, hardlink, symlink, fifo, self.config.parent,
+                        self.config.parent / "missing"):
+                with self.assertRaises(setup.SetupError):
+                    setup.read_password_file(bad)
+
+    def test_password_file_cli_accepts_explicit_username_and_path(self):
+        output = io.StringIO()
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "configure", return_value=HOST) as configure, \
+                redirect_stderr(output), redirect_stdout(output):
+            self.assertEqual(setup.main(["repo.example", "--user", "account",
+                                         "--password-file", "/run/fixture"]), 0)
+        self.assertEqual(configure.call_args.args[0].password_file, Path("/run/fixture"))
+        self.assertNotIn("Warning:", output.getvalue())
+
+    def test_password_file_only_read_for_actual_enrollment_and_not_persisted(self):
+        path = self.config.parent / "password"
+        path.write_bytes(b"fixture-secret\n")
+        path.chmod(0o600)
+        self.args.password_file = path
+        self.enroll_api.side_effect = ENROLL_API
+        with self.root_file_stat(path), patch("rollcall.client.enrollment.enroll",
+                return_value={"host_id": HOST, "credential_ref": PUBLIC.credential_ref}) as enroll:
+            self.check_tls.side_effect = OSError("TLS verification failed")
+            with patch.object(setup, "read_password_file", wraps=setup.read_password_file) as read:
+                with self.assertRaises(OSError):
+                    setup.configure(self.args, self.config)
+                read.assert_not_called()
+            enroll.assert_not_called()
+            self.check_tls.side_effect = None
+            self.assertEqual(setup.configure(self.args, self.config), HOST)
+            self.assertEqual(enroll.call_args.args[2]["password"], "fixture-secret")
+            self.assertEqual(path.read_bytes(), b"fixture-secret\n")
+            for persisted in (self.config, self.state / "state.json"):
+                self.assertNotIn(b"fixture-secret", persisted.read_bytes())
+            path.unlink()
+            self.assertEqual(setup.configure(self.args, self.config), HOST)
+            enroll.assert_called_once()
 
     def test_explicit_password_warning_and_no_echo(self):
         output = io.StringIO()
