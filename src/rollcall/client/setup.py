@@ -2,6 +2,7 @@
 """Explicit RPM client setup; no package transaction invokes this command."""
 import argparse
 import configparser
+from contextlib import contextmanager
 import fcntl
 import getpass
 import warnings
@@ -22,6 +23,8 @@ MAX_CA = 1048576
 MAX_RESULT = 65536
 CONFIG = Path("/etc/rollcall/client.conf")
 SERVICE = "rollcall-client.service"
+SYSTEMCTL = "/usr/bin/systemctl"
+DEFAULT_CONFIG = Path("/usr/libexec/rollcall/client-defaults/client.conf")
 
 
 class SetupError(ValueError):
@@ -206,18 +209,96 @@ def start_reporter():
                    check=True, timeout=10)
 
 
+@contextmanager
+def setup_lock(config):
+    """Serialize enrollment, PAM changes and lifecycle maintenance."""
+    safe_directory(config.parent)
+    state = config.parent / "client-setup"
+    state.mkdir(mode=0o700, exist_ok=True)
+    safe_directory(state, private=True)
+    fd = os.open(state / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise SetupError("Unsafe client setup lock")
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield state
+
+
+def restart_client(*, root=Path("/"), run=subprocess.run):
+    """Restart only the client reporter, including its in-process listeners."""
+    from rollcall.client.config import load_client_config
+    config = root / CONFIG.relative_to("/")
+    with setup_lock(config):
+        read_private(config, MAX_CA)
+        existing = load_client_config(config)
+        if not (existing.repository_origin and existing.host_id and existing.key_path):
+            raise SetupError("Enrolled client configuration required")
+        run([SYSTEMCTL, "daemon-reload"], check=True, timeout=15)
+        run([SYSTEMCTL, "restart", SERVICE], check=True, timeout=45)
+        run([SYSTEMCTL, "is-active", "--quiet", SERVICE], check=True, timeout=10)
+
+
+def cleanup_candidates(state):
+    """Identify only known, protected RollCall-owned enrollment files."""
+    candidates = []
+    for name in ("state.json", "ca.pem", "host-key", "host-key.pub"):
+        path = state / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        # ssh-keygen's public key may be world-readable, but never writable
+        # by another identity; all remaining setup artifacts are private.
+        mask = 0o022 if name == "host-key.pub" else 0o077
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & mask):
+            raise SetupError("Unsafe client enrollment file: " + name)
+        candidates.append(path)
+    return candidates
+
+
+def uninstall_client(*, root=Path("/"), run=subprocess.run):
+    """Reset the local client only; the repository's host record is untouched."""
+    from rollcall.client.pam_setup import configure_pam
+    config = root / CONFIG.relative_to("/")
+    defaults = root / DEFAULT_CONFIG.relative_to("/")
+    with setup_lock(config) as state:
+        original = read_private(config, MAX_CA)
+        safe_directory(defaults.parent)
+        pristine = read_private(defaults, MAX_CA)
+        candidates = cleanup_candidates(state)
+        # Refuse ambiguous/modified PAM entries before stopping the reporter
+        # or deleting enrollment state. PAM backups remain for recovery.
+        configure_pam(False, root=root, run=run)
+        run([SYSTEMCTL, "stop", SERVICE], check=True, timeout=45)
+        stopped = run([SYSTEMCTL, "is-active", "--quiet", SERVICE], check=False, timeout=10)
+        if stopped.returncode not in (3, 4):
+            raise SetupError("Client reporter may still be active")
+        run([SYSTEMCTL, "disable", SERVICE], check=True, timeout=30)
+        if read_private(config, MAX_CA) != original or cleanup_candidates(state) != candidates:
+            raise SetupError("Client setup changed during uninstall; retry after inspection")
+        # Reset configuration before removing the key and saved binding, so
+        # interrupted cleanup never leaves an enrolled config with missing keys.
+        if original != pristine:
+            atomic_write(config, pristine)
+        for path in candidates:
+            path.unlink()
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        run(["/usr/sbin/restorecon", str(config)], check=True, timeout=15)
+
+
 def configure(args, config=CONFIG):
     from rollcall.client.config import load_client_config
     from rollcall.client.host_identity import local_identifiers
     from rollcall.common.auth_protocol import uuid_id
     origin = origin_for(args.repository, args.port)
-    safe_directory(config.parent)
-    state = config.parent / "client-setup"
-    state.mkdir(mode=0o700, exist_ok=True)
-    safe_directory(state, private=True)
-    lock = os.open(state / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-    with os.fdopen(lock, "rb") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with setup_lock(config) as state:
         original = read_private(config, MAX_CA)
         existing = load_client_config(config)
         record = state / "state.json"
@@ -306,11 +387,14 @@ def configure(args, config=CONFIG):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("repository", nargs="?", help="Repository DNS hostname (not required for standalone PAM changes)")
+    parser.add_argument("repository", nargs="?", help="Repository DNS hostname (not required for standalone maintenance)")
     pam = parser.add_mutually_exclusive_group()
     pam.add_argument("--enable-pam", action="store_true", help="Explicitly activate installed PAM integration")
     pam.add_argument("--disable-pam", action="store_true", help="Deactivate installed PAM integration without reenrollment")
-    parser.add_argument("--port", type=int, default=8443)
+    pam.add_argument("--restart", action="store_true", help="Restart the reporter without changing enrollment or PAM")
+    pam.add_argument("--uninstall", action="store_true", help="Reset local enrollment and PAM; preserve RPMs, system trust and SSH keys")
+    parser.add_argument("--yes", action="store_true", help="Confirm deletion of local RollCall enrollment state with --uninstall")
+    parser.add_argument("--port", type=int)
     parser.add_argument("--user", help="Repository enrollment account (otherwise prompt)")
     passwords = parser.add_mutually_exclusive_group()
     passwords.add_argument("--password", help="Enrollment password (visible in process arguments; prefer prompt, stdin or a protected file); requires --user")
@@ -325,14 +409,23 @@ def main(argv=None):
     if os.geteuid() != 0:
         print("Run rollcall-setup as local root.", file=sys.stderr)
         return 3
+    if args.yes and not args.uninstall:
+        parser.error("--yes requires --uninstall")
+    if args.restart or args.uninstall:
+        if args.repository is not None:
+            parser.error("--restart and --uninstall are standalone operations")
+        if args.uninstall and not args.yes:
+            parser.error("--uninstall deletes local RollCall enrollment credentials; specify --yes to confirm")
     if args.disable_pam and args.repository:
         parser.error("--disable-pam is a standalone operation")
     if not args.repository:
-        if not (args.enable_pam or args.disable_pam):
-            parser.error("Specify the repository hostname or a standalone PAM operation")
-        if (args.user or args.password is not None or args.password_stdin or args.password_file is not None
-                or args.ca_file or args.ca_sha256 or args.port != 8443):
+        if not (args.enable_pam or args.disable_pam or args.restart or args.uninstall):
+            parser.error("Specify the repository hostname or a standalone maintenance operation")
+        if (args.user is not None or args.password is not None or args.password_stdin or args.password_file is not None
+                or args.ca_file is not None or args.ca_sha256 is not None or args.port is not None):
             parser.error("Enrollment options require a repository hostname")
+    if args.port is None:
+        args.port = 8443
     if (args.password is not None or args.password_stdin or args.password_file is not None) and not args.user:
         parser.error("--password, --password-stdin and --password-file require --user")
     if args.password is not None:
@@ -341,6 +434,21 @@ def main(argv=None):
         parser.error("Use manual CA file and digest together")
     if args.enable_pam and args.repository:
         print("PAM activation requested. Keep an independent root recovery session open.")
+    if args.restart or args.uninstall:
+        try:
+            if args.restart:
+                restart_client()
+                print("RollCall client reporter restarted.")
+            else:
+                uninstall_client()
+                print("RollCall client reset; repository host record, RPMs, system trust and SSH keys unchanged.")
+        except SetupError as error:
+            print("Client maintenance incomplete: " + str(error), file=sys.stderr)
+            return 4
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+            print("Client maintenance incomplete. Check PAM, configuration and reporter status; retry after inspection.", file=sys.stderr)
+            return 4
+        return 0
     try:
         host_id = configure(args) if args.repository else None
     except SetupError as error:
@@ -356,7 +464,8 @@ def main(argv=None):
         if args.enable_pam and not args.repository:
             print("Keep an independent root recovery session open while testing PAM.")
         try:
-            services = configure_pam(args.enable_pam)
+            with setup_lock(CONFIG):
+                services = configure_pam(args.enable_pam)
         except (PamSetupError, SetupError) as error:
             print("PAM setup incomplete: " + str(error), file=sys.stderr)
             return 4
