@@ -133,6 +133,8 @@ def report(value):
 def query(value):
     if type(value) is dict and set(value) == {"all_sessions", "host_id", "username", "uid"}:
         return QuerySpec(**value)  # legacy v1 query, legacy signed digest
+    if type(value) is dict and set(value) == {"all_sessions", "host_id", "username", "uid", "view", "host_name"}:
+        return QuerySpec(**value)  # pre-age-filter v1 query
     return construct(QuerySpec, value)
 
 
@@ -268,4 +270,11 @@ def result_of(response):
 
 def normalized(value):
     """Canonical JSON-compatible value for a normalized dataclass."""
-    return decode(encode(asdict(value)))
+    if type(value) is QuerySpec:
+        data = value.wire_fields()
+    elif type(value) is AttestedQuery:
+        data = asdict(value)
+        data["query"] = value.query.wire_fields()
+    else:
+        data = asdict(value)
+    return decode(encode(data))
