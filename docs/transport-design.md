@@ -120,7 +120,7 @@ Only these paths are defined:
 | /v1/challenges | RequestClaim (host_id, credential_ref, derived_machine_id, boot_id, purpose, body_digest) | Challenge (audience, epoch, nonce, claim) |
 | /v1/generations | Proof with body {action: open_generation} | generation |
 | /v1/reports | Proof with normalized Report body | updated, removed, ignored, duplicate, complete_boundary_advanced |
-| /v1/queries | Proof with normalized AttestedQuery body (Phase 8 extended signed view/host_name) | legacy sessions array, or authorized host/session/status projection |
+| /v1/queries | Proof with normalized AttestedQuery body (extended signed view/host_name and optional min_age_seconds) | legacy sessions array, or authorized host/session/status projection |
 | /v1/attributes | Proof with normalized HostAttributes body | empty object |
 | /v1/enrollments | username, password, derived_machine_id, public_key, kind, attributes (separate PAM/NSS authentication; opt-in) | host_id, credential_ref |
 
@@ -133,7 +133,7 @@ fresh challenge. A malformed request that fails decoding before authentication i
 not an attempted cryptographic proof; replay of an actually attempted proof fails.
 Generation/report/read/attributes bodies use the immutable dataclasses in
 `rollcall.common.models`; `wire.normalized(model)` serializes all fields,
-including null optional values, empty lists and default flags. Position contains
+including null optional values, empty lists and default flags, except QuerySpec min_age_seconds is omitted when unset to preserve the previous six-field wire shape and signed digest. When present, it is a bounded nonnegative integer seconds value valid only for list view and bound to the signed request. Position contains
 generation and sequence; report sessions are a list, address pairs are lists.
 Report digest sorts sessions by ID; attribute digest canonicalizes the address set.
 Timestamps in all payloads/results are integer microseconds. Receipt, generation
@@ -174,7 +174,7 @@ with only route and body. They are never multiplexed or interchangeable.
 
 | Local operation | Exact body fields |
 | --- | --- |
-| query | all_sessions, host_id, username, uid (legacy), or these plus view, host_name (Phase 8) |
+| query | all_sessions, host_id, username, uid (legacy), or these plus view, host_name, and optional list-only min_age_seconds |
 | remove | scope {host_id,key,owner}, reason, confirm_bulk; key is SessionKey or null, owner is [username,uid] or null |
 | enroll | derived_machine_id, public_key, reason, kind, attributes, confirm_duplicate_machine |
 | rotate | host_id, public_key, reason, kind |
