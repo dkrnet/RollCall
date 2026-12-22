@@ -5,19 +5,21 @@ Only this facade should be called by future request handlers; no handler should 
 reconciler authority contexts from untrusted fields or operate the storage adapter directly.
 """
 
+import logging
 import math
 import secrets
 import threading
 import time
 from typing import Callable, Optional
 
+from rollcall.common import wire
 from rollcall.common.auth_protocol import (
     AuthenticationError, Challenge, GENERATION_DIGEST, RequestClaim,
     fingerprint, hex_digest, identifier, payload_digest, uuid_id,
 )
 from rollcall.common.host_keys import CryptoPolicy, parse_public_key, verify_signature
 from rollcall.common.models import HostAttributes
-from rollcall.server.authorization import AttestedQuery, Authorizer, QuerySpec
+from rollcall.server.authorization import AttestedQuery, Authorizer, EnrollmentGroupRequired, QuerySpec
 from rollcall.server.query_view import authorized_view
 from rollcall.server.config import ServerConfig
 from rollcall.server.reconciliation import (
@@ -25,6 +27,21 @@ from rollcall.server.reconciliation import (
 )
 from rollcall.server.storage import Repository, RepositoryTransaction
 from rollcall.server.storage_models import BootApproval, IdentityHold, TrustedKey
+
+
+LOG = logging.getLogger(__name__)
+
+
+class EnrollmentConflict(AuthenticationError):
+    """A fixed-category conflict with an existing repository binding."""
+
+    CATEGORIES = ("credential revoked or inactive", "host disabled",
+                  "credential binding conflict; resolve locally",
+                  "duplicate machine identity requires explicit local resolution")
+
+    def __init__(self, category):
+        self.category = category if category in self.CATEGORIES else "credential binding conflict; resolve locally"
+        super().__init__(self.category)
 
 
 def _time_us(value):
@@ -88,6 +105,8 @@ class CentralAuthority:
         self.repository = repository
         self.authorizer = authorizer if authorizer is not None else Authorizer()
         self.enrollment_authenticator = enrollment_authenticator
+        self._enrollment_log_lock = threading.Lock()
+        self._enrollment_log_times = {}
         self.crypto_policy = crypto_policy if crypto_policy is not None else CryptoPolicy.system()
         self.challenges = challenges if challenges is not None else ChallengeLedger(audience)
         if self.challenges.audience != audience:
@@ -292,15 +311,52 @@ class CentralAuthority:
                             at_us=at_us, reason=reason, kind=kind, attributes=attributes,
                             confirm_duplicate_machine=confirm_duplicate_machine)
 
+    def _enrollment_denied(self, category):
+        # Fixed internal categories only, at most one message per category per
+        # minute (including rejected requests outside the password budget).
+        with self._enrollment_log_lock:
+            now = time.monotonic()
+            if now - self._enrollment_log_times.get(category, float("-inf")) < 60:
+                return
+            self._enrollment_log_times[category] = now
+        LOG.warning("HTTPS enrollment denied: %s", category)
+
     def remote_enroll(self, *, username, password, derived_machine_id, public_key, kind, attributes, at_us):
         """Only this routine enrollment operation is remotely exposed; never local provenance."""
         if self.enrollment_authenticator is None:
+            self._enrollment_denied("API enrollment disabled")
             raise AuthenticationError("REST enrollment disabled")
-        identity = self.enrollment_authenticator(username, password)
-        actor = self.authorizer.enrollment_identity(identity)
-        return self._enroll(actor, derived_machine_id=derived_machine_id, public_key=public_key,
-                            at_us=at_us, reason="HTTPS host enrollment", kind=kind, attributes=attributes,
-                            confirm_duplicate_machine=False)
+        try:
+            identity = self.enrollment_authenticator(username, password)
+        except AuthenticationError:
+            self._enrollment_denied("invalid enrollment credentials or authentication failure")
+            raise
+        except wire.RemoteError as exc:
+            self._enrollment_denied({403: "PAM authentication or account denied",
+                                     429: "authentication rate limit or busy"}.get(
+                                         exc.status, "authentication helper unavailable"))
+            raise
+        except (OSError, RuntimeError, ValueError):
+            self._enrollment_denied("authentication helper unavailable")
+            raise
+        try:
+            actor = self.authorizer.enrollment_identity(identity)
+        except EnrollmentGroupRequired:
+            self._enrollment_denied("required enrollment group missing")
+            raise
+        except AuthenticationError:
+            self._enrollment_denied("canonical identity or NSS authorization lookup failed")
+            raise
+        try:
+            return self._enroll(actor, derived_machine_id=derived_machine_id, public_key=public_key,
+                                at_us=at_us, reason="HTTPS host enrollment", kind=kind, attributes=attributes,
+                                confirm_duplicate_machine=False)
+        except EnrollmentConflict as exc:
+            self._enrollment_denied(exc.category)
+            raise
+        except AuthenticationError:
+            self._enrollment_denied("invalid host identity or public signing key")
+            raise
 
     def _enroll(self, actor, *, derived_machine_id, public_key, at_us, reason, kind, attributes,
                 confirm_duplicate_machine):
@@ -323,10 +379,14 @@ class CentralAuthority:
                         and host.derived_machine_id == derived_machine_id
                         and tx.trusted_key(key.credential_ref) == key):
                     return host.host_id, key.credential_ref
-                raise AuthenticationError("Credential already registered; resolve conflict locally")
+                if not binding[1]:
+                    raise EnrollmentConflict("credential revoked or inactive")
+                if host is not None and not host.enabled:
+                    raise EnrollmentConflict("host disabled")
+                raise EnrollmentConflict("credential binding conflict; resolve locally")
             duplicate = any(tx.hosts_for_derived_machine(derived_machine_id))
             if duplicate and not confirm_duplicate_machine:
-                raise AuthenticationError("Duplicate machine identity requires explicit local resolution")
+                raise EnrollmentConflict("duplicate machine identity requires explicit local resolution")
             host = tx.create_host(derived_machine_id, hostname=attributes.hostname, fqdn=attributes.fqdn)
             tx.register_trusted_key(host.host_id, key)
             tx.bump_authority_revision(host.host_id)
