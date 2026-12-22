@@ -2,6 +2,7 @@
 """Explicit repository initialization for the server RPM; never run by scriptlets."""
 import argparse
 import configparser
+from contextlib import contextmanager
 import io
 import fcntl
 import ipaddress
@@ -21,6 +22,7 @@ import time
 
 from rollcall.common import wire
 from rollcall.server.config import load_server_config
+from rollcall.server.storage import DATABASE_NAME
 
 
 class SetupError(ValueError):
@@ -31,6 +33,9 @@ MAX_FILE = 1024 * 1024
 HTTPD = "rollcall-httpd.service"
 SERVER = "rollcall-server.service"
 ADMIN_SOCKET = "rollcall-admin.socket"
+SERVER_UNITS = (HTTPD, SERVER, ADMIN_SOCKET, "rollcall-proxy.socket", "rollcall-enrollment-auth.socket")
+AUTH_INSTANCES = "rollcall-enrollment-auth@*.service"
+DEFAULTS_DIRECTORY = "/usr/libexec/rollcall/server-defaults"
 GROUP_OPTIONS = {"auditors": "auditors_group", "admins": "admins_group",
                  "enrollment": "enrollment_group", "local_access": "local_group"}
 DROPIN_HEADER = "# Managed by rollcall-server-setup; do not edit.\n"
@@ -389,7 +394,144 @@ def _probe(host, address, port, ca, capath, command, sleep):
     raise SetupError("Repository HTTPS endpoint did not become ready")
 
 
+@contextmanager
+def setup_lock(root):
+    """Serialize setup, restart and destructive maintenance on the same host."""
+    lock_path = root / "etc/rollcall/.server-setup.lock"
+    protected_dir(lock_path.parent)
+    fd = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise SetupError("Unprotected setup lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def stop_server(command):
+    # Stop sockets in the same transaction as their consumers so incoming
+    # requests cannot reactivate the repository during offline maintenance.
+    command([SYSTEMCTL, "stop", *SERVER_UNITS], timeout=60)
+    # The listener is now stopped, so no new Accept=yes helper can appear
+    # between glob expansion and stopping the remaining instances.
+    command([SYSTEMCTL, "stop", AUTH_INSTANCES], timeout=20)
+    for unit in SERVER_UNITS:
+        result = command([SYSTEMCTL, "is-active", "--quiet", unit], check=False)
+        if result.returncode not in (3, 4):
+            raise SetupError("RollCall server unit may still be active: " + unit)
+
+
+def restart_server(*, root=Path("/"), command=run):
+    """Cycle the complete repository stack, retaining data and enablement."""
+    with setup_lock(root):
+        env = read_file(root / "etc/sysconfig/rollcall-server", private=True).decode("utf-8")
+        matches = re.findall(r"^ROLLCALL_AUDIENCE=(.*)$", env, re.MULTILINE)
+        if len(matches) != 1 or not matches[0]:
+            raise SetupError("Repository is not configured")
+        wire.https_origin(matches[0])
+        command(["/usr/sbin/selinuxenabled"])
+        stop_server(command)
+        command([SYSTEMCTL, "daemon-reload"])
+        command([SYSTEMCTL, "start", HTTPD], timeout=60)
+        for unit in SERVER_UNITS:
+            command([SYSTEMCTL, "is-active", "--quiet", unit])
+        command(["/usr/sbin/rollcall-admin", "status", "--all", "--json"])
+
+
+def remove_database(directory, *, root, repository_uid):
+    """Erase only the offline SQLite repository and its exact sidecar files."""
+    if not directory.is_absolute() or ".." in directory.parts or directory == Path("/"):
+        raise SetupError("Unsafe repository data directory")
+    directory = root / directory.relative_to("/")
+    for parent in directory.parents:
+        protected_dir(parent)
+        if parent == root:
+            break
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != repository_uid or info.st_mode & 0o077:
+            raise SetupError("Repository directory must be private and service-owned")
+        names = (DATABASE_NAME, DATABASE_NAME + "-wal", DATABASE_NAME + "-shm",
+                 DATABASE_NAME + "-journal")
+        existing = []
+        # Validate every member before deleting any; preserve backups and
+        # unrelated files. Never follow symlinks or remove hard-linked files.
+        for name in names:
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != repository_uid
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise SetupError("Unsafe repository database file: " + name)
+            existing.append(name)
+        for name in existing:
+            os.unlink(name, dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def uninstall_server(*, root=Path("/"), command=run, repository_uid=None):
+    """Explicit offline repository reset; RPMs, all TLS and client state remain."""
+    with setup_lock(root):
+        config = root / "etc/rollcall/server.conf"
+        env = root / "etc/sysconfig/rollcall-server"
+        apache = root / "etc/httpd/conf/rollcall.conf"
+        dropin = root / "etc/systemd/system/rollcall-admin.socket.d/60-rollcall-setup.conf"
+        defaults = root / DEFAULTS_DIRECTORY.lstrip("/")
+        protected_dir(defaults)
+        replacements = []
+        # Keep the configured data directory until the final reset write so
+        # interrupted cleanup retries still address the same database.
+        for file in (env, apache, config):
+            protected_dir(file.parent)
+            old = read_file(file, private=file == env)
+            new = read_file(defaults / file.name)
+            info = file.stat()
+            replacements.append((file, old, new, info.st_mode & 0o777, info.st_gid))
+        data_directory = load_server_config(config).data_directory
+        if repository_uid is None:
+            result = command(["/usr/bin/id", "-u", "rollcall"], timeout=5)
+            try:
+                repository_uid = int(result.stdout.strip())
+            except ValueError:
+                raise SetupError("Cannot establish repository service UID") from None
+            if not 0 < repository_uid < 4294967295:
+                raise SetupError("Invalid repository service UID")
+        managed_dropin = False
+        if dropin.parent.exists():
+            protected_dir(dropin.parent)
+            old_dropin = read_file(dropin, optional=True)
+            if old_dropin is not None:
+                if not old_dropin.startswith(DROPIN_HEADER.encode()):
+                    raise SetupError("Existing admin socket override is not setup-managed")
+                managed_dropin = True
+        stop_server(command)
+        command([SYSTEMCTL, "disable", *SERVER_UNITS], timeout=60)
+        # A completed uninstall is a no-op for storage, even if a separate
+        # older database happens to exist at the now-reset default path.
+        if managed_dropin or any(old != new for _, old, new, _, _ in replacements):
+            remove_database(data_directory, root=root, repository_uid=repository_uid)
+        # Restore only the three server RPM configuration files from the
+        # matching installed pristine defaults. No TLS path is touched,
+        # including generated test certificates and their retained PKI state.
+        if managed_dropin:
+            dropin.unlink()
+        for file, old, new, mode, group in replacements:
+            if old != new:
+                atomic_write(file, new, mode, group=group)
+        command(["/usr/sbin/restorecon", *map(str, (config, env, apache))])
+        command([SYSTEMCTL, "daemon-reload"])
+
+
 def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_startup):
+    if args.port is None:
+        args.port = 8443
     host, address, origin = endpoint(args.hostname, args.port, args.listen_address, command=command)
     path = lambda name: root / name.lstrip("/")
     apache = path("/etc/httpd/conf/rollcall.conf")
@@ -399,13 +541,7 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
     tls = tuple(path(name) for name in TLS_PATHS)
     for file in (apache, env, *tls):
         protected_dir(file.parent)
-    lock_path = path("/etc/rollcall/.server-setup.lock")
-    fd = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "rb") as lock:
-        info = os.fstat(lock.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
-            raise SetupError("Unprotected setup lock")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with setup_lock(root):
         command(["/usr/sbin/selinuxenabled"])
         old_config = read_file(config)
         auth_requested = any(getattr(args, name) is not None for name in GROUP_OPTIONS.values()) or args.enable_api_enrollment
@@ -429,11 +565,11 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
             raise SetupError("Authorization changes require stopped RollCall services and admin socket")
         old = (read_file(apache), read_file(env, private=True))
         sources = (args.cert, args.key, args.ca)
-        if any(sources) and (not all(sources) or args.test_tls):
-            raise SetupError("Specify all three TLS paths, or --test-tls")
+        if any(sources) and (not all(sources) or args.generate_test_tls):
+            raise SetupError("Specify all three TLS paths, or --generate-test-tls")
         external = selected_external(old[0], sources)
-        if external and args.test_tls:
-            raise SetupError("Existing external TLS configuration cannot use --test-tls")
+        if external and args.generate_test_tls:
+            raise SetupError("Existing external TLS configuration cannot use --generate-test-tls")
         if external:
             bundle = tuple(read_file(external_path(file, root=root), private=i == 1)
                            for i, file in enumerate(external))
@@ -457,13 +593,13 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
                 bind(address, args.port)
             if all(part is not None for part in existing):
                 bundle = existing
-            elif args.test_tls:
+            elif args.generate_test_tls:
                 state = path("/etc/rollcall/server-setup-test-pki")
                 if any(part is not None for part in existing) and not state.exists():
                     raise SetupError("Incomplete existing TLS set; recover manually")
                 bundle = test_bundle(state, host, command=command)
             else:
-                raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --test-tls for isolated testing")
+                raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --generate-test-tls for isolated testing")
             validate_tls(bundle, host, command=command)
             if any(old_part is not None and old_part != new_part for old_part, new_part in zip(existing, bundle)):
                 raise SetupError("Existing TLS material differs; no automatic certificate replacement")
@@ -510,13 +646,17 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("hostname")
-    p.add_argument("--port", type=int, default=8443)
+    p.add_argument("hostname", nargs="?")
+    operation = p.add_mutually_exclusive_group()
+    operation.add_argument("--restart", action="store_true", help="Restart all repository services and sockets; preserve data")
+    operation.add_argument("--uninstall", action="store_true", help="Reset server configuration and DELETE repository data; preserve RPMs and TLS")
+    p.add_argument("--yes", action="store_true", help="Confirm irreversible --uninstall database deletion")
+    p.add_argument("--port", type=int)
     p.add_argument("--listen-address")
     p.add_argument("--cert", type=Path, help="Absolute site-managed server certificate/chain path")
     p.add_argument("--key", type=Path, help="Absolute site-managed server private key path")
     p.add_argument("--ca", type=Path, help="Absolute site-managed public CA bundle path")
-    p.add_argument("--test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
+    p.add_argument("--generate-test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
     p.add_argument("--auditors-group", help="NSS group for all-session reads")
     p.add_argument("--admins-group", help="NSS group for session administration")
     p.add_argument("--enrollment-group", help="NSS group for host enrollment and credential management")
@@ -530,21 +670,43 @@ def parser():
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
+    if args.restart or args.uninstall:
+        if (args.hostname is not None or args.port is not None or args.listen_address is not None
+                or any((args.cert, args.key, args.ca, args.generate_test_tls, args.enable,
+                        args.enable_api_enrollment, args.firewall_zone))
+                or any(getattr(args, name) is not None for name in GROUP_OPTIONS.values())):
+            p.error("--restart and --uninstall are standalone operations")
+        if args.uninstall and not args.yes:
+            p.error("--uninstall permanently deletes the repository database (including enrollments); specify --yes to confirm")
+    elif args.hostname is None:
+        p.error("A repository hostname is required for setup")
+    if args.yes and not args.uninstall:
+        p.error("--yes requires --uninstall")
+    if args.port is None:
+        args.port = 8443
     supplied = (args.cert, args.key, args.ca)
-    if (any(supplied) and not all(supplied)) or (any(supplied) and args.test_tls):
-        p.error("Supply all of --cert, --key, --ca together, or --test-tls")
+    if (any(supplied) and not all(supplied)) or (any(supplied) and args.generate_test_tls):
+        p.error("Supply all of --cert, --key, --ca together, or --generate-test-tls")
     if args.firewall_zone and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.firewall_zone):
         p.error("Invalid firewall zone")
     if os.geteuid() != 0:
         p.error("Repository setup requires root")
     os.umask(0o077)
     try:
+        if args.restart:
+            restart_server()
+            print("RollCall repository services and sockets restarted.")
+            return 0
+        if args.uninstall:
+            uninstall_server()
+            print("RollCall repository removed; RPMs, all TLS files and client state preserved.")
+            return 0
         origin = setup(args)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"RollCall server setup failed: {exc}", file=sys.stderr)
         return 1
     print(f"RollCall repository is ready at {origin}")
-    if args.test_tls:
+    if args.generate_test_tls:
         print("Test TLS is only for isolated testing; it is not automatically renewed.")
     return 0
 

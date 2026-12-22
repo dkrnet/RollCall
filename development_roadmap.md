@@ -185,3 +185,5 @@ Foundational documentation: merged in [PR #1](https://github.com/dkrnet/RollCall
 Pending RPM qualification: server setup now configures NSS role groups and the local admin socket ACL before first startup; verify local and centrally managed users with distinct roles on enforcing RHEL 8/9, including socket recreation and unauthorized access denial.
 
 Phase 10c follow-up: verify in-place certmonger/site TLS paths, commented RHEL CA bundles, and redacted repository/PAM-helper enrollment denial diagnostics on both RHEL targets, including renewal/reload and retained generic remote errors.
+
+Phase 10c follow-up: qualify explicit server setup --restart and confirmed --uninstall on enforcing RHEL 8/9. Verify complete server-unit cycling without data loss, offline repository reset without RPM or TLS removal, and successful reinitialization/re-enrollment.

@@ -56,6 +56,11 @@ class PackagingTests(unittest.TestCase):
                     subprocess.run(["bash", "-n", str(wrapper)], check=True)
                 self.assertEqual(stat.S_IMODE((payload / "etc/rollcall/client.conf").stat().st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE((payload / "etc/rollcall/server.conf").stat().st_mode), 0o640)
+                originals = payload / "usr/libexec/rollcall/server-defaults"
+                for filename, installed in (("server.conf", "etc/rollcall/server.conf"),
+                                            ("rollcall-server", "etc/sysconfig/rollcall-server"),
+                                            ("rollcall.conf", "etc/httpd/conf/rollcall.conf")):
+                    self.assertEqual((originals / filename).read_bytes(), (payload / installed).read_bytes())
                 self.assertEqual(stat.S_IMODE((payload / "var/lib/rollcall").stat().st_mode), 0o700)
                 self.assertTrue((payload / "usr/lib64/security/pam_rollcall.so").exists())
                 for role in ("common", "server", "client"):

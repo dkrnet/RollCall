@@ -200,14 +200,14 @@ Build all three RPMs by default or explicitly with `rpmbuild -bb --with all pack
 After installing the matching server and common RPMs, initialize the repository with existing canonical NSS group names (local or centrally managed). For an isolated test with no existing TLS credentials:
 
 ```bash
-sudo rollcall-server-setup repository.example --test-tls \
+sudo rollcall-server-setup repository.example --generate-test-tls \
   --admins-group site-rollcall-admins \
   --auditors-group site-rollcall-auditors \
   --enrollment-group site-rollcall-enrollment \
   --enable-api-enrollment
 ```
 
-For site-issued or certmonger-managed TLS, replace `--test-tls` with
+For site-issued or certmonger-managed TLS, replace `--generate-test-tls` with
 `--cert /absolute/server.crt --key /absolute/server.key --ca /absolute/ca-bundle.pem`.
 Setup uses the original protected files in place, without persistent copies or
 permission/label changes. Arrange for certmonger to reload the dedicated Apache
@@ -215,6 +215,27 @@ instance after renewal (or run `sudo systemctl restart rollcall-httpd.service`).
 Standard RHEL CA bundles with PEM comment lines are accepted.
 
 Group flags are optional; omitted settings retain configured defaults. `--local-group` can select an additional local socket-access group without granting a role. Setup configures the role groups and admin-socket ACL before the first service start, so existing members need no separate membership in rollcall_local or subsequent restart/reboot. Changed OS memberships still require a fresh login; changing a running repository's configured groups requires planned maintenance.
+
+To completely restart the existing repository (all server services and sockets),
+without changing configuration, TLS, enrollment or database:
+
+```bash
+sudo rollcall-server-setup --restart
+```
+
+To reset the server installation while retaining the RPMs and **all TLS files**
+(including generated test TLS), first back up any required data, then run:
+
+```bash
+sudo rollcall-server-setup --uninstall --yes
+```
+
+This permanently deletes the configured repository database, including host
+enrollments, session inventory and audit records; it stops/disables the server
+stack, restores the server RPM configuration defaults and removes the
+setup-managed admin socket override. It leaves clients, firewall rules,
+credentials and other site files alone. Existing clients must be re-enrolled
+against a newly initialized repository. Run before erasing server RPMs.
 
 After installing the matching client and common RPMs, enroll using a repository account in the enrollment group:
 
