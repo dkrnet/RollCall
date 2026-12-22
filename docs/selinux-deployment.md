@@ -34,7 +34,9 @@ PAM helper (rollcall_enrollment_auth_t). Its socket is mode 0660, group rollcall
 and the helper validates the repository UID; the repository verifies the root
 listener. The helper performs only password/account checks, uses a separate
 labeled libffi tmpfs type, and has no direct database or admin socket access.
-Only the repository domain is permitted to connect to its socket. The
+Only the repository domain is permitted to connect to its socket. The helper
+uses the vendor `logging_send_audit_msgs` interface to submit PAM audit records
+without granting audit administration or direct audit-log access. The
 enrollment helper policy, actual PAM behavior for local and centrally managed accounts, lockout handling,
 socket activation labels and admin socket ACLs remain new enforcing-target gates.
 
