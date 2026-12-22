@@ -65,6 +65,18 @@ class PolicyTests(unittest.TestCase):
         for role in ("server", "common"):
             self.assertNotIn("sysnet_exec_ifconfig", (POLICY / f"rollcall_{role}.te").read_text())
 
+    def test_enrollment_pam_audit_messages_only(self):
+        # REGRESSION GUARD: PAM audit_open must work without audit administration.
+        for role in ("common", "client", "server"):
+            policy = (POLICY / f"rollcall_{role}.te").read_text()
+            active = "\n".join(line for line in policy.splitlines()
+                               if not line.lstrip().startswith("#"))
+            expected = (["logging_send_audit_msgs(rollcall_enrollment_auth_t)"]
+                        if role == "server" else [])
+            self.assertEqual(re.findall(r"(?m)^\s*logging_\w*audit\w*\([^\n]+", active),
+                             expected)
+            self.assertNotRegex(active, r"\b(?:audit_control|audit_read|netlink_audit_socket)\b")
+
     def test_no_broad_peer_or_relabel_grants(self):
         for role in ("common", "client", "server"):
             lines = (POLICY / f"rollcall_{role}.te").read_text().splitlines()
