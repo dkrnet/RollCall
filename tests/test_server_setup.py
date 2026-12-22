@@ -45,6 +45,10 @@ class ServerSetupTests(unittest.TestCase):
                        "ipa-auditors": 202, "ipa-enrollers": 203, "ipa-local": 204}
         self.database = self.root / "var/lib/rollcall/existing-db"
         self.database.write_bytes(b"persistent repository")
+        self.defaults = self.root / setup.DEFAULTS_DIRECTORY.lstrip("/")
+        self.defaults.mkdir(parents=True, mode=0o700)
+        for file in (self.config, self.env, self.apache):
+            (self.defaults / file.name).write_bytes(file.read_bytes())
 
     def command(self, args, **kwargs):
         self.calls.append(args)
@@ -64,6 +68,8 @@ class ServerSetupTests(unittest.TestCase):
             status = 0 if self.active else 3
         if args[:2] == [setup.SYSTEMCTL, "start"]:
             self.active = True
+        if args[:2] == [setup.SYSTEMCTL, "stop"]:
+            self.active = False
         return subprocess.CompletedProcess(args, status, stdout=data, stderr=b"")
 
     def verify(self, *args, **kwargs):
@@ -78,6 +84,132 @@ class ServerSetupTests(unittest.TestCase):
         for file, data, mode in zip(self.tls, BUNDLE, (0o644, 0o600, 0o600)):
             file.write_bytes(data)
             file.chmod(mode)
+
+    def test_full_restart_preserves_configuration_and_database(self):
+        self.install_fixture()
+        with patch.object(setup, "validate_tls"):
+            self.invoke("--enable-api-enrollment")
+        before = {p: p.read_bytes() for p in (self.config, self.env, self.apache,
+                                             self.dropin, self.database, *self.tls)}
+        self.calls.clear()
+        setup.restart_server(root=self.root, command=self.command)
+        stop = [setup.SYSTEMCTL, "stop", *setup.SERVER_UNITS]
+        start = [setup.SYSTEMCTL, "start", setup.HTTPD]
+        self.assertLess(self.calls.index(stop), self.calls.index([setup.SYSTEMCTL, "stop", setup.AUTH_INSTANCES]))
+        self.assertLess(self.calls.index([setup.SYSTEMCTL, "stop", setup.AUTH_INSTANCES]), self.calls.index(start))
+        self.assertLess(self.calls.index([setup.SYSTEMCTL, "daemon-reload"]), self.calls.index(start))
+        self.assertIn(["/usr/sbin/rollcall-admin", "status", "--all", "--json"], self.calls)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertFalse(any(c[:2] in ([setup.SYSTEMCTL, "enable"], [setup.SYSTEMCTL, "disable"]) for c in self.calls))
+
+    def test_uninstall_resets_server_only_preserves_all_tls(self):
+        self.install_fixture()
+        test_pki = self.root / "etc/rollcall/server-setup-test-pki"
+        test_pki.mkdir(mode=0o700)
+        for name, data in zip(("cert.pem", "key.pem", "ca.pem"), BUNDLE):
+            (test_pki / name).write_bytes(data)
+            (test_pki / name).chmod(0o600)
+        with patch.object(setup, "validate_tls"):
+            self.invoke("--enable-api-enrollment", "--enable")
+        client = self.root / "etc/rollcall/client.conf"
+        client.write_text("retain client")
+        other = self.dropin.parent / "site.conf"
+        other.write_text("retain site override")
+        database = self.database.parent / setup.DATABASE_NAME
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            file = database.with_name(database.name + suffix)
+            file.write_bytes(b"database fixture")
+            file.chmod(0o600)
+        retained = {p: (p.stat().st_ino, p.stat().st_mode, p.read_bytes())
+                    for p in (*self.tls, *test_pki.iterdir(), client, other, self.database)}
+        self.calls.clear()
+        setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+        self.assertIn([setup.SYSTEMCTL, "stop", *setup.SERVER_UNITS], self.calls)
+        self.assertIn([setup.SYSTEMCTL, "stop", setup.AUTH_INSTANCES], self.calls)
+        self.assertIn([setup.SYSTEMCTL, "disable", *setup.SERVER_UNITS], self.calls)
+        self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "start"] for c in self.calls))
+        for p in (self.config, self.env, self.apache):
+            self.assertEqual(p.read_bytes(), (self.defaults / p.name).read_bytes())
+        self.assertFalse(self.dropin.exists())
+        self.assertFalse(any(database.with_name(database.name + suffix).exists()
+                             for suffix in ("", "-wal", "-shm", "-journal")))
+        self.assertEqual(retained, {p: (p.stat().st_ino, p.stat().st_mode, p.read_bytes())
+                                    for p in retained})
+        setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+
+    def test_uninstall_preserves_external_tls(self):
+        external = self.root / "site-tls"
+        external.mkdir(mode=0o700)
+        cert, key, ca = [external / name for name in ("cert", "key", "ca")]
+        for file, data in zip((cert, key, ca), BUNDLE):
+            file.write_bytes(data)
+            file.chmod(0o600)
+        with patch.object(setup, "validate_tls"):
+            self.invoke("--cert", str(cert), "--key", str(key), "--ca", str(ca))
+        before = [(file.stat().st_ino, file.stat().st_mode, file.read_bytes()) for file in (cert, key, ca)]
+        setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+        self.assertEqual(before, [(file.stat().st_ino, file.stat().st_mode, file.read_bytes()) for file in (cert, key, ca)])
+        self.assertNotIn(setup.CA_MARKER, self.apache.read_text())
+
+    def test_uninstall_refuses_unsafe_database_sidecar_before_removal(self):
+        database = self.database.parent / setup.DATABASE_NAME
+        database.write_bytes(b"database")
+        database.chmod(0o600)
+        target = self.root / "etc/rollcall/server.conf"
+        before = target.read_bytes()
+        self.env.write_text("ROLLCALL_AUDIENCE=https://repository.example:8443\n")
+        database.with_name(database.name + "-wal").symlink_to(target)
+        with self.assertRaises(setup.SetupError):
+            setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+        self.assertEqual(database.read_bytes(), b"database")
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_uninstall_refuses_to_delete_if_server_may_still_be_active(self):
+        self.env.write_text("ROLLCALL_AUDIENCE=https://repository.example:8443\n")
+        database = self.database.parent / setup.DATABASE_NAME
+        database.write_bytes(b"database")
+        database.chmod(0o600)
+        before = self.env.read_bytes()
+        def busy(args, **kwargs):
+            if args[:2] == [setup.SYSTEMCTL, "is-active"]:
+                return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+            return self.command(args, **kwargs)
+        with self.assertRaises(setup.SetupError):
+            setup.uninstall_server(root=self.root, command=busy, repository_uid=os.geteuid())
+        self.assertEqual(database.read_bytes(), b"database")
+        self.assertEqual(self.env.read_bytes(), before)
+        self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "disable"] for c in self.calls))
+
+    def test_uninstall_configured_custom_database_directory(self):
+        custom = self.root / "var/lib/custom-rollcall"
+        custom.mkdir(mode=0o700)
+        database = custom / setup.DATABASE_NAME
+        database.write_bytes(b"custom")
+        database.chmod(0o600)
+        default_db = self.database.parent / setup.DATABASE_NAME
+        default_db.write_bytes(b"unrelated default")
+        self.config.write_text(self.config.read_text().replace("/var/lib/rollcall", "/var/lib/custom-rollcall"))
+        setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+        self.assertFalse(database.exists())
+        self.assertEqual(default_db.read_bytes(), b"unrelated default")
+        setup.uninstall_server(root=self.root, command=self.command, repository_uid=os.geteuid())
+        self.assertEqual(default_db.read_bytes(), b"unrelated default")
+
+    def test_lifecycle_options_require_standalone_and_confirmation(self):
+        for args in (["--uninstall"], ["--restart", "--yes"],
+                     ["--uninstall", "--yes", "repository.example"],
+                     ["--restart", "--port", "8443"], ["--restart", "--uninstall"],
+                     ["--restart", "--enable"], ["--yes"]):
+            with self.assertRaises(SystemExit) as error:
+                setup.main(args)
+            self.assertEqual(error.exception.code, 2)
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup.os, "umask"), patch.object(setup, "restart_server") as restart, \
+                patch.object(setup, "uninstall_server") as uninstall:
+            self.assertEqual(setup.main(["--restart"]), 0)
+            restart.assert_called_once_with()
+            self.assertEqual(setup.main(["--uninstall", "--yes"]), 0)
+            uninstall.assert_called_once_with()
 
     def test_existing_certificates_and_repeat(self):
         self.install_fixture()
