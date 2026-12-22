@@ -136,7 +136,7 @@ Read-only user queries and login displays use transparent trusted OS identity at
 | Repository-local root | None for session administration | Implicit all-session read and session administration; enrollment and credential management require the same enrollment group as other users |
 | Reporter | Enrolled host credentials | Automated reports for its assigned host only |
 
-The central service checks repository-host NSS group membership and matching username/UID for elevated read access. Groups are configurable and privileges cumulative. Participating-host root receives no implicit network-wide elevation. Session administration, credential changes and conflict resolution use a protected repository-local interface; only routine password-authenticated enrollment may additionally use HTTPS. Direct SQLite mutation is never supported. Ordinary users need no repository OS account.
+The central service checks repository-host NSS group membership and matching username/UID for elevated read access. Groups are configurable and privileges cumulative. Local groups and centrally managed POSIX groups (for example, those from FreeIPA, Active Directory or LDAP exposed through SSSD) use the same NSS authorization interface; enrollment authenticates through the repository PAM stack. RollCall does not depend on a particular directory or SSSD itself. Participating-host root receives no implicit network-wide elevation. Session administration, credential changes and conflict resolution use a protected repository-local interface; only routine password-authenticated enrollment may additionally use HTTPS. Direct SQLite mutation is never supported. Ordinary users need no repository OS account.
 
 A compromised privileged enrolled host can falsely attest user identities for read-only queries, including an identity with all-session read authorization. It cannot use attestation to authorize human writes. Enroll only hosts trusted within this model.
 
@@ -194,13 +194,13 @@ One SPEC file, `packaging/rollcall.spec`, builds three RPMs:
 
 Build all three RPMs by default or explicitly with `rpmbuild -bb --with all packaging/rollcall.spec`; use `--with client` or `--with server` to build only that role and common. The inverse `--without server` and `--without client` options are also supported. Server-only builds do not require PAM development headers. See the [RPM build instructions](docs/rpm-deployment.md#select-the-rpms-to-build). Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
-After installing the matching server and common RPMs, initialize the repository with existing canonical NSS group names (local or FreeIPA/SSSD). For an isolated test with no existing TLS credentials:
+After installing the matching server and common RPMs, initialize the repository with existing canonical NSS group names (local or centrally managed). For an isolated test with no existing TLS credentials:
 
 ```bash
 sudo rollcall-server-setup repository.example --test-tls \
-  --admins-group ipa-rollcall-admins \
-  --auditors-group ipa-rollcall-auditors \
-  --enrollment-group ipa-rollcall-enrollment \
+  --admins-group site-rollcall-admins \
+  --auditors-group site-rollcall-auditors \
+  --enrollment-group site-rollcall-enrollment \
   --enable-api-enrollment
 ```
 

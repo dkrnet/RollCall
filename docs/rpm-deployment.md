@@ -162,14 +162,19 @@ Set authorization groups at initial setup, before the first service start:
 
 ```bash
 sudo rollcall-server-setup repository.example --test-tls \
-    --admins-group ipa-rollcall-admins \
-    --auditors-group ipa-rollcall-auditors \
-    --enrollment-group ipa-rollcall-enrollment \
+    --admins-group site-rollcall-admins \
+    --auditors-group site-rollcall-auditors \
+    --enrollment-group site-rollcall-enrollment \
     --enable-api-enrollment
 ```
 
 Use canonical group names returned by `getent group GROUP`; both local and
-FreeIPA/SSSD groups work. All options are optional: defaults are rollcall_admins,
+centrally managed POSIX groups use the same NSS lookup. FreeIPA, Active
+Directory and LDAP are examples of identity providers that can expose such
+groups through SSSD. SSSD is a client-side identity and authentication
+service, not a separate kind of group. RollCall has no direct dependency
+on a particular identity provider or on SSSD. All group options are optional:
+defaults are rollcall_admins,
 rollcall_auditors, rollcall_enrollment, and rollcall_local (or previously saved
 settings). `--local-group GROUP` selects an optional additional socket-access
 group (not an authorization role by itself). Setup validates NSS names and
@@ -177,7 +182,7 @@ reverse GID lookups, preserves other config values, and configures the
 root-owned admin socket with ACLs for all three role groups. Members do not
 also need to join rollcall_local. The setup-managed systemd drop-in applies
 the ACL at every socket startup, using resolved numeric GIDs to avoid a boot
-dependency on FreeIPA. No manual daemon restart or reboot is needed after
+dependency on directory-service availability. No manual daemon restart or reboot is needed after
 initial setup; `systemctl daemon-reload` is done before startup. Check the
 actual socket ACL using `getfacl -n /run/rollcall/admin.sock`.
 If changing an existing running site's role names or GIDs, stop the RollCall
@@ -218,7 +223,7 @@ For manual deployment without the setup-managed drop-in, configure an
 appropriate local socket access group separately, and ensure all local
 administrative users belong to it. Never grant the proxy account local
 administrative socket access. The central service checks role membership
-independently on every request, including for FreeIPA/SSSD identities.
+independently on every request, including for centrally managed identities exposed through NSS.
 Enrollment requires the configured enrollment group, including root.
 Use a fresh login if the user's OS supplementary group membership changed;
 membership already present in the current login is sufficient.
@@ -253,7 +258,9 @@ sudo systemctl status rollcall-enrollment-auth.socket
 Add the enrollment account to the configured repository NSS enrollment group
 (default `rollcall_enrollment`). Root has no implicit enrollment privilege.
 For a local account, e.g. `sudo usermod -aG rollcall_enrollment enrollment-admin`.
-FreeIPA/SSSD accounts use their normal centrally managed group membership.
+Centrally managed accounts use their normal directory group membership. The
+repository NSS and PAM configuration must resolve the account and permit
+its password authentication and account access.
 The dedicated PAM service `/etc/pam.d/rollcall-enrollment` includes the site's
 system-auth authentication and account rules; single-password authentication
 only, not MFA/challenge-response or expired-password changes. No SSH session,
@@ -459,7 +466,7 @@ for PAM, service, policy and package lifecycle tests.
    RT-SETUP-GROUP-001, RT-PAM-003/004, RT-PKG-001).**
    - [ ] Exercise separate role installations and combined installation on
      each release. Check initial inactivity, no enrollment or added PAM
-     lines before explicit setup. Configure distinct existing local/FreeIPA
+     lines before explicit setup. Configure distinct existing local and centrally managed
      role groups and enable REST enrollment before first startup; verify
      existing members can connect without rollcall_local membership or
      restart, unauthorized accounts cannot, and ACLs persist on recreation.

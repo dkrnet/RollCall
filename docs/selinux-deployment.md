@@ -35,7 +35,7 @@ and the helper validates the repository UID; the repository verifies the root
 listener. The helper performs only password/account checks, uses a separate
 labeled libffi tmpfs type, and has no direct database or admin socket access.
 Only the repository domain is permitted to connect to its socket. The
-enrollment helper policy, actual PAM/FreeIPA behavior, lockout handling,
+enrollment helper policy, actual PAM behavior for local and centrally managed accounts, lockout handling,
 socket activation labels and admin socket ACLs remain new enforcing-target gates.
 
 The client uses named transitions for each recreated Unix socket and its lock
@@ -192,7 +192,7 @@ not claim all site policies will permit the code.
 - Verify non-privileged users cannot connect to the private PAM paths, cannot
   write the public socket path or key files, and cannot access persisted data.
   Exercise the existing forged-identity and unauthorized query/report cases.
-- Confirm HTTPS REST enrollment with existing host-key and dedicated-key selection under enforcement, TLS validation, local and FreeIPA PAM/account checks, root group checks, helper isolation, exact re-enrollment, CA and UUID persistence, and NSS role-group socket ACLs after startup and recreation.
+- Confirm HTTPS REST enrollment with existing host-key and dedicated-key selection under enforcement, TLS validation, local and centrally managed PAM/account checks, root group checks, helper isolation, exact re-enrollment, CA and UUID persistence, and NSS role-group socket ACLs after startup and recreation.
 - Verify repository port selection, fapolicyd trust with enforcement and
   actual login helper imports, upgrade, uninstall (one role vs both),
   unrelated Apache coexistence and backup/rollback.
