@@ -23,7 +23,7 @@ from rollcall.common.cli_output import render_view
 from rollcall.common.cli import protected_local_call
 from rollcall.common.auth_protocol import AuthenticationError
 from rollcall.common.local_identity import PeerCredentials
-from rollcall.common.models import AttestedQuery, HostAttributes, Position, QuerySpec, Report, SessionObservation
+from rollcall.common.models import MAX_AGE_SECONDS, AttestedQuery, HostAttributes, Position, QuerySpec, Report, SessionObservation
 from rollcall.server import admin_cli
 from rollcall.server.api import API
 from rollcall.server.authentication import CentralAuthority
@@ -102,6 +102,83 @@ class CLIViewTests(unittest.TestCase):
         self.assertEqual(zero["hosts"],[])
         self.assertEqual(zero["sessions"],[])
         self.assertEqual(zero["coverage"],"limited")
+
+    def test_minimum_age_boundary_scope_counts_and_freshness(self):
+        # Inclusive cutoff, one microsecond younger, unknown/invalid start,
+        # a different owner, and a closing session; all initially recent.
+        now = self.now
+        starts = (("1", "dave", 1000, now - 5_000_000),
+                  ("2", "other", 1005, now - 7_000_000),
+                  ("3", "dave", 1000, now - 4_999_999),
+                  ("4", "dave", 1000, None),
+                  ("5", "dave", 1000, now + 1),
+                  ("6", "dave", 1000, -1))
+        rows = tuple(SessionObservation(sid, name, uid, now, now, started_us=start,
+                                        os_state="closing" if sid == "1" else "active")
+                     for sid, name, uid, start in starts)
+        ident = self.a[0]
+        report = Report(ident.host_id, ident.boot_id, Position(1, 2), "inventory", rows, True)
+        wire.result_of(self.signed(self.a, "report", wire.normalized(report), report.digest(), "/v1/reports"))
+        def ids(result):
+            return {row["session"]["key"]["session_id"] for row in result["sessions"]}
+        q = QuerySpec(view="list", min_age_seconds=5)
+        own = wire.result_of(self.query(UserIdentity("dave", 1000), q))
+        self.assertEqual(ids(own), {"1"})
+        self.assertEqual(own["hosts"][0]["matched_sessions"], 1)
+        self.assertEqual(own["sessions"][0]["session"]["os_state"], "closing")
+        self.assertEqual(own["coverage"], "limited")
+        self.assertEqual(self.query(UserIdentity("dave", 1000), replace(q, all_sessions=True))["status"], 403)
+        self.assertEqual(self.query(UserIdentity("enroller", 1002), replace(q, all_sessions=True))["status"], 403)
+        self.assertEqual(ids(wire.result_of(self.query(UserIdentity("enroller", 1002), q))), set())
+        self.assertEqual(ids(wire.result_of(self.query(UserIdentity("dave", 1000),
+                                                       replace(q, min_age_seconds=0)))), {"1", "3"})
+        self.assertEqual(ids(wire.result_of(self.query(UserIdentity("dave", 1000),
+                                                       replace(q, min_age_seconds=None)))), {"1", "3", "4", "5", "6"})
+        for name, uid in (("admin", 1001), ("auditor", 1003), ("both", 1004)):
+            all_query = replace(q, all_sessions=True)
+            result = wire.result_of(self.query(UserIdentity(name, uid), all_query))
+            self.assertEqual(ids(result), {"1", "2"})
+            self.assertEqual(result["coverage"], "limited")
+            self.assertEqual(sum(h["matched_sessions"] for h in result["hosts"]), 2)
+            self.assertEqual(len(result["hosts"]), 3)
+            combined = replace(all_query, host_name="shared", username="dave", uid=1000)
+            self.assertEqual(ids(wire.result_of(self.query(UserIdentity(name, uid), combined))), {"1"})
+        def local_call(path, operation, body, **_):
+            return wire.result_of(self.api.local(0, {"version": 1, "operation": operation, "body": body}))
+        out = io.StringIO()
+        self.assertEqual(admin_cli.main(["list", "--all", "--min-age", "5s", "--json"], call=local_call, out=out), 0)
+        self.assertEqual(ids(json.loads(out.getvalue())["result"]), {"1", "2"})
+        def client_call(path, operation, body, **_):
+            return wire.result_of(self.query(UserIdentity("dave", 1000), wire.query(body)))
+        for options in ([], ["--verbose"]):
+            out = io.StringIO()
+            self.assertEqual(cli.main(["list", "--min-age", "5s"] + options,
+                                      call=client_call, out=out), 0)
+            self.assertIn("dave", out.getvalue())
+            self.assertNotIn("other", out.getvalue())
+            if options:
+                self.assertIn("closing", out.getvalue())
+        self.now += 181_000_000
+        old = wire.result_of(self.query(UserIdentity("dave", 1000), replace(q, min_age_seconds=180)))
+        self.assertEqual(ids(old), {"1", "3"})  # future-at-verification excluded even later
+        self.assertTrue(all(item["freshness"] == "unverified" for item in old["sessions"]))
+        empty = wire.result_of(self.query(UserIdentity("dave", 1000), replace(q, min_age_seconds=MAX_AGE_SECONDS)))
+        self.assertEqual(empty["sessions"], [])
+        self.assertEqual(empty["hosts"], [])
+        self.assertEqual(ids(wire.result_of(self.query(UserIdentity("dave", 1000),
+                                                       replace(q, min_age_seconds=None)))), {"1", "3", "4", "5", "6"})
+
+    def test_age_filter_before_result_limit_and_signed_binding(self):
+        query = AttestedQuery(UserIdentity("dave", 1000), QuerySpec(view="list", min_age_seconds=5))
+        tampered = wire.normalized(AttestedQuery(query.identity, replace(query.query, min_age_seconds=0)))
+        self.assertEqual(self.signed(self.a, "read", tampered, query.digest(), "/v1/queries")["status"], 403)
+        previous = wire.normalized(AttestedQuery(query.identity, QuerySpec(view="list")))
+        self.assertNotIn("min_age_seconds", previous["query"])
+        self.assertEqual(wire.attested_query(previous).digest(), payload_digest(previous))
+        # Existing rows have unknown starts and must be filtered before the bound.
+        with patch("rollcall.server.authorization.MAX_SESSIONS", 0):
+            empty = wire.result_of(self.query(query.identity, query.query))
+            self.assertEqual(empty["sessions"], [])
 
     def test_pam_notice_uses_real_signed_own_scope(self):
         def call(**kwargs):
@@ -252,6 +329,30 @@ class CLIInvocationTests(unittest.TestCase):
         self.assertNotIn("identity",args[2])
         self.assertEqual(call.call_args.kwargs["listener_uid"],0)
 
+    def test_minimum_age_parser_both_commands(self):
+        for main in (cli.main, admin_cli.main):
+            for value, seconds in (("0", 0), ("30", 30), ("30s", 30), ("30m", 1800),
+                                   ("8h", 28800), ("7d", 604800), ("2w", 1209600),
+                                   (str(MAX_AGE_SECONDS), MAX_AGE_SECONDS)):
+                call = Mock(side_effect=wire.RemoteError(503))
+                self.assertEqual(main(["list", "--min-age", value, "--json"], call=call, out=io.StringIO()), 4)
+                self.assertEqual(call.call_args.args[2]["min_age_seconds"], seconds)
+            for args in (["list", "--min-age", value] for value in
+                         ("-1", "1.5h", "NaN", "1x", "1h30m", "", "9"*80, str(MAX_AGE_SECONDS+1))):
+                call = Mock()
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                    main(args, call=call)
+                self.assertEqual(exc.exception.code, 2)
+                call.assert_not_called()
+            for command in ("hosts", "status"):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main([command, "--min-age", "5s"], call=Mock())
+        for value in (-1, True, 1.5, "5", MAX_AGE_SECONDS+1):
+            with self.assertRaises(AuthenticationError):
+                wire.query(dict(wire.normalized(QuerySpec(view="list")), min_age_seconds=value))
+        with self.assertRaises(AuthenticationError):
+            wire.query(dict(wire.normalized(QuerySpec(view="status")), min_age_seconds=5))
+
     def test_admin_confirmation_and_uncertain_outcome(self):
         host=fresh_id()
         base=["remove","--host",host,"--all-host","--reason","fixture","--json"]
@@ -356,13 +457,14 @@ class QueryHelperTests(unittest.TestCase):
     def test_kernel_peer_and_explicit_filter_not_identity(self):
         resolve=Mock(side_effect=lambda user,deadline:UserIdentity("fixture",user))
         call=Mock(return_value={"sessions":[]})
-        q=wire.normalized(QuerySpec(uid=1234,username="someone",view="list"))
+        q=wire.normalized(QuerySpec(uid=1234,username="someone",view="list",min_age_seconds=1800))
         response=self.exchange({"version":1,"operation":"query","body":q},call,resolve)
         self.assertEqual(response["status"],200)
         self.assertEqual(resolve.call_args.args[0],os.getuid())
         attested=wire.attested_query(call.call_args.kwargs["body"])
         self.assertEqual(attested.identity.uid,os.getuid())
         self.assertEqual(attested.query.uid,1234)
+        self.assertEqual(attested.query.min_age_seconds,1800)
         self.assertEqual(call.call_args.kwargs["purpose"],"read")
         self.assertLessEqual(call.call_args.kwargs["timeout"],2)
 

@@ -81,15 +81,18 @@ repository-local protected admin socket, not to HTTPS.
 rollcall list
 rollcall list --host workstation --verbose
 rollcall list --all --user dave --uid 1000 --json
+rollcall list --min-age 8h
+rollcall list --all --min-age 7d --json
 rollcall hosts --all --verbose
 rollcall status --all
 # On the repository host only (using an authorized local identity):
 rollcall-admin hosts --all --json
+rollcall-admin list --all --min-age 24h
 rollcall-admin enrollment-status --host HOST_UUID --json
 ```
 
 Own sessions are the default. All-session reads and writes are authorized
-centrally. Host filtering accepts exact UUID, hostname or FQDN; only UUIDs
+centrally. Both list commands support `--min-age AGE` (whole seconds or an integer with suffix `s`, `m`, `h`, `d`, `w`); only sessions at least that old since their known start, as of the repository clock, match. Unknown/invalid start times do not match; stale and closing sessions remain eligible and retain their freshness/state. Combine the filter with other list filters and any output format; it never removes or modifies sessions. Host filtering accepts exact UUID, hostname or FQDN; only UUIDs
 are accepted for mutations. The status distinguishes recent, stale, unknown,
 incomplete, held and disabled hosts; zero known sessions on an unreported
 host is not verified empty. JSON contains authorized actual values, not the
@@ -145,7 +148,7 @@ A compromised privileged enrolled host can falsely attest user identities for re
 The OS determines whether a session exists. Each known record identifies the host, boot, session, owner, start time, service/type, remote origin, terminal/display, last-known OS state, idle information, state observation time and last verification where available. Unknown values remain unknown. Closing sessions remain visible; idle and verification freshness are separate from OS state.
 
 - Login: concise terminal or graphical notification after authentication/authorization, excluding the current login only when reliably identified. The default end-to-end PAM display deadline is two seconds; GUI dialogs are nonmodal by default and modality is configurable. Neither notification nor reporting prevents normal login/logout; logout never waits for the network.
-- Query: `rollcall list` (own by default), authorized `--all`, combinable `--user`, `--uid`, `--host`, plus `--verbose`, `--json`, `rollcall hosts`, `rollcall status`, help/version. Exact output and exit-code contracts remain to be designed.
+- Query: `rollcall list` (own by default), authorized `--all`, combinable `--user`, `--uid`, `--host`, `--min-age`, plus `--verbose`, `--json`, `rollcall hosts`, `rollcall status`, help/version. Exact output and exit-code contracts remain to be designed.
 - Administration: repository-local `rollcall-admin` for authorized session removal and independent host-management operations. Bulk removal requires explicit confirmation and all overrides require a reason and audit trail.
 
 ## Live testing — local session discovery

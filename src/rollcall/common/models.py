@@ -211,6 +211,9 @@ class HostAttributes:
         return payload_digest(fields)
 
 
+MAX_AGE_SECONDS = (2**63 - 1) // 1_000_000
+
+
 @dataclass(frozen=True)
 class QuerySpec:
     all_sessions: bool = False
@@ -219,12 +222,17 @@ class QuerySpec:
     uid: Optional[int] = None
     view: str = "sessions"
     host_name: Optional[str] = None
+    min_age_seconds: Optional[int] = None
 
     def __post_init__(self):
         if type(self.all_sessions) is not bool:
             raise AuthenticationError("Invalid query scope")
         if self.view not in ("sessions", "list", "hosts", "status"):
             raise AuthenticationError("Invalid query view")
+        if self.min_age_seconds is not None:
+            if (self.view != "list" or type(self.min_age_seconds) is not int
+                    or not 0 <= self.min_age_seconds <= MAX_AGE_SECONDS):
+                raise AuthenticationError("Invalid minimum session age")
         if self.host_name is not None:
             identifier(self.host_name, maximum=256)
             if self.host_id is not None:
@@ -235,6 +243,13 @@ class QuerySpec:
             identifier(self.username, maximum=256)
         if self.uid is not None:
             uid(self.uid)
+
+    def wire_fields(self):
+        data = asdict(self)
+        # Preserve the exact pre-filter v1 shape when no minimum is requested.
+        if self.min_age_seconds is None:
+            data.pop("min_age_seconds")
+        return data
 
 
 @dataclass(frozen=True)
@@ -248,6 +263,7 @@ class AttestedQuery:
 
     def digest(self):
         data = asdict(self)
+        data["query"] = self.query.wire_fields()
         # Retain the Phase 4/5 digest for legacy session-only requests.
         if self.query.view == "sessions" and self.query.host_name is None:
             data["query"].pop("view")

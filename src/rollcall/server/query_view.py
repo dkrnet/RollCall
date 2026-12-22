@@ -36,7 +36,7 @@ def _host_status(tx, host, now, threshold, count):
 
 
 def authorized_view(tx, permissions, query, *, now, stale_seconds):
-    records = authorized_sessions(tx, permissions, query)
+    records = authorized_sessions(tx, permissions, query, now=now)
     if query.view == "sessions":  # legacy response contract
         return records
     threshold = min(2**63 - 1, stale_seconds * 1_000_000)
@@ -56,7 +56,7 @@ def authorized_view(tx, permissions, query, *, now, stale_seconds):
         row = _host_status(tx, host, now, threshold, counts[host.host_id])
         projected.append(row)
         statuses[host.host_id] = row
-    filtered = query.username is not None or query.uid is not None
+    filtered = query.username is not None or query.uid is not None or query.min_age_seconds is not None
     if scope != "all_enrolled" or filtered:
         coverage = "limited"
     elif projected and all(row["status"] == "recent" for row in projected):

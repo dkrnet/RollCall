@@ -37,8 +37,9 @@ is automatically retried after an uncertain response.
 
 ## Syntax and output
 
-* rollcall list [--all] [--user NAME] [--uid UID] [--host UUID-or-exact-name]
+* rollcall list [--all] [--user NAME] [--uid UID] [--host UUID-or-exact-name] [--min-age AGE]
   [--verbose] [--json] (default command: list)
+* Both list commands accept --min-age AGE (nonnegative whole seconds by default, or integer followed by s/m/h/d/w, e.g. 30m, 8h, 7d). This is inclusive elapsed age from the known OS start time as of the repository query timestamp, not idle or freshness age. Unknown, future, negative or post-verification start times never match; zero matches all valid known starts. Closing/stale sessions remain eligible with the existing state/freshness. Combine with other filters, --json and --verbose for all authorized read roles; never grants all-read, modifies records or affects login notices.
 * rollcall hosts|status [--all] [--host UUID-or-exact-name] [--verbose] [--json]
 * rollcall enrollment-info (root-only; outputs local derivative/boot and
   available attributes, never raw machine ID or private key). This is intended
@@ -74,8 +75,7 @@ is automatically retried after an uncertain response.
 ## Central projection and coverage
 
 Extend existing signed QuerySpec with an optional view (list/hosts/status)
-and exact host_name; legacy four-field session-only queries and their digest
-remain accepted. Both additions are bound to the signed read digest.
+and exact host_name, plus optional list-only min_age_seconds. Legacy four-field session-only and six-field view queries and their digests remain accepted; omit min_age_seconds when unset. All active filters are bound to the signed read digest.
 Existing legacy response stays sessions-only. Extended response contains
 as_of_us (repository clock), scope, coverage, hosts and sessions (list only).
 Central role checks and exact username/UID scope precede filters. Only
@@ -83,7 +83,7 @@ all-read-authorized --all queries may disclose every enrolled host, including
 zero-session, disabled, unreported or stale hosts; own queries expose host
 details only for hosts with matching own sessions, never unrelated hosts or
 other users' counts. Own coverage is explicitly limited, even when empty.
-Host counts are matched authorized sessions, not necessarily total sessions.
+Host counts are matched authorized sessions, not necessarily total sessions. Minimum age applies an inclusive parameterized SQL start cutoff using the same as_of_us as the projection, after authorization and before result/body bounds. Counts and limited coverage reflect the filter. New age-filter requests require updated CLI, helper and repository; unfiltered requests keep the existing wire shape.
 
 For current-boot reporting, show latest accepted report and complete inventory
 receipt. A host is disabled, held, unknown (no current report), incomplete

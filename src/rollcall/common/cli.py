@@ -2,6 +2,7 @@
 """Shared parser and bounded Unix client for ordinary and repository-local CLIs."""
 import argparse
 import math
+import re
 import stat
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, identifier, uid, uuid_id
 from rollcall.common.cli_output import error_result, json_result, render_view, validate_view
 from rollcall.common.ipc import local_call
-from rollcall.common.models import QuerySpec
+from rollcall.common.models import MAX_AGE_SECONDS, QuerySpec
 
 
 def positive_timeout(value):
@@ -29,6 +30,16 @@ def numeric_uid(value):
         return uid(int(value))
     except (ValueError, AuthenticationError):
         raise argparse.ArgumentTypeError("invalid numeric UID") from None
+
+
+def minimum_age(value):
+    match = re.fullmatch(r"([0-9]{1,13})([smhdw]?)", value)
+    if match:
+        amount, unit = match.groups()
+        seconds = int(amount) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[unit]
+        if seconds <= MAX_AGE_SECONDS:
+            return seconds
+    raise argparse.ArgumentTypeError("minimum age must be nonnegative whole seconds or an integer with s/m/h/d/w suffix, within range")
 
 
 def host_uuid(value):
@@ -59,6 +70,8 @@ def parser_for(prog, default_socket):
         if name == "list":
             command.add_argument("--user", help="filter exact username (does not grant access)")
             command.add_argument("--uid", type=numeric_uid, help="filter numeric UID")
+            command.add_argument("--min-age", type=minimum_age, metavar="AGE",
+                                 help="minimum session age inclusive (seconds or e.g. 30m, 8h, 7d, 2w)")
         command.add_argument("--verbose", action="store_true")
         command.add_argument("--json", action="store_true", dest="as_json")
     return parser, sub
@@ -73,7 +86,7 @@ def query_from_args(args):
             host_name = identifier(args.host, maximum=256)
     return QuerySpec(all_sessions=getattr(args,"all",False), host_id=host_id, host_name=host_name,
                      username=getattr(args,"user",None), uid=getattr(args,"uid",None),
-                     view=args.command or "list")
+                     view=args.command or "list", min_age_seconds=getattr(args,"min_age",None))
 
 
 def protected_local_call(path, operation, body, *, listener_uid, timeout):
