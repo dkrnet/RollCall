@@ -410,7 +410,7 @@ numbers. No RollCall diagnostic includes passwords, usernames, host details,
 public keys or raw request content. The configured server log level must
 allow warnings. Existing PAM modules may also produce their own site logs.
 
-Root-only state in /etc/rollcall/client-setup/ survives erase. Exact retries
+Root-only state in /etc/rollcall/client-setup/ survives ordinary RPM erase unless explicit client uninstall is run first. Exact retries
 after lost acknowledgements recover the assigned UUID without another mutation.
 Changed origin, key or CA requires manual recovery. Already configured clients
 continue reporting and do not need reenrollment. Setup restarts the reporter
@@ -446,7 +446,7 @@ content require manual review, not automatic overwrite. Other site edits
 remain intact. Test a fresh login; a user's .hushlogin can suppress terminal
 output. Activation does not enable reporter startup at boot.
 
-Before uninstalling, or to disable login notices without removing the client:
+To disable login notices without removing the client:
 
 ```bash
 sudo rollcall-setup --disable-pam
@@ -458,6 +458,49 @@ a repository hostname in standalone mode. If interrupted, resolve any
 reported conflict and repeat the command. Do not remove the PAM RPM while it
 is still referenced by a manually customized stack. Manual setup remains
 possible using the samples in `/usr/share/doc/rollcall/pam`.
+
+#### Restart or uninstall the configured client
+
+```bash
+sudo rollcall-setup --restart
+```
+
+This restarts the reporter and its in-process listeners, reloads systemd unit
+definitions and checks service activity. It preserves client configuration,
+enrollment, pinned CA, keys, PAM integration and boot enablement. No repository
+hostname or enrollment credentials are needed.
+
+For an explicit local client reset, back up any required RollCall enrollment
+credentials first, then run:
+
+```bash
+sudo rollcall-setup --uninstall --yes
+```
+
+This root-only operation requires explicit confirmation. It first deactivates
+only the recognized RollCall PAM lines and hooks, refusing modified or
+unrelated entries. It stops the reporter, verifies it is inactive, disables
+boot startup, restores the client configuration from the matching RPM's
+pristine defaults, and deletes the exact local setup artifacts
+`state.json`, `ca.pem`, `host-key` and `host-key.pub` under
+`/etc/rollcall/client-setup/`, if present. The setup lock and PAM backups
+remain for safe retries and recovery. No other file in that directory is
+deleted. System CA trust, separately managed CA/key files, SSH host keys,
+password files, all RPMs, firewall rules, any co-installed server and its
+database remain unchanged.
+
+Uninstall does not send any network request, revoke a credential, remove a
+repository host record or terminate sessions. A clean re-enrollment with
+the same SSH host key and machine identity can recover its prior active
+binding. If the client previously used its now-deleted dedicated key, a
+changed signing key requires explicit authorized repository credential
+recovery (verify the new public key and use local `rollcall-admin rotate`
+as appropriate). For a retired host, perform any desired authorized
+repository-side disable/revocation and session cleanup separately.
+Run before erasing client RPMs. Both lifecycle options are standalone;
+do not combine them with enrollment or PAM options. If interrupted or
+refused, inspect the failure and rerun; PAM may already be disabled or the
+reporter stopped. Preserve an independent root recovery session.
 
 Owner reported successful basic RPM repository and reporter operation across
 RHEL 8/9 server/client combinations; FreeIPA-managed group access worked on the
@@ -481,8 +524,8 @@ backup and package/config set together if rollback is needed.
 
 Upgrade the matching package set in one transaction. Inspect .rpmnew and
 .rpmsave files rather than overwrite site settings; explicitly restart the
-updated services after the transaction. No automatic unenrollment occurs
-on uninstall. Do not remove the existing server database for client
+updated services after the transaction. No automatic repository-side unenrollment occurs
+on RPM erase or explicit client uninstall. Do not remove the existing server database for client
 reinstallation testing.
 
 ## Phase 10c acceptance checklist
