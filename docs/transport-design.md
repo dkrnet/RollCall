@@ -249,5 +249,5 @@ command/interface. PAM returns canonical username/UID, which the central authori
 independently checks via NSS for enrollment membership. No caller-supplied groups,
 UID or duplicate confirmation. 403 denies authentication/authorization/conflicts,
 429 indicates bounded authentication capacity, and other errors use existing
-envelopes. Exact authorized repeats return the same UUID without mutation.
+envelopes. The repository journal records fixed, per-category rate-limited denial reasons; the root PAM helper journal records canonical NSS, PAM authentication/account and identity-change stages. No diagnostic includes request values, credentials or raw exception text. Exact authorized repeats return the same UUID without mutation.
 Password is only sent after verified TLS and never stored or logged by RollCall. Client input options (interactive prompt, stdin, protected password file or explicit command-line password) do not alter the wire schema or repository authentication; see [RPM deployment](rpm-deployment.md#client-and-pam). The endpoint is disabled by default ([authorization] api_enrollment); server setup can enable it via --enable-api-enrollment. One active authentication and five attempts per minute globally, with bounded deadlines; no other privileged route or duplicate override.
