@@ -115,7 +115,7 @@ installing rollcall-common and rollcall-server. For an isolated test with
 no existing TLS credentials:
 
 ```bash
-sudo rollcall-server-setup repository.example --test-tls
+sudo rollcall-server-setup repository.example --generate-test-tls
 ```
 
 Use the actual repository DNS name. The default HTTPS port is 8443; use
@@ -232,7 +232,7 @@ or a hostname.
 Set authorization groups at initial setup, before the first service start:
 
 ```bash
-sudo rollcall-server-setup repository.example --test-tls \
+sudo rollcall-server-setup repository.example --generate-test-tls \
     --admins-group site-rollcall-admins \
     --auditors-group site-rollcall-auditors \
     --enrollment-group site-rollcall-enrollment \
