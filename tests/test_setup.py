@@ -64,7 +64,7 @@ class SetupTests(unittest.TestCase):
         self.config.write_text("[client]\n[login]\ndialog_modal = true\n")
         self.config.chmod(0o600)
         self.args = argparse.Namespace(repository="repo.example", port=8443, user="admin",
-                                      password_stdin=False, ca_file=None, ca_sha256=None)
+                                      password=None, password_stdin=False, ca_file=None, ca_sha256=None)
         self.state = self.config.parent / "client-setup"
         for target, values in (
                 ("rollcall.client.host_identity.local_identifiers", {"return_value": (HOST, DERIVATIVE)}),
@@ -77,6 +77,57 @@ class SetupTests(unittest.TestCase):
             mocked = patch(target, **values)
             setattr(self, target.split(".")[-1], mocked.start())
             self.addCleanup(mocked.stop)
+
+    def test_enrollment_credential_sources(self):
+        # RT-ENROLL-003: all input modes produce the same credentials without echo.
+        fixture = " fixture password "
+        with patch("builtins.input", return_value="account") as username, \
+                patch.object(setup.getpass, "getpass", return_value=fixture) as prompt:
+            args = argparse.Namespace(user=None, password=None, password_stdin=False)
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            args.user = "account"
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            username.assert_called_once()
+            self.assertEqual(prompt.call_count, 2)
+            prompt.reset_mock()
+            args.password = fixture
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            args.password = None
+            args.password_stdin = True
+            with patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(fixture.encode() + b"\n"))):
+                self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            prompt.assert_not_called()
+
+    def test_invalid_password_and_conflicting_options(self):
+        for secret in ("", "x" * 1025, "x\x00y"):
+            with self.assertRaises(setup.SetupError):
+                setup.enrollment_credentials(argparse.Namespace(
+                    user="account", password=secret, password_stdin=False))
+        for argv in (
+                ["repo.example", "--password", "fixture-secret"],
+                ["repo.example", "--password-stdin"],
+                ["repo.example", "--user", "account", "--password", "fixture-secret", "--password-stdin"],
+                ["--enable-pam", "--user", "account", "--password", "fixture-secret"],
+                ["repo.example", "--user", "account", "--password", "fixture-secret", "extra-fixture-secret"]):
+            output = io.StringIO()
+            with patch.object(setup.os, "geteuid", return_value=0), \
+                    patch.object(setup, "configure") as configure, redirect_stderr(output):
+                with self.assertRaises(SystemExit) as exc:
+                    setup.main(argv)
+                self.assertEqual(exc.exception.code, 2)
+                configure.assert_not_called()
+            self.assertNotIn("fixture-secret", output.getvalue())
+
+    def test_explicit_password_warning_and_no_echo(self):
+        output = io.StringIO()
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "configure", return_value=HOST) as configure, \
+                redirect_stderr(output), redirect_stdout(output):
+            self.assertEqual(setup.main(["repo.example", "--user", "account",
+                                         "--password", "fixture-secret"]), 0)
+        self.assertEqual(configure.call_args.args[0].password, "fixture-secret")
+        self.assertIn("Warning:", output.getvalue())
+        self.assertNotIn("fixture-secret", output.getvalue())
 
     def test_confirmed_resume_preserves_config_and_no_second_enrollment(self):
         self.assertEqual(setup.configure(self.args, self.config), HOST)
