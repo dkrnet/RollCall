@@ -101,7 +101,7 @@ class Authorizer:
                            admin, self.config.enrollment_group in groups, identity.username, peer_uid)
 
 
-def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, query: QuerySpec):
+def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, query: QuerySpec, *, now):
     """Enforce scope centrally, before applying caller filters."""
     if type(query) is not QuerySpec:
         raise AuthenticationError("Invalid query")
@@ -113,10 +113,12 @@ def authorized_sessions(tx: RepositoryTransaction, permissions: Permissions, que
         if permissions.owner is None:
             raise AuthenticationError("Canonical own-session identity is unavailable")
         owner = (permissions.owner.username, permissions.owner.uid)
+    cutoff = None if query.min_age_seconds is None else now - query.min_age_seconds * 1_000_000
     result = []
     size = 1024  # success envelope and list delimiters
     for record in tx.sessions(host_id=query.host_id, owner=owner,
-                              username=query.username, numeric_uid=query.uid, host_name=query.host_name):
+                              username=query.username, numeric_uid=query.uid, host_name=query.host_name,
+                              started_at_or_before_us=cutoff):
         size += len(encode(asdict(record))) + 1
         if len(result) >= MAX_SESSIONS or size > MAX_BODY:
             raise LimitExceeded("Query result exceeds wire limits; narrow filters")
