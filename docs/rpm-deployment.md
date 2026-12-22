@@ -122,16 +122,39 @@ Use the actual repository DNS name. The default HTTPS port is 8443; use
 `--port PORT` for a site-approved SELinux HTTP port. The command resolves
 the name to a single non-loopback IPv4 listener; if DNS has multiple IPv4
 addresses specify the intended local address with `--listen-address IP`.
-IPv6-only, custom TLS paths and custom endpoint maintenance use the manual
-procedure below.
+IPv6-only and custom endpoint maintenance use the manual procedure below.
 
 For a site-signed certificate, first place the three files at the standard
 paths below, then run `sudo rollcall-server-setup repository.example`.
-Alternatively supply all three existing root-owned regular files with
-`--cert PATH --key PATH --ca PATH`; private keys must be root-only and
-unencrypted for unattended Apache startup. The certificate must have a
-matching DNS SAN, valid chain and matching private key. The command
-publishes only the public CA bundle for client enrollment. Test TLS is
+Alternatively supply all three existing site-managed TLS paths:
+
+```bash
+sudo rollcall-server-setup repository.example \
+  --cert /etc/pki/tls/certs/repository.crt \
+  --key /etc/pki/tls/private/repository.key \
+  --ca /etc/pki/tls/certs/ca-bundle.crt \
+  --enable-api-enrollment
+```
+
+Use absolute paths without whitespace or Apache metacharacters, with root-owned,
+protected directories and regular files (protected file symlinks, including the
+standard RHEL CA bundle link, are supported). Private keys must be root-only and
+unencrypted for unattended Apache startup. The certificate must have a matching
+DNS SAN, valid chain and matching private key. Apache references the supplied
+certificate and key paths directly, and setup records the supplied CA path
+for verified HTTPS startup and subsequent setup retries. RollCall does not
+install persistent copies, change ownership/mode/SELinux labels, or erase
+these external files on RPM uninstall. The administrator must provide suitable
+Apache-readable SELinux labels and manage renewal, including the certificate
+chain. After certmonger renews a certificate, arrange for its post-save hook
+to reload the dedicated Apache instance (or restart
+`rollcall-httpd.service`); restarting the central service alone does not
+reload Apache TLS. A supported explicit restart command is
+`sudo systemctl restart rollcall-httpd.service`. For clients use platform
+trust or independently distribute and verify the original public CA bundle;
+the external mode does not create /etc/rollcall/repository-ca.pem.
+
+Test TLS is
 explicitly opt-in: it generates a 30-day RSA/SHA-256 CA and server certificate
 with DNS SAN using the vendor OpenSSL utility. Its CA private key is not
 retained after successful generation; the protected
@@ -144,7 +167,7 @@ administrator-led replacement and client trust review.
 
 The command configures the default packaged standalone Apache listener and
 repository HTTPS audience, restores labels on the affected configuration and
-TLS files, uses the dedicated unit’s Apache configuration preflight, starts only rollcall-httpd.service
+RollCall-managed TLS files, uses the dedicated unit’s Apache configuration preflight, starts only rollcall-httpd.service
 (and its required central service/sockets), probes the actual HTTPS API
 with certificate and hostname verification, and checks the protected local
 admin status. The central service initializes its database automatically.
@@ -152,9 +175,11 @@ It never changes the server database directly, overwrites different TLS
 material, adopts a different configured endpoint, or starts unrelated
 Apache. Repeat the same command to resume after a service or configuration
 failure; existing valid TLS, site settings and database are preserved. It
-does not restart a running configured instance. For endpoint changes or
-certificate rotation stop the RollCall services and use the manual
-maintenance procedure; do not remove retained state to bypass a conflict.
+does not restart a running configured instance. For changes to the configured external TLS paths or endpoint, use planned
+manual maintenance. To migrate an existing setup using the standard copied
+paths, first stop the RollCall services and admin socket, then rerun setup
+with the three original site-managed paths (same endpoint); the old copies
+are left untouched. Do not remove retained database state to bypass a conflict.
 If setup reports a failure, inspect `httpd -t -f /etc/httpd/conf/rollcall.conf`
 and `journalctl -u rollcall-server -u rollcall-httpd` before retrying.
 
@@ -209,7 +234,7 @@ Apache config listens only on loopback until the administrator explicitly
 sets the desired address and DNS name. It is outside conf.d and only the
 dedicated rollcall-httpd.service loads it. Do not add it to another Apache
 instance's include list. Configure site-provided server certificate/key,
-publish the verified public CA certificate bundle (no private key) at `/etc/rollcall/repository-ca.pem`, available for administrator-verified CA distribution, and set
+make the independently verified public CA bundle (no private key) available for administrator-verified CA distribution, at its original path or the conventional `/etc/rollcall/repository-ca.pem`, and set
 ROLLCALL_AUDIENCE in /etc/sysconfig/rollcall-server to the exact HTTPS
 origin (including port). Ensure the TLS certificate SAN matches that name.
 Check the site Apache modules, socket permissions and labels; do not change
@@ -314,11 +339,30 @@ but not with standalone PAM activation/deactivation.
 Default HTTPS port is 8443. CA trust must already exist on the client
 (e.g. the site CA installed in the RHEL trust store); alternatively use
 `--ca-file PATH --ca-sha256 TRUSTED_DIGEST` with an independently verified
-digest. Never download and blindly trust a CA from the endpoint.
+digest. Standard RHEL PEM trust bundles with comment lines are accepted;
+private keys and unrelated non-comment data are rejected. Never download and
+blindly trust a CA from the endpoint.
 Setup pins the verified public CA bundle, selects a compatible host key or
 creates a dedicated key, submits only the public key and identity attributes
 with the enrollment credentials over HTTPS, and persists the confirmed UUID.
 Private keys remain on the client; passwords are never stored.
+
+For enrollment failures, the client receives a generic authorization error.
+On the repository inspect:
+
+```bash
+sudo journalctl -u rollcall-server.service -n 100 --no-pager
+sudo journalctl -u 'rollcall-enrollment-auth@*.service' -n 100 --no-pager
+```
+
+The central service logs fixed categories (disabled endpoint, invalid credentials,
+PAM/helper failure, NSS or enrollment-group denial, authentication budget,
+invalid host key/identity, duplicate machine identity or credential conflict).
+Repeated categories are suppressed for 60 seconds. The PAM helper provides
+more specific NSS/authentication/account-policy diagnostics and PAM status
+numbers. No RollCall diagnostic includes passwords, usernames, host details,
+public keys or raw request content. The configured server log level must
+allow warnings. Existing PAM modules may also produce their own site logs.
 
 Root-only state in /etc/rollcall/client-setup/ survives erase. Exact retries
 after lost acknowledgements recover the assigned UUID without another mutation.
