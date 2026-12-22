@@ -426,7 +426,7 @@ class RepositoryTransaction:
     def sessions(
         self, *, host_id: Optional[str] = None, owner: Optional[Tuple[str, int]] = None,
         username: Optional[str] = None, numeric_uid: Optional[int] = None,
-        host_name: Optional[str] = None,
+        host_name: Optional[str] = None, started_at_or_before_us: Optional[int] = None,
     ) -> Iterator[SessionRecord]:
         """Stream an already-authorized inventory within the transaction."""
         clauses, arguments = [], []
@@ -445,6 +445,10 @@ class RepositoryTransaction:
         if numeric_uid is not None:
             clauses.append("uid = ?")
             arguments.append(numeric_uid)
+        if started_at_or_before_us is not None:
+            # SQL comparisons exclude NULL; require a meaningful OS start timestamp.
+            clauses.append("started_us >= 0 AND started_us <= last_verified_us AND started_us <= ?")
+            arguments.append(started_at_or_before_us)
         query = "SELECT * FROM sessions"
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
