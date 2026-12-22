@@ -83,6 +83,13 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, polic
         for name in ("rollcall.conf", "rollcall.wsgi"):
             target = "/etc/httpd/conf/" if name.endswith(".conf") else "/usr/libexec/rollcall/wsgi/"
             put(ROOT / "packaging/apache" / name, target + name)
+        # Immutable RPM-owned originals let explicit server uninstall reset
+        # its configuration without erasing/reinstalling the packages.
+        defaults = Path("/usr/libexec/rollcall/server-defaults")
+        for source, name in (("config/server.conf.example", "server.conf"),
+                             ("packaging/rollcall-server.env", "rollcall-server"),
+                             ("packaging/apache/rollcall.conf", "rollcall.conf")):
+            put(ROOT / source, defaults / name)
         for name in ("rollcall-server.service", "rollcall-httpd.service",
                      "rollcall-admin.socket", "rollcall-proxy.socket",
                      "rollcall-enrollment-auth.socket", "rollcall-enrollment-auth@.service"):
