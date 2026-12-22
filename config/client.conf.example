@@ -1,7 +1,7 @@
 # RollCall development example; not a deployable service configuration.
 [client]
 runtime_directory = /run/rollcall
-# Set all three after repository-local enrollment (no automatic enrollment).
+# Filled by explicit rollcall-setup enrollment; no automatic RPM enrollment.
 # repository_origin = https://repository.example.test
 # host_id = 00000000-0000-4000-8000-000000000001
 # key_path = /etc/ssh/ssh_host_rsa_key

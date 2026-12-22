@@ -187,3 +187,5 @@ Pending RPM qualification: server setup now configures NSS role groups and the l
 Phase 10c follow-up: verify in-place certmonger/site TLS paths, commented RHEL CA bundles, and redacted repository/PAM-helper enrollment denial diagnostics on both RHEL targets, including renewal/reload and retained generic remote errors.
 
 Phase 10c follow-up: qualify explicit server setup --restart and confirmed --uninstall on enforcing RHEL 8/9. Verify complete server-unit cycling without data loss, offline repository reset without RPM or TLS removal, and successful reinitialization/re-enrollment.
+
+Phase 10c follow-up: qualify explicit client setup --restart and confirmed --uninstall on enforcing RHEL 8/9, including PAM cleanup, preservation of system credentials/repository state, fresh enrollment and dedicated-key recovery.

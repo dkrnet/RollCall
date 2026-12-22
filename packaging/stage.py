@@ -61,6 +61,7 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, polic
               f'#!/bin/bash\nexec /usr/bin/timeout -k 1s 140s {python} -I '
               '-m rollcall.client.graphical_notice "$@"\n')
         put(ROOT / "config/client.conf.example", "/etc/rollcall/client.conf", 0o600)
+        put(ROOT / "config/client.conf.example", "/usr/libexec/rollcall/client-defaults/client.conf", 0o600)
         put(units / "rollcall-client.service", Path(unitdir) / "rollcall-client.service")
         put(pam_module, Path(libdir) / "security/pam_rollcall.so", 0o755)
         for source in (ROOT / "config/pam").iterdir():

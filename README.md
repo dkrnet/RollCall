@@ -245,7 +245,28 @@ sudo rollcall-setup repository.example --user enrollment-admin --enable-pam
 
 This prompts for the password without echo; omit `--user` to prompt for both credentials. For provisioning, prefer `--password-stdin` or `--password-file PATH` with `--user`. A password file must be root-owned, regular, mode 0400 or 0600, not a symbolic or hard link, and contain one UTF-8 password line; RollCall does not remove it. Explicit `--password` with `--user` is also supported but may expose credentials in process arguments, sudo/audit logs or shell history. Do not combine password options. TLS validation uses the client system trust store or `--ca-file PATH --ca-sha256 TRUSTED_DIGEST`. There is no SSH connection or repository sudo. For enrollment denial details, inspect the repository journals with `sudo journalctl -u rollcall-server.service` and `sudo journalctl -u 'rollcall-enrollment-auth@*.service'`. The client receives generic errors; fixed diagnostic categories do not include credentials. Existing enrolled clients do not need reenrollment. See [RPM deployment](docs/rpm-deployment.md#recommended-rpm-server-setup) for complete setup, trust, group, automation and recovery instructions.
 
-PAM integration is explicitly activated using `sudo rollcall-setup --enable-pam` after initial setup, or by appending `--enable-pam` to the normal enrollment command. Use `sudo rollcall-setup --disable-pam` before uninstalling; it does not unenroll the host or stop the reporter. Standalone activation and deactivation need no repository argument. Existing site PAM configuration is preserved except for the exact optional RollCall entries and known hooks; see the deployment plan for recovery and live acceptance checks.
+PAM integration is explicitly activated using `sudo rollcall-setup --enable-pam` after initial setup, or by appending `--enable-pam` to the normal enrollment command. Use `sudo rollcall-setup --disable-pam` to deactivate notices without unenrolling the host or stopping the reporter. Standalone activation and deactivation need no repository argument. Existing site PAM configuration is preserved except for the exact optional RollCall entries and known hooks; see the deployment plan for recovery and live acceptance checks.
+
+To restart the existing client without changing enrollment or PAM:
+
+```bash
+sudo rollcall-setup --restart
+```
+
+To uninstall the local client instance while keeping its RPMs installed:
+
+```bash
+sudo rollcall-setup --uninstall --yes
+```
+
+This disables RollCall PAM integration, stops/disables the reporter, resets
+client configuration to RPM defaults, and deletes local enrollment metadata,
+the pinned CA copy and the RollCall-generated dedicated key pair (if present).
+System trust, SSH host keys, other site files, PAM backups and server-side
+records remain unchanged. Run before erasing the RPMs. A subsequent enrollment
+using the same SSH host key can recover its existing binding; if the old
+enrollment used a deleted dedicated key, an authorized repository administrator
+must resolve the changed key binding. See [RPM deployment](docs/rpm-deployment.md#client-and-pam).
 
 ## RPM deployment (Phase 10 candidate)
 

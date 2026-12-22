@@ -80,6 +80,51 @@ class SetupTests(unittest.TestCase):
             setattr(self, target.split(".")[-1], mocked.start())
             self.addCleanup(mocked.stop)
 
+    def test_client_lifecycle_cli_standalone_confirmation_and_root(self):
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "restart_client") as restart, \
+                patch.object(setup, "uninstall_client") as uninstall:
+            for args in (["--uninstall"], ["--restart", "--yes"],
+                         ["--uninstall", "--yes", "repo.example"],
+                         ["--restart", "--port", "8443"], ["--restart", "--enable-pam"],
+                         ["--uninstall", "--yes", "--password", "fixture-secret"],
+                         ["--restart", "--uninstall"]):
+                with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+                    setup.main(args)
+                self.assertNotIn("fixture-secret", errors.getvalue())
+            restart.assert_not_called()
+            uninstall.assert_not_called()
+            self.assertEqual(setup.main(["--restart"]), 0)
+            restart.assert_called_once_with()
+            self.assertEqual(setup.main(["--uninstall", "--yes"]), 0)
+            uninstall.assert_called_once_with()
+        with patch.object(setup.os, "geteuid", return_value=1000), \
+                patch.object(setup, "uninstall_client") as uninstall:
+            self.assertEqual(setup.main(["--uninstall", "--yes"]), 3)
+            uninstall.assert_not_called()
+
+    def test_client_uninstall_allows_fresh_enrollment(self):
+        root = self.config.parent
+        config = root / "etc/rollcall/client.conf"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(self.config.read_bytes())
+        config.chmod(0o600)
+        defaults = root / setup.DEFAULT_CONFIG.relative_to("/")
+        defaults.parent.mkdir(parents=True)
+        defaults.write_bytes(self.config.read_bytes())
+        defaults.chmod(0o600)
+        state = config.parent / "client-setup"
+        self.assertEqual(setup.configure(self.args, config), HOST)
+        with patch("rollcall.client.pam_setup.configure_pam"), \
+                patch.object(setup.subprocess, "run") as run:
+            run.return_value.returncode = 3
+            setup.uninstall_client(root=root, run=run)
+        self.assertFalse((state / "state.json").exists())
+        self.assertFalse((state / "ca.pem").exists())
+        self.assertEqual(setup.configure(self.args, config), HOST)
+        self.assertEqual(self.enroll_api.call_count, 2)
+        self.assertEqual(self.system_ca.call_count, 2)
+
     def test_enrollment_credential_sources(self):
         # RT-ENROLL-003: all input modes produce the same credentials without echo.
         fixture = " fixture password "

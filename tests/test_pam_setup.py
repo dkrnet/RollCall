@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """PAM activation operates only on isolated fixtures, never actual host stacks."""
+from contextlib import nullcontext
 from pathlib import Path
 import os
 import stat
@@ -131,9 +132,104 @@ class PamSetupTests(unittest.TestCase):
         self.configure(True)
         self.configure(False)
 
+    def enrolled_fixture(self):
+        config = self.root / "etc/rollcall/client.conf"
+        config.write_text("[client]\nrepository_origin=https://repository.example:8443\n"
+                          "host_id=00000000-0000-4000-8000-000000000001\n"
+                          "key_path=/etc/ssh/ssh_host_rsa_key\n")
+        config.chmod(0o600)
+        defaults = self.root / setup.DEFAULT_CONFIG.relative_to("/")
+        defaults.parent.mkdir(parents=True)
+        defaults.write_bytes((ROOT / "config/client.conf.example").read_bytes())
+        defaults.chmod(0o600)
+        state = config.parent / "client-setup"
+        state.mkdir(mode=0o700)
+        for name in ("state.json", "ca.pem", "host-key", "host-key.pub", "unrelated"):
+            path = state / name
+            path.write_bytes(b"fixture")
+            path.chmod(0o644 if name == "host-key.pub" else 0o600)
+        return config, defaults, state
+
+    def test_client_restart_keeps_enrollment_and_pam(self):
+        config, _, state = self.enrolled_fixture()
+        self.configure(True)
+        before = {path: path.read_bytes() for path in (config, *state.iterdir(), self.root / PROFILE,
+                                                       self.root / DESKTOP, self.root / "etc/pam.d/sshd")}
+        self.run.reset_mock()
+        setup.restart_client(root=self.root, run=self.run)
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        self.assertEqual([call.args[0] for call in self.run.call_args_list],
+                         [[setup.SYSTEMCTL, "daemon-reload"], [setup.SYSTEMCTL, "restart", setup.SERVICE],
+                          [setup.SYSTEMCTL, "is-active", "--quiet", setup.SERVICE]])
+
+    def test_client_lifecycle_respects_setup_lock(self):
+        config, _, _ = self.enrolled_fixture()
+        with setup.setup_lock(config):
+            with self.assertRaises(BlockingIOError):
+                setup.restart_client(root=self.root, run=self.run)
+            with self.assertRaises(BlockingIOError):
+                setup.uninstall_client(root=self.root, run=self.run)
+        self.run.assert_not_called()
+
+    def test_client_uninstall_removes_only_owned_enrollment_and_pam(self):
+        config, defaults, state = self.enrolled_fixture()
+        self.configure(True)
+        ssh = self.root / "etc/ssh"
+        ssh.mkdir()
+        key = ssh / "ssh_host_rsa_key"
+        key.write_bytes(b"site key")
+        ca = self.root / "etc/site-ca.pem"
+        ca.write_bytes(b"site CA")
+        self.run.reset_mock()
+        self.run.return_value.returncode = 3
+        setup.uninstall_client(root=self.root, run=self.run)
+        self.assertEqual(config.read_bytes(), defaults.read_bytes())
+        self.assertEqual((self.root / "etc/pam.d/sshd").read_bytes(), STACK)
+        self.assertFalse((self.root / PROFILE).exists())
+        self.assertFalse((self.root / DESKTOP).exists())
+        self.assertEqual({p.name for p in state.iterdir()}, {"lock", "unrelated"})
+        self.assertEqual(key.read_bytes(), b"site key")
+        self.assertEqual(ca.read_bytes(), b"site CA")
+        self.assertTrue((self.root / "etc/rollcall/pam-setup").exists())
+        commands = [call.args[0] for call in self.run.call_args_list]
+        self.assertLess(commands.index([setup.SYSTEMCTL, "stop", setup.SERVICE]),
+                        commands.index([setup.SYSTEMCTL, "disable", setup.SERVICE]))
+        self.assertFalse(any(cmd[:2] == [setup.SYSTEMCTL, "restart"] for cmd in commands))
+        setup.uninstall_client(root=self.root, run=self.run)
+
+    def test_client_uninstall_refuses_unsafe_state_or_modified_pam(self):
+        config, _, state = self.enrolled_fixture()
+        original = config.read_bytes()
+        key = state / "host-key"
+        key.unlink()
+        key.symlink_to(config)
+        with self.assertRaises(setup.SetupError):
+            setup.uninstall_client(root=self.root, run=self.run)
+        self.assertTrue((state / "state.json").exists())
+        self.run.assert_not_called()
+        key.unlink()
+        self.configure(True)
+        (self.root / PROFILE).write_bytes(b"modified site hook")
+        self.run.reset_mock()
+        with self.assertRaises(pam_setup.PamSetupError):
+            setup.uninstall_client(root=self.root, run=self.run)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertTrue((state / "state.json").exists())
+        self.run.assert_not_called()
+
+    def test_client_uninstall_refuses_deletion_if_reporter_still_active(self):
+        config, _, state = self.enrolled_fixture()
+        original = config.read_bytes()
+        self.run.return_value.returncode = 0
+        with self.assertRaises(setup.SetupError):
+            setup.uninstall_client(root=self.root, run=self.run)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertTrue((state / "state.json").exists())
+
     def test_cli_pam_operations_without_enrollment_and_combined(self):
         with patch.object(setup.os, "geteuid", return_value=0), \
                 patch.object(setup, "configure", return_value="fixture") as enroll, \
+                patch.object(setup, "setup_lock", return_value=nullcontext()), \
                 patch.object(pam_setup, "configure_pam", return_value=("login",)) as pam:
             self.assertEqual(setup.main(["--enable-pam"]), 0)
             pam.assert_called_once_with(True)
