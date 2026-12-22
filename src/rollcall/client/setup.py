@@ -99,7 +99,9 @@ def system_ca():
 
 def enrollment_credentials(args):
     username = args.user or input("Repository enrollment account: ").strip()
-    if args.password_stdin:
+    if args.password is not None:
+        password = args.password
+    elif args.password_stdin:
         raw = sys.stdin.buffer.readline(1026)
         if len(raw) > 1025:
             raise SetupError("Enrollment password exceeds limit")
@@ -111,7 +113,7 @@ def enrollment_credentials(args):
                 password = getpass.getpass("Repository enrollment password: ")
             except getpass.GetPassWarning:
                 raise SetupError("No secure password prompt; use --password-stdin") from None
-    if not username or not password or len(password.encode("utf-8")) > 1024:
+    if not username or not password or "\x00" in password or len(password.encode("utf-8")) > 1024:
         raise SetupError("Invalid enrollment credentials")
     return username, password
 
@@ -276,17 +278,22 @@ def configure(args, config=CONFIG):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("repository", nargs="?", help="Repository DNS hostname (not required for standalone PAM changes)")
     pam = parser.add_mutually_exclusive_group()
     pam.add_argument("--enable-pam", action="store_true", help="Explicitly activate installed PAM integration")
     pam.add_argument("--disable-pam", action="store_true", help="Deactivate installed PAM integration without reenrollment")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--user", help="Repository enrollment account (otherwise prompt)")
-    parser.add_argument("--password-stdin", action="store_true", help="Read password from stdin for automation; requires --user")
+    passwords = parser.add_mutually_exclusive_group()
+    passwords.add_argument("--password", help="Enrollment password (visible in process arguments; prefer prompt or stdin); requires --user")
+    passwords.add_argument("--password-stdin", action="store_true", help="Read password from stdin for automation; requires --user")
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--ca-sha256")
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    # Do not echo unrecognized tokens: malformed invocations may contain a secret.
+    if unknown:
+        parser.error("Unrecognized arguments; see --help")
     if os.geteuid() != 0:
         print("Run rollcall-setup as local root.", file=sys.stderr)
         return 3
@@ -295,10 +302,12 @@ def main(argv=None):
     if not args.repository:
         if not (args.enable_pam or args.disable_pam):
             parser.error("Specify the repository hostname or a standalone PAM operation")
-        if args.user or args.password_stdin or args.ca_file or args.ca_sha256 or args.port != 8443:
+        if args.user or args.password is not None or args.password_stdin or args.ca_file or args.ca_sha256 or args.port != 8443:
             parser.error("Enrollment options require a repository hostname")
-    if args.password_stdin and not args.user:
-        parser.error("--password-stdin requires --user")
+    if (args.password is not None or args.password_stdin) and not args.user:
+        parser.error("--password and --password-stdin require --user")
+    if args.password is not None:
+        print("Warning: --password may expose credentials through process arguments or command logging; prefer --password-stdin or the prompt.", file=sys.stderr)
     if bool(args.ca_file) != bool(args.ca_sha256):
         parser.error("Use manual CA file and digest together")
     if args.enable_pam and args.repository:
