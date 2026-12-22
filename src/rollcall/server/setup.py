@@ -565,11 +565,11 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
             raise SetupError("Authorization changes require stopped RollCall services and admin socket")
         old = (read_file(apache), read_file(env, private=True))
         sources = (args.cert, args.key, args.ca)
-        if any(sources) and (not all(sources) or args.test_tls):
-            raise SetupError("Specify all three TLS paths, or --test-tls")
+        if any(sources) and (not all(sources) or args.generate_test_tls):
+            raise SetupError("Specify all three TLS paths, or --generate-test-tls")
         external = selected_external(old[0], sources)
-        if external and args.test_tls:
-            raise SetupError("Existing external TLS configuration cannot use --test-tls")
+        if external and args.generate_test_tls:
+            raise SetupError("Existing external TLS configuration cannot use --generate-test-tls")
         if external:
             bundle = tuple(read_file(external_path(file, root=root), private=i == 1)
                            for i, file in enumerate(external))
@@ -593,13 +593,13 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
                 bind(address, args.port)
             if all(part is not None for part in existing):
                 bundle = existing
-            elif args.test_tls:
+            elif args.generate_test_tls:
                 state = path("/etc/rollcall/server-setup-test-pki")
                 if any(part is not None for part in existing) and not state.exists():
                     raise SetupError("Incomplete existing TLS set; recover manually")
                 bundle = test_bundle(state, host, command=command)
             else:
-                raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --test-tls for isolated testing")
+                raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --generate-test-tls for isolated testing")
             validate_tls(bundle, host, command=command)
             if any(old_part is not None and old_part != new_part for old_part, new_part in zip(existing, bundle)):
                 raise SetupError("Existing TLS material differs; no automatic certificate replacement")
@@ -656,7 +656,7 @@ def parser():
     p.add_argument("--cert", type=Path, help="Absolute site-managed server certificate/chain path")
     p.add_argument("--key", type=Path, help="Absolute site-managed server private key path")
     p.add_argument("--ca", type=Path, help="Absolute site-managed public CA bundle path")
-    p.add_argument("--test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
+    p.add_argument("--generate-test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
     p.add_argument("--auditors-group", help="NSS group for all-session reads")
     p.add_argument("--admins-group", help="NSS group for session administration")
     p.add_argument("--enrollment-group", help="NSS group for host enrollment and credential management")
@@ -672,7 +672,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.restart or args.uninstall:
         if (args.hostname is not None or args.port is not None or args.listen_address is not None
-                or any((args.cert, args.key, args.ca, args.test_tls, args.enable,
+                or any((args.cert, args.key, args.ca, args.generate_test_tls, args.enable,
                         args.enable_api_enrollment, args.firewall_zone))
                 or any(getattr(args, name) is not None for name in GROUP_OPTIONS.values())):
             p.error("--restart and --uninstall are standalone operations")
@@ -685,8 +685,8 @@ def main(argv=None):
     if args.port is None:
         args.port = 8443
     supplied = (args.cert, args.key, args.ca)
-    if (any(supplied) and not all(supplied)) or (any(supplied) and args.test_tls):
-        p.error("Supply all of --cert, --key, --ca together, or --test-tls")
+    if (any(supplied) and not all(supplied)) or (any(supplied) and args.generate_test_tls):
+        p.error("Supply all of --cert, --key, --ca together, or --generate-test-tls")
     if args.firewall_zone and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.firewall_zone):
         p.error("Invalid firewall zone")
     if os.geteuid() != 0:
@@ -706,7 +706,7 @@ def main(argv=None):
         print(f"RollCall server setup failed: {exc}", file=sys.stderr)
         return 1
     print(f"RollCall repository is ready at {origin}")
-    if args.test_tls:
+    if args.generate_test_tls:
         print("Test TLS is only for isolated testing; it is not automatically renewed.")
     return 0
 
