@@ -200,14 +200,14 @@ Build all three RPMs by default or explicitly with `rpmbuild -bb --with all pack
 After installing the matching server and common RPMs, initialize the repository with existing canonical NSS group names (local or centrally managed). For an isolated test with no existing TLS credentials:
 
 ```bash
-sudo rollcall-server-setup repository.example --test-tls \
+sudo rollcall-server-setup repository.example --generate-test-tls \
   --admins-group site-rollcall-admins \
   --auditors-group site-rollcall-auditors \
   --enrollment-group site-rollcall-enrollment \
   --enable-api-enrollment
 ```
 
-For site-issued or certmonger-managed TLS, replace `--test-tls` with
+For site-issued or certmonger-managed TLS, replace `--generate-test-tls` with
 `--cert /absolute/server.crt --key /absolute/server.key --ca /absolute/ca-bundle.pem`.
 Setup uses the original protected files in place, without persistent copies or
 permission/label changes. Arrange for certmonger to reload the dedicated Apache
