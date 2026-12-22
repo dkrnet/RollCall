@@ -277,9 +277,31 @@ sudo rollcall-setup repository.example --port 443 --user enrollment-admin --enab
 ```
 
 The password is prompted without echo after TLS validation. Without --user,
-setup prompts for the username too. For automation, use --user and
---password-stdin, supplying a single line from a protected secret source;
-do not pass passwords in arguments, environment or shell history.
+setup prompts for the username too. For automation, prefer --user and
+--password-stdin, supplying a single line from a protected secret source.
+A password file can already be redirected into stdin from a trusted shell
+(e.g. run as root, keep the file root-owned and mode 0600):
+
+```bash
+rollcall-setup repository.example --user enrollment-admin \
+  --password-stdin < /run/rollcall-enrollment-password
+```
+
+Explicit command-line input is also supported:
+
+```bash
+sudo rollcall-setup repository.example --user enrollment-admin \
+  --password='EXAMPLE_PASSWORD'
+```
+
+The latter emits a warning: process listings, shell history, sudo and audit
+logs can expose the password even when it comes from a shell variable.
+Use only when explicitly required by provisioning and approved by site
+policy. The two password options are mutually exclusive and require
+--user. A redirected password file is the operator's responsibility:
+keep it out of backups, images, logs and source control, use protected
+temporary storage and remove it after use. RollCall does not manage
+the file or offer a separate password-file flag.
 Default HTTPS port is 8443. CA trust must already exist on the client
 (e.g. the site CA installed in the RHEL trust store); alternatively use
 `--ca-file PATH --ca-sha256 TRUSTED_DIGEST` with an independently verified
@@ -472,9 +494,11 @@ for PAM, service, policy and package lifecycle tests.
      restart, unauthorized accounts cannot, and ACLs persist on recreation.
      Test disabled endpoint, valid/wrong passwords, locked/expired accounts,
      unauthorized group membership, root with/without membership, password
-     stdin and interactive prompt, rate limiting, exact retry, dedicated-key
+     stdin, both interactive prompt modes and explicit password argument with
+     warning, rate limiting, exact retry, dedicated-key
      fallback, system CA trust, explicit verified CA and wrong CA/hostname.
-     Verify no passwords in logs, arguments or persisted setup files.
+     Verify no passwords in application logs, child arguments or persisted setup
+     files; explicit --password can expose initial argv and external OS logs.
    - [ ] Run standalone --disable-pam and --enable-pam on each existing
      enrolled client; verify only managed entries/hooks change, no enrollment
      change and all four notices return after reactivation.
