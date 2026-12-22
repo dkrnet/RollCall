@@ -183,6 +183,52 @@ are left untouched. Do not remove retained database state to bypass a conflict.
 If setup reports a failure, inspect `httpd -t -f /etc/httpd/conf/rollcall.conf`
 and `journalctl -u rollcall-server -u rollcall-httpd` before retrying.
 
+#### Restart or uninstall the configured repository
+
+To stop and start the complete RollCall repository stack after a change or
+upgrade, without changing configuration or data:
+
+```bash
+sudo rollcall-server-setup --restart
+```
+
+This stops the dedicated Apache service, central repository service, proxy,
+admin and enrollment authentication sockets, and any active enrollment PAM
+helpers; reloads systemd unit definitions; starts the dedicated Apache service
+and its required repository units; and checks the active units and local admin
+status. It does not alter boot enablement or touch the client reporter,
+database, firewall, or any TLS files.
+
+For a clean repository reset (not a package erase):
+
+```bash
+sudo rollcall-server-setup --uninstall --yes
+```
+
+**Warning:** this permanently deletes the configured repository's SQLite
+database, including all sessions, enrolled hosts, credentials, audit and
+ordering state, and its exact WAL/SHM/journal sidecars. Back up any needed
+repository data before running it. The command requires root and explicit
+`--yes`, stops/disables all repository units, restores the three server RPM
+configuration files to their pristine packaged defaults, and removes only
+the setup-managed admin socket override. It preserves the private data
+directory and unrelated files (including backups), all server and client RPMs,
+client state and services, PAM configuration, all TLS files (including managed
+test TLS and saved test PKI), site ACL overrides, firewall rules, service
+accounts and logs. It never directly edits individual database records; this
+is an explicit offline destruction of the repository. The setup lock is
+retained for safe retries. Once reset, repeating the operation does not delete
+a separate database left at the default path. A failed reset may leave the
+server stopped/disabled; address the reported problem before retrying.
+
+Run uninstall while the updated server RPM is still installed. Reinitialize
+with normal server setup and the same still-valid TLS files (or supply new
+paths). Old clients retain their former enrollment identities and must be
+re-enrolled against the new repository; uninstall does not modify them. If
+you intend to erase the RPMs too, do so separately after the reset. Both
+maintenance options are standalone and cannot be combined with setup flags
+or a hostname.
+
 Set authorization groups at initial setup, before the first service start:
 
 ```bash
