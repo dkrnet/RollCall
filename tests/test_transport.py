@@ -178,15 +178,40 @@ class APITests(unittest.TestCase):
                 "public_key": self.key.public.canonical_key, "kind": "ssh_host",
                 "attributes": wire.normalized(HostAttributes())}
         request = {"route": "/v1/enrollments", "body": body}
-        self.assertEqual(self.api.network(request)["status"], 403)
-        helper = Mock(side_effect=AuthenticationError("fixture"))
-        self.authority.enrollment_authenticator = helper
-        self.assertEqual(self.api.network(request)["status"], 403)
-        helper.side_effect = None
-        for identity in (UserIdentity("dave", 1000), UserIdentity("root", 0)):
-            helper.return_value = identity
+        with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+            self.assertEqual(self.api.network(request), {"status": 403, "body": wire.error(403)})
             self.assertEqual(self.api.network(request)["status"], 403)
+        self.assertEqual(len(events.output), 1)
+        self.assertIn("API enrollment disabled", events.output[0])
+        helper = Mock(side_effect=AuthenticationError("fixture-secret"))
+        self.authority.enrollment_authenticator = helper
+        with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+            self.assertEqual(self.api.network(request), {"status": 403, "body": wire.error(403)})
+        self.assertNotIn("fixture-secret", "".join(events.output))
+        self.assertIn("authentication failure", "".join(events.output))
+        helper.side_effect = None
+        with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+            for identity in (UserIdentity("dave", 1000), UserIdentity("root", 0)):
+                helper.return_value = identity
+                self.assertEqual(self.api.network(request)["status"], 403)
+        self.assertEqual(len(events.output), 1)
+        self.assertIn("required enrollment group missing", events.output[0])
+        helper.side_effect = wire.RemoteError(429)
+        with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+            self.assertEqual(self.api.network(request), {"status": 429, "body": wire.error(429)})
+        self.assertIn("rate limit", events.output[0])
+        helper.side_effect = None
         helper.return_value = UserIdentity("enroller", 1002)
+        with patch.object(self.authority.authorizer.nss, "groups_for_user",
+                          side_effect=OSError("fixture-secret")):
+            with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+                self.assertEqual(self.api.network(request)["status"], 403)
+            self.assertIn("NSS authorization lookup failed", events.output[0])
+            self.assertNotIn("fixture-secret", events.output[0])
+        duplicate = dict(body, public_key=signer().public.canonical_key)
+        with self.assertLogs("rollcall.server.authentication", "WARNING") as events:
+            self.assertEqual(self.api.network({"route": "/v1/enrollments", "body": duplicate})["status"], 403)
+        self.assertIn("duplicate machine identity", events.output[0])
         expected = {"host_id": self.host, "credential_ref": self.key.public.credential_ref}
         self.assertEqual(wire.result_of(self.api.network(request)), expected)
         self.assertEqual(wire.result_of(self.api.network(request)), expected)

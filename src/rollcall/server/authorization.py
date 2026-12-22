@@ -35,12 +35,16 @@ class Permissions:
         return self.actor_username, self.actor_uid
 
 
+class EnrollmentGroupRequired(AuthenticationError):
+    """Canonical NSS identity lacks the configured enrollment role."""
+
+
 class Authorizer:
     def __init__(self, config: ServerConfig = ServerConfig(), *, nss=None):
         self.config = config
         self.nss = nss if nss is not None else SystemNSS()
 
-    def _groups(self, identity: UserIdentity):
+    def _groups(self, identity: UserIdentity, *, strict=False):
         try:
             account = matched_account(self.nss, identity)
             gids = set(self.nss.groups_for_user(identity.username, account.pw_gid))
@@ -61,6 +65,8 @@ class Authorizer:
             return memberships
         except (KeyError, OSError, ValueError, TypeError, AuthenticationError):
             # Failed or ambiguous elevated lookup must not compromise valid own-read.
+            if strict:
+                raise AuthenticationError("Enrollment NSS lookup failed") from None
             return set()
 
     def attested_read(self, identity: UserIdentity) -> Permissions:
@@ -73,8 +79,10 @@ class Authorizer:
 
     def enrollment_identity(self, identity):
         """Only call with a canonical identity verified by the dedicated PAM helper."""
-        if type(identity) is not UserIdentity or self.config.enrollment_group not in self._groups(identity):
-            raise AuthenticationError("Enrollment group required")
+        if type(identity) is not UserIdentity:
+            raise AuthenticationError("Invalid enrollment identity")
+        if self.config.enrollment_group not in self._groups(identity, strict=True):
+            raise EnrollmentGroupRequired("Enrollment group required")
         return identity.username, identity.uid
 
     def local(self, connection) -> Permissions:

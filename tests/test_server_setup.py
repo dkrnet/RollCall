@@ -153,18 +153,49 @@ class ServerSetupTests(unittest.TestCase):
             self.invoke("--test-tls", "--port", "443")
             generate.assert_called_once()
 
-    def test_managed_tls_finishes_matching_partial_install(self):
+    def test_external_tls_paths_preserved_and_reused(self):
         source = self.root / "supplied"
-        source.mkdir()
+        source.mkdir(mode=0o700)
         files = [source / name for name in ("cert", "key", "ca")]
         for file, data in zip(files, BUNDLE):
             file.write_bytes(data)
             file.chmod(0o600)
-        self.tls[0].write_bytes(BUNDLE[0])
-        with patch.object(setup, "validate_tls"):
-            self.invoke("--cert", str(files[0]), "--key", str(files[1]), "--ca", str(files[2]))
-        self.assertEqual([file.read_bytes() for file in self.tls], list(BUNDLE))
-        self.assertEqual(stat.S_IMODE(self.tls[1].stat().st_mode), 0o600)
+        ca_link = source / "ca-link"
+        ca_link.symlink_to("ca")
+        before = [(p.stat().st_ino, p.stat().st_mode, p.read_bytes()) for p in files]
+        with patch.object(setup, "validate_tls") as validate:
+            options = ("--cert", str(files[0]), "--key", str(files[1]), "--ca", str(ca_link))
+            self.invoke(*options)
+            validate.assert_called_with(BUNDLE, "repository.example", command=self.command)
+            self.assertIn("SSLCertificateFile " + str(files[0]), self.apache.read_text())
+            self.assertIn("SSLCertificateKeyFile " + str(files[1]), self.apache.read_text())
+            self.assertIn(setup.CA_MARKER + str(ca_link), self.apache.read_text())
+            self.assertIn(["verified", "repository.example", "192.0.2.10", 8443, ca_link], self.calls)
+            self.assertFalse(any(p.exists() for p in self.tls))
+            self.assertEqual(before, [(p.stat().st_ino, p.stat().st_mode, p.read_bytes()) for p in files])
+            self.assertTrue(ca_link.is_symlink())
+            self.assertFalse(any(str(p) in call for p in (*files, ca_link)
+                                 for call in self.calls if call[0] == "/usr/sbin/restorecon"))
+            self.invoke()
+            self.invoke(*options)
+            # Renewal may replace a file at the same literal path.
+            files[0].write_bytes(b"renewed certificate")
+            self.invoke(*options)
+            validate.assert_called_with((b"renewed certificate", *BUNDLE[1:]),
+                                        "repository.example", command=self.command)
+
+    def test_external_tls_rejects_unprotected_paths(self):
+        source = self.root / "supplied"
+        source.mkdir(mode=0o700)
+        key = source / "key"
+        key.write_bytes(b"fixture")
+        key.chmod(0o600)
+        self.assertEqual(setup.external_path(key, root=self.root), key)
+        source.chmod(0o777)
+        with self.assertRaises(setup.SetupError):
+            setup.external_path(key, root=self.root)
+        with self.assertRaises(setup.SetupError):
+            setup.external_path(Path("relative"), root=self.root)
 
     def test_failed_https_verification_does_not_enable_or_open_firewall(self):
         self.install_fixture()
@@ -270,6 +301,15 @@ class ServerSetupTests(unittest.TestCase):
         with patch.object(setup, "OPENSSL", executable):
             bundle = setup.test_bundle(directory, "repository.example")
             setup.validate_tls(bundle, "repository.example")
+            from rollcall.client.setup import validate_ca
+            commented = b"# RHEL trust bundle\n" + bundle[2] + b"\n# end of trust bundle\n"
+            validate_ca(commented)
+            setup.validate_tls((*bundle[:2], commented), "repository.example")
+            for extra in (b"not a certificate", bundle[1]):
+                with self.assertRaises(ValueError):
+                    validate_ca(commented + extra)
+                with self.assertRaises(ValueError):
+                    setup.validate_tls((*bundle[:2], commented + extra), "repository.example")
             # REGRESSION GUARD: older OpenSSL req -x509 -addext could
             # duplicate Basic Constraints from its system config.
             for name in ("ca.pem", "cert.pem"):

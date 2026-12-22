@@ -37,6 +37,9 @@ DROPIN_HEADER = "# Managed by rollcall-server-setup; do not edit.\n"
 OPENSSL = "/usr/bin/openssl"
 SYSTEMCTL = "/usr/bin/systemctl"
 CURL = "/usr/bin/curl"
+TLS_PATHS = ("/etc/pki/tls/certs/rollcall.crt", "/etc/pki/tls/private/rollcall.key",
+             "/etc/rollcall/repository-ca.pem")
+CA_MARKER = "# RollCall setup external CA: "
 
 
 def run(args, *, timeout=20, check=True):
@@ -143,7 +146,54 @@ def atomic_write(path, data, mode, *, group=None):
             os.unlink(name)
 
 
-def configure(apache, env, host, address, port, origin):
+def external_path(path, *, root=Path("/")):
+    """Validate literal Apache-safe paths and root-controlled symlink targets."""
+    if not path.is_absolute() or not re.fullmatch(r"/[A-Za-z0-9_./+-]+", str(path)) or ".." in path.parts:
+        raise SetupError("TLS paths must be absolute, without whitespace or Apache metacharacters")
+    # Check each link and its parents before following it; no untrusted
+    # directory may control what Apache opens after setup or renewal.
+    current = path
+    for _ in range(16):
+        for parent in current.parents:
+            protected_dir(parent)
+            if parent == root:
+                break
+        info = current.lstat()
+        if info.st_uid != os.geteuid():
+            raise SetupError("TLS files and links must be root-owned")
+        if not stat.S_ISLNK(info.st_mode):
+            return current
+        target = Path(os.readlink(current))
+        # Only leading relative '..' components are safe to normalize: an
+        # interior '..' could conceal a symlinked directory traversal.
+        parts = list(target.parts)
+        if not target.is_absolute():
+            while parts and parts[0] == "..":
+                parts.pop(0)
+        if ".." in parts:
+            raise SetupError("Unsafe TLS symlink target")
+        current = Path(os.path.abspath(current.parent / target))
+    raise SetupError("Too many TLS symlinks")
+
+
+def selected_external(apache, sources):
+    text = apache.decode("utf-8")
+    markers = re.findall(r"^" + re.escape(CA_MARKER) + r"([^\s]+)$", text, re.MULTILINE)
+    if not markers:
+        if CA_MARKER in text:
+            raise SetupError("Invalid existing TLS CA path; use manual maintenance")
+        return sources if all(sources) else None
+    cert = re.findall(r"^[ \t]*SSLCertificateFile ([^\s]+)$", text, re.MULTILINE)
+    key = re.findall(r"^[ \t]*SSLCertificateKeyFile ([^\s]+)$", text, re.MULTILINE)
+    if text.count(CA_MARKER) != 1 or len(markers) != 1 or len(cert) != 1 or len(key) != 1:
+        raise SetupError("Invalid existing TLS paths; use manual maintenance")
+    existing = tuple(map(Path, (cert[0], key[0], markers[0])))
+    if any(sources) and sources != existing:
+        raise SetupError("Existing external TLS paths differ; use manual maintenance")
+    return existing
+
+
+def configure(apache, env, host, address, port, origin, *, external=None):
     """Change only untouched RPM defaults or accept the exact same settings."""
     def replace_lines(text, pattern, old, new, count):
         matches = re.findall(pattern, text, re.MULTILINE)
@@ -159,13 +209,12 @@ def configure(apache, env, host, address, port, origin):
                          f"{address}:{port}", 1)
     text = replace_lines(text, r"^[ \t]*ServerName ([^\s]+)$",
                          "repository.example.invalid", host, 2)
-    for directive, path in (
-        ("SSLCertificateFile", "/etc/pki/tls/certs/rollcall.crt"),
-        ("SSLCertificateKeyFile", "/etc/pki/tls/private/rollcall.key"),
-    ):
-        matches = re.findall(r"^[ \t]*" + directive + r" ([^\s]+)$", text, re.MULTILINE)
-        if matches != [path]:
-            raise SetupError("Nonstandard TLS paths require manual maintenance")
+    for i, directive in enumerate(("SSLCertificateFile", "SSLCertificateKeyFile")):
+        path = str(external[i]) if external else TLS_PATHS[i]
+        text = replace_lines(text, r"^[ \t]*" + directive + r" ([^\s]+)$",
+                             TLS_PATHS[i], path, 1)
+    if external and CA_MARKER not in text:
+        text = CA_MARKER + str(external[2]) + "\n" + text
     env_text = env.decode("utf-8")
     matches = re.findall(r"^ROLLCALL_AUDIENCE=(.*)$", env_text, re.MULTILINE)
     if matches not in ([""], [origin]):
@@ -238,12 +287,13 @@ def authorization_config(config_path, original, args, *, command):
 
 def validate_tls(bundle, host, *, command=run):
     _, _, ca = bundle
-    # Refuse private keys, comments, or other arbitrary data in the public CA.
-    pem = ca.decode("ascii")
-    pattern = r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----"
-    if not re.findall(pattern, pem) or re.sub(pattern, "", pem).strip():
+    # Standard RHEL trust bundles include comment lines outside PEM blocks.
+    pem = ca.decode("utf-8")
+    pattern = r"(?m)^-----BEGIN CERTIFICATE-----[ \t]*\r?\n[A-Za-z0-9+/= \t\r\n]+?^-----END CERTIFICATE-----[ \t]*\r?$"
+    blocks = re.findall(pattern, pem)
+    if not blocks or re.sub(r"(?m)^[ \t]*#[^\r\n]*", "", re.sub(pattern, "", pem)).strip():
         raise SetupError("Expected a public CA certificate bundle only")
-    ssl.create_default_context(cadata=pem)
+    ssl.create_default_context(cadata="\n".join(blocks) + "\n")
     with tempfile.TemporaryDirectory(prefix="rollcall-tls-") as tmp:
         paths = [Path(tmp) / name for name in ("cert.pem", "key.pem", "ca.pem")]
         for path, data in zip(paths, bundle):
@@ -346,8 +396,7 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
     env = path("/etc/sysconfig/rollcall-server")
     config = path("/etc/rollcall/server.conf")
     dropin = path("/etc/systemd/system/rollcall-admin.socket.d/60-rollcall-setup.conf")
-    tls = tuple(path(name) for name in ("/etc/pki/tls/certs/rollcall.crt",
-                "/etc/pki/tls/private/rollcall.key", "/etc/rollcall/repository-ca.pem"))
+    tls = tuple(path(name) for name in TLS_PATHS)
     for file in (apache, env, *tls):
         protected_dir(file.parent)
     lock_path = path("/etc/rollcall/.server-setup.lock")
@@ -379,37 +428,57 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
         if (active or socket_active) and (old_config != new_config or old_dropin != new_dropin):
             raise SetupError("Authorization changes require stopped RollCall services and admin socket")
         old = (read_file(apache), read_file(env, private=True))
-        new = configure(*old, host, address, args.port, origin)
-        existing = tuple(read_file(file, private=i == 1, optional=True) for i, file in enumerate(tls))
-        if active and (old != new or any(part is None for part in existing)):
-            raise SetupError("Stop the RollCall services before changing endpoint configuration")
-        bind(address, 0)
-        if not active:
-            bind(address, args.port)
         sources = (args.cert, args.key, args.ca)
-        if all(sources):
-            bundle = tuple(read_file(file, private=i == 1) for i, file in enumerate(sources))
-        elif all(part is not None for part in existing):
-            bundle = existing
-        elif args.test_tls:
-            state = path("/etc/rollcall/server-setup-test-pki")
-            if any(part is not None for part in existing) and not state.exists():
-                raise SetupError("Incomplete existing TLS set; recover manually or supply matching files")
-            bundle = test_bundle(state, host, command=command)
+        if any(sources) and (not all(sources) or args.test_tls):
+            raise SetupError("Specify all three TLS paths, or --test-tls")
+        external = selected_external(old[0], sources)
+        if external and args.test_tls:
+            raise SetupError("Existing external TLS configuration cannot use --test-tls")
+        if external:
+            bundle = tuple(read_file(external_path(file, root=root), private=i == 1)
+                           for i, file in enumerate(external))
+            new = configure(*old, host, address, args.port, origin, external=external)
+            if active and old != new:
+                raise SetupError("Stop the RollCall services before changing endpoint configuration")
+            bind(address, 0)
+            if not active:
+                bind(address, args.port)
+            validate_tls(bundle, host, command=command)
+            # Never copy, chmod, relabel or replace a site-managed TLS file.
+            ca_path = external[2]
+            managed_tls = ()
         else:
-            raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --test-tls for isolated testing")
-        validate_tls(bundle, host, command=command)
-        if any(old_part is not None and old_part != new_part for old_part, new_part in zip(existing, bundle)):
-            raise SetupError("Existing TLS material differs; no automatic certificate replacement")
-        for file, previous, data, mode in zip(tls, existing, bundle, (0o644, 0o600, 0o644)):
-            if previous is None:
-                atomic_write(file, data, mode)
-        # This is validated public CA material, not a private key.
-        ca_fd = os.open(tls[2], os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            os.fchmod(ca_fd, 0o644)
-        finally:
-            os.close(ca_fd)
+            new = configure(*old, host, address, args.port, origin)
+            existing = tuple(read_file(file, private=i == 1, optional=True) for i, file in enumerate(tls))
+            if active and (old != new or any(part is None for part in existing)):
+                raise SetupError("Stop the RollCall services before changing endpoint configuration")
+            bind(address, 0)
+            if not active:
+                bind(address, args.port)
+            if all(part is not None for part in existing):
+                bundle = existing
+            elif args.test_tls:
+                state = path("/etc/rollcall/server-setup-test-pki")
+                if any(part is not None for part in existing) and not state.exists():
+                    raise SetupError("Incomplete existing TLS set; recover manually")
+                bundle = test_bundle(state, host, command=command)
+            else:
+                raise SetupError("Supply --cert, --key and --ca, install all three TLS files, or use --test-tls for isolated testing")
+            validate_tls(bundle, host, command=command)
+            if any(old_part is not None and old_part != new_part for old_part, new_part in zip(existing, bundle)):
+                raise SetupError("Existing TLS material differs; no automatic certificate replacement")
+            ca_path = tls[2]
+            managed_tls = tls
+        if managed_tls:
+            for file, previous, data, mode in zip(tls, existing, bundle, (0o644, 0o600, 0o644)):
+                if previous is None:
+                    atomic_write(file, data, mode)
+            # This is validated public CA material, not a private key.
+            ca_fd = os.open(ca_path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fchmod(ca_fd, 0o644)
+            finally:
+                os.close(ca_fd)
         for file, previous, data in zip((apache, env), old, new):
             if previous != data:
                 original = file.stat()
@@ -424,11 +493,11 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
             command(["/usr/sbin/restorecon", "-R", str(dropin.parent)])
         if manage_groups and not (active or socket_active):
             command([SYSTEMCTL, "daemon-reload"])
-        command(["/usr/sbin/restorecon", *map(str, (apache, env, config, *tls))])
+        command(["/usr/sbin/restorecon", *map(str, (apache, env, config, *managed_tls))])
         # The unit creates /run/rollcall-httpd and checks Apache in ExecStartPre.
         # A premature standalone httpd -t can fail on a fresh installation.
         command([SYSTEMCTL, "start", HTTPD], timeout=60)
-        verify(host, address, args.port, tls[2], command=command)
+        verify(host, address, args.port, ca_path, command=command)
         command(["/usr/sbin/rollcall-admin", "status", "--all", "--json"])
         if args.firewall_zone:
             for flags in ([], ["--permanent"]):
@@ -444,9 +513,9 @@ def parser():
     p.add_argument("hostname")
     p.add_argument("--port", type=int, default=8443)
     p.add_argument("--listen-address")
-    p.add_argument("--cert", type=Path)
-    p.add_argument("--key", type=Path)
-    p.add_argument("--ca", type=Path)
+    p.add_argument("--cert", type=Path, help="Absolute site-managed server certificate/chain path")
+    p.add_argument("--key", type=Path, help="Absolute site-managed server private key path")
+    p.add_argument("--ca", type=Path, help="Absolute site-managed public CA bundle path")
     p.add_argument("--test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
     p.add_argument("--auditors-group", help="NSS group for all-session reads")
     p.add_argument("--admins-group", help="NSS group for session administration")

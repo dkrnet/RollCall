@@ -79,13 +79,14 @@ def safe_directory(path, *, private=False):
 def validate_ca(data):
     if not 0 < len(data) <= MAX_CA:
         raise SetupError("Invalid CA size")
-    # Accept a public PEM certificate bundle only, not arbitrary accompanying data.
+    # Accept public PEM certificates and RHEL trust-store comment lines only.
     try:
-        pem = data.decode("ascii")
-        blocks = re.findall(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----", pem)
-        if not blocks or re.sub(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----", "", pem).strip():
+        pem = data.decode("utf-8")
+        pattern = r"(?m)^-----BEGIN CERTIFICATE-----[ \t]*\r?\n[A-Za-z0-9+/= \t\r\n]+?^-----END CERTIFICATE-----[ \t]*\r?$"
+        blocks = re.findall(pattern, pem)
+        if not blocks or re.sub(r"(?m)^[ \t]*#[^\r\n]*", "", re.sub(pattern, "", pem)).strip():
             raise ValueError()
-        ssl.create_default_context(cadata=pem)
+        ssl.create_default_context(cadata="\n".join(blocks) + "\n")
     except (ValueError, ssl.SSLError):
         raise SetupError("Expected public CA certificates only") from None
 

@@ -8,7 +8,7 @@ from rollcall.common import wire
 from rollcall.common.worker import worker_command
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity, uid
 from rollcall.common.local_identity import peer_credentials
-from rollcall.server.authorization import Authorizer, Permissions
+from rollcall.server.authorization import Authorizer, EnrollmentGroupRequired, Permissions
 from rollcall.server.config import ServerConfig
 from rollcall.server.storage import REQUEST_DEADLINE
 
@@ -54,9 +54,11 @@ class BoundedAuthorizer:
             raise AuthenticationError("Invalid enrollment identity")
         result = self._resolve({"enrollment_identity": asdict(identity)})
         if (result is None or result.owner != identity or result.actor_uid != identity.uid
-                or result.actor_username != identity.username or not result.enrollment
+                or result.actor_username != identity.username
                 or result.read_all or result.admin_sessions):
-            raise AuthenticationError("Enrollment group required")
+            raise AuthenticationError("Enrollment NSS lookup failed")
+        if not result.enrollment:
+            raise EnrollmentGroupRequired("Enrollment group required")
         return result.enrollment_actor()
 
     def local(self, connection):
@@ -84,8 +86,11 @@ def main():
         result = authorizer.attested_read(wire.construct(UserIdentity, request["identity"]))
     elif set(request) == {"enrollment_identity"}:
         identity = wire.construct(UserIdentity, request["enrollment_identity"])
-        name, number = authorizer.enrollment_identity(identity)
-        result = Permissions(identity, enrollment=True, actor_username=name, actor_uid=number)
+        try:
+            name, number = authorizer.enrollment_identity(identity)
+            result = Permissions(identity, enrollment=True, actor_username=name, actor_uid=number)
+        except EnrollmentGroupRequired:
+            result = Permissions(identity, actor_username=identity.username, actor_uid=identity.uid)
     else:
         wire.object_fields(request, ("uid",))
         result = authorizer._local_uid(uid(request["uid"]))

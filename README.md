@@ -207,6 +207,13 @@ sudo rollcall-server-setup repository.example --test-tls \
   --enable-api-enrollment
 ```
 
+For site-issued or certmonger-managed TLS, replace `--test-tls` with
+`--cert /absolute/server.crt --key /absolute/server.key --ca /absolute/ca-bundle.pem`.
+Setup uses the original protected files in place, without persistent copies or
+permission/label changes. Arrange for certmonger to reload the dedicated Apache
+instance after renewal (or run `sudo systemctl restart rollcall-httpd.service`).
+Standard RHEL CA bundles with PEM comment lines are accepted.
+
 Group flags are optional; omitted settings retain configured defaults. `--local-group` can select an additional local socket-access group without granting a role. Setup configures the role groups and admin-socket ACL before the first service start, so existing members need no separate membership in rollcall_local or subsequent restart/reboot. Changed OS memberships still require a fresh login; changing a running repository's configured groups requires planned maintenance.
 
 After installing the matching client and common RPMs, enroll using a repository account in the enrollment group:
@@ -215,7 +222,7 @@ After installing the matching client and common RPMs, enroll using a repository 
 sudo rollcall-setup repository.example --user enrollment-admin --enable-pam
 ```
 
-This prompts for the password without echo; omit `--user` to prompt for both credentials. For provisioning, prefer `--password-stdin` or `--password-file PATH` with `--user`. A password file must be root-owned, regular, mode 0400 or 0600, not a symbolic or hard link, and contain one UTF-8 password line; RollCall does not remove it. Explicit `--password` with `--user` is also supported but may expose credentials in process arguments, sudo/audit logs or shell history. Do not combine password options. TLS validation uses the client system trust store or `--ca-file PATH --ca-sha256 TRUSTED_DIGEST`. There is no SSH connection or repository sudo. Existing enrolled clients do not need reenrollment. See [RPM deployment](docs/rpm-deployment.md#recommended-rpm-server-setup) for complete setup, trust, group, automation and recovery instructions.
+This prompts for the password without echo; omit `--user` to prompt for both credentials. For provisioning, prefer `--password-stdin` or `--password-file PATH` with `--user`. A password file must be root-owned, regular, mode 0400 or 0600, not a symbolic or hard link, and contain one UTF-8 password line; RollCall does not remove it. Explicit `--password` with `--user` is also supported but may expose credentials in process arguments, sudo/audit logs or shell history. Do not combine password options. TLS validation uses the client system trust store or `--ca-file PATH --ca-sha256 TRUSTED_DIGEST`. There is no SSH connection or repository sudo. For enrollment denial details, inspect the repository journals with `sudo journalctl -u rollcall-server.service` and `sudo journalctl -u 'rollcall-enrollment-auth@*.service'`. The client receives generic errors; fixed diagnostic categories do not include credentials. Existing enrolled clients do not need reenrollment. See [RPM deployment](docs/rpm-deployment.md#recommended-rpm-server-setup) for complete setup, trust, group, automation and recovery instructions.
 
 PAM integration is explicitly activated using `sudo rollcall-setup --enable-pam` after initial setup, or by appending `--enable-pam` to the normal enrollment command. Use `sudo rollcall-setup --disable-pam` before uninstalling; it does not unenroll the host or stop the reporter. Standalone activation and deactivation need no repository argument. Existing site PAM configuration is preserved except for the exact optional RollCall entries and known hooks; see the deployment plan for recovery and live acceptance checks.
 
