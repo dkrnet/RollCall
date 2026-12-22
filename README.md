@@ -216,6 +216,27 @@ Standard RHEL CA bundles with PEM comment lines are accepted.
 
 Group flags are optional; omitted settings retain configured defaults. `--local-group` can select an additional local socket-access group without granting a role. Setup configures the role groups and admin-socket ACL before the first service start, so existing members need no separate membership in rollcall_local or subsequent restart/reboot. Changed OS memberships still require a fresh login; changing a running repository's configured groups requires planned maintenance.
 
+To completely restart the existing repository (all server services and sockets),
+without changing configuration, TLS, enrollment or database:
+
+```bash
+sudo rollcall-server-setup --restart
+```
+
+To reset the server installation while retaining the RPMs and **all TLS files**
+(including generated test TLS), first back up any required data, then run:
+
+```bash
+sudo rollcall-server-setup --uninstall --yes
+```
+
+This permanently deletes the configured repository database, including host
+enrollments, session inventory and audit records; it stops/disables the server
+stack, restores the server RPM configuration defaults and removes the
+setup-managed admin socket override. It leaves clients, firewall rules,
+credentials and other site files alone. Existing clients must be re-enrolled
+against a newly initialized repository. Run before erasing server RPMs.
+
 After installing the matching client and common RPMs, enroll using a repository account in the enrollment group:
 
 ```bash
