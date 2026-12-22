@@ -80,7 +80,7 @@ for each artifact before approving installation. A basic build and the
 
 - `rollcall-common`: shared Python code, root-owned runtime parent and docs.
 - `rollcall-server`: central service, local admin CLI in /usr/sbin, two
-  distinct Unix sockets, standalone /etc/httpd/conf/rollcall.conf, WSGI
+  distinct Unix sockets, isolated PAM enrollment helper, dedicated PAM auth/account stack, vendor acl dependency, standalone /etc/httpd/conf/rollcall.conf, WSGI
   script and server configuration. Dedicated non-login accounts rollcall
   (database owner) and rollcall_proxy (WSGI process); neither may administer
   hosts merely by running as a service account.
@@ -241,8 +241,7 @@ If not already enabled through `--enable-api-enrollment` during server setup, ex
 api_enrollment = true
 ```
 
-Restart the upgraded repository services (including the new socket), then
-verify the listener is active:
+If changing an already running repository, restart the upgraded repository services (including the new socket). For first setup with --enable-api-enrollment, no restart is needed. Verify the listener is active:
 
 ```bash
 sudo systemctl daemon-reload
@@ -376,7 +375,7 @@ reinstallation testing.
 
 Other reported results:
 
-- Basic automated RPM client setup and enrollment work.
+- Basic automated RPM client setup and enrollment worked with the previous SSH-based workflow; the replacement HTTPS workflow and setup-time group ACLs have not yet been tested on live RHEL.
 - FreeIPA-managed groups worked with the RHEL 8 repository after a full
   restart of the repository services/sockets and a fresh login.
 - RHEL 9 uninstall/reinstall successfully auto-enrolled again against the
@@ -441,8 +440,8 @@ for PAM, service, policy and package lifecycle tests.
      it and verify a fresh complete inventory reconciles the absent session.
      No records on other hosts are deleted. Repeat on each release.
    - [ ] Restart the dedicated repository stack (not unrelated httpd):
-     stop rollcall-httpd, rollcall-server, rollcall-admin.socket and
-     rollcall-proxy.socket, then start rollcall-httpd. Check state and host
+     stop rollcall-httpd, rollcall-server, rollcall-admin.socket,
+     rollcall-proxy.socket and rollcall-enrollment-auth.socket, then start rollcall-httpd. Check state and host
      UUID persistence, socket labels and fresh inventories from both clients.
    - [ ] On disposable hosts explicitly enable the appropriate service
      (`rollcall-client` or `rollcall-httpd`) if boot startup is desired;
@@ -457,12 +456,18 @@ for PAM, service, policy and package lifecycle tests.
      Confirm no accumulation of workers or orphan notices.
 
 3. **Enrollment, PAM and package lifecycle (RT-ENROLL-003/004,
-   RT-PAM-003/004, RT-PKG-001).**
+   RT-SETUP-GROUP-001, RT-PAM-003/004, RT-PKG-001).**
    - [ ] Exercise separate role installations and combined installation on
      each release. Check initial inactivity, no enrollment or added PAM
-     lines before explicit setup. Test direct group enrollment (including
-     FreeIPA), passwordless SSH, authenticated SSH/sudo as applicable,
-     batch and dedicated-key paths, CA validation and rejected wrong CA.
+     lines before explicit setup. Configure distinct existing local/FreeIPA
+     role groups and enable REST enrollment before first startup; verify
+     existing members can connect without rollcall_local membership or
+     restart, unauthorized accounts cannot, and ACLs persist on recreation.
+     Test disabled endpoint, valid/wrong passwords, locked/expired accounts,
+     unauthorized group membership, root with/without membership, password
+     stdin and interactive prompt, rate limiting, exact retry, dedicated-key
+     fallback, system CA trust, explicit verified CA and wrong CA/hostname.
+     Verify no passwords in logs, arguments or persisted setup files.
    - [ ] Run standalone --disable-pam and --enable-pam on each existing
      enrolled client; verify only managed entries/hooks change, no enrollment
      change and all four notices return after reactivation.
@@ -481,7 +486,7 @@ for PAM, service, policy and package lifecycle tests.
 
 4. **Confinement and coexistence (RT-PKG-001/002, RT-PAM-002/005).**
    - [ ] Verify real server/proxy/client process and socket peer labels,
-     private PAM socket permissions, proxy/admin separation, unauthorized
+     private PAM socket permissions, root enrollment-helper domain/socket isolation, proxy/admin separation, unauthorized
      user/Apache access refusal, key and database protection, and properly
      authorized group access on both releases. Follow the
      [confinement plan](selinux-deployment.md); do not widen policy to

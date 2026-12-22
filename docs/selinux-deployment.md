@@ -15,7 +15,7 @@ Three policy modules match the independent RPMs. Each owns its own .pp payload.
 | --- | --- |
 | common / rollcall_common | Exact root-owned /run/rollcall parent |
 | client / rollcall_client | Dedicated rollcall_client_t domain; protected client configuration/key, lock, separate PAM hint/login and query/claim sockets |
-| server / rollcall_server | Dedicated rollcall_server_t domain; server configuration, repository database, distinct admin and proxy socket paths |
+| server / rollcall_server | Dedicated rollcall_server_t domain; server config/DB, distinct admin and proxy sockets; separate root rollcall_enrollment_auth_t PAM helper and private enrollment-auth socket |
 
 The server stays unprivileged; systemd creates its named socket-activation
 listeners as root with the configured socket groups. The kernel socket
@@ -25,9 +25,18 @@ proxy-labeled RollCall path in the candidate module, while the existing
 DAC group and SO_PEERCRED check distinguish the RollCall proxy UID from
 unrelated Apache workers. No Apache grant for the admin socket or database.
 The administrator path is available to logged-in user domains subject to DAC
-and existing server-side NSS authorization. Both paths target the same server
+and existing server-side NSS authorization. Setup applies role-group ACLs on the root-owned admin socket at every startup without granting application privileges; the proxy and enrollment-auth sockets do not receive these ACLs. Both admin and proxy paths target the same server
 domain but distinct files. No grant to connect to init_t or an unconfined
 service domain is added.
+
+The optional REST enrollment path uses a distinct root-owned, socket-activated
+PAM helper (rollcall_enrollment_auth_t). Its socket is mode 0660, group rollcall,
+and the helper validates the repository UID; the repository verifies the root
+listener. The helper performs only password/account checks, uses a separate
+labeled libffi tmpfs type, and has no direct database or admin socket access.
+Only the repository domain is permitted to connect to its socket. The
+enrollment helper policy, actual PAM/FreeIPA behavior, lockout handling,
+socket activation labels and admin socket ACLs remain new enforcing-target gates.
 
 The client uses named transitions for each recreated Unix socket and its lock
 directory. PAM peer rules are optional for individual vendor service domains;
@@ -177,15 +186,13 @@ not claim all site policies will permit the code.
 - Confirm targeted enforcing state and all expected role, socket and file
   labels, including after repeated restart and boot. Inventory + CLI + PAM
   SSH/console/GDM/XRDP must work, and login/logout must remain best effort.
-- Confirm the actual UNIX peer labels on both repository sockets, proxy UID
+- Confirm the actual UNIX peer labels on the repository and enrollment helper sockets, proxy UID
   and local authorization, ordinary/privileged user query roles, and that
   an unrelated Apache worker cannot perform local admin requests or read DB.
 - Verify non-privileged users cannot connect to the private PAM paths, cannot
   write the public socket path or key files, and cannot access persisted data.
   Exercise the existing forged-identity and unauthorized query/report cases.
-- Confirm both direct SSH host-key and dedicated-key setup under enforcement,
-  HTTPS TLS validation, re-enrollment, CA and UUID persistence, and DNS/NSS
-  behavior including any supported domain configuration.
+- Confirm HTTPS REST enrollment with existing host-key and dedicated-key selection under enforcement, TLS validation, local and FreeIPA PAM/account checks, root group checks, helper isolation, exact re-enrollment, CA and UUID persistence, and NSS role-group socket ACLs after startup and recreation.
 - Verify repository port selection, fapolicyd trust with enforcement and
   actual login helper imports, upgrade, uninstall (one role vs both),
   unrelated Apache coexistence and backup/rollback.
@@ -193,3 +200,4 @@ not claim all site policies will permit the code.
   security procedures. Do not auto-generate broad policy, disable enforcement
   or share unredacted logs. Adjust only narrowly justified permissions in a
   reviewed follow-up; absence of a denial alone does not establish security.
+

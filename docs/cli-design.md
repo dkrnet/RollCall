@@ -27,12 +27,12 @@ privileged enrolled host can falsely attest identities for centrally authorized
 reads, never human writes. PAM identity intake remains Phase 9; do not trust
 PAM environment variables or substitute arbitrary user identity via this socket.
 
-The test installer installs the rollcall-admin launcher only on repository
+The server RPM installs the rollcall-admin launcher only on repository
 (server or combined) hosts. rollcall-admin uses only the root-created repository-local admin.sock via the
 existing bounded local protocol. The central service alone checks kernel peer
-roles and mediates every mutation; no direct DB access, no remote admin route.
+roles and mediates every mutation; no direct DB access, no remote route for session or credential administration. Routine HTTPS enrollment is separate.
 A local admin CLI read uses the same central role check; repository-local
-root may use --all even when its NSS account cannot be resolved. No write
+root may use --all even when its NSS account cannot be resolved, but enrollment and credential operations require enrollment group membership even for root. Initial server setup applies the role-group ACL to the local socket. No local write
 is automatically retried after an uncertain response.
 
 ## Syntax and output
@@ -57,9 +57,7 @@ is automatically retried after an uncertain response.
   omitted. Duplicate-machine enrollment and every other write require an
   explicit --reason. Boot approval requires --prior-boot or --no-prior-boot and explicit
   --confirm-independent-verification (operator/provisioning must actually
-  verify continuity). No OS termination or network enrollment API. The temporary test installer
-  can offer explicitly confirmed enrollment using the same local CLI,
-  directly on the repository or via administrator SSH with interactive SSH/sudo or explicit batch authentication, and authorized direct execution without sudo.
+  verify continuity). No OS termination. Routine client setup uses the separate opt-in HTTPS enrollment API with repository PAM password/account checks and group membership; see [RPM deployment](rpm-deployment.md#client-and-pam). The local CLI remains available for manual enrollment and conflict recovery.
 * Success exit 0; invalid CLI arguments exit 2; authentication/authorization
   denied exit 3; unavailable, timeout or uncertain remote result exit 4;
   rejected request exit 5. JSON success and error carry version 1 and
@@ -122,3 +120,4 @@ These reports establish basic cross-version source-test operation, not all
 failure/recovery, privilege-denial, reboot, or RPM acceptance cases.
 Phase 7 RHEL activity/deadline follow-up and remaining end-to-end vendor
 TLS, service, SELinux and CLI checks remain live integration gates.
+

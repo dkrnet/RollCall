@@ -15,8 +15,7 @@ One foreground root service (access to the SSH private key and logind) holds
 an exclusive nonblocking lock in a root-owned private runtime subdirectory.
 Only the root-owned local configuration identifies the enrolled host UUID,
 HTTPS origin, private-key path and optional CA bundle (custom files and all
-ancestors must be root-protected; no symlinks). No enrollment or
-privileged network human operation is exposed. Read local machine and boot
+ancestors must be root-protected; no symlinks). The reporter exposes no enrollment or privileged network human operation. The separate RPM setup command uses the opt-in repository HTTPS enrollment API; host reporting retains its signed proof. Read local machine and boot
 identifiers directly, derive the machine identifier with the approved HMAC,
 and use the exact signed boot UUID. Do not log those identifiers or keys.
 
@@ -75,3 +74,4 @@ intermittent RHEL 8 collection deadline scenario under normal session activity
 and verify no false absence, bounded retries and fresh recovery. Observe
 complete-empty collection opportunistically. No live PAM or production
 changes are part of Phase 7.
+
