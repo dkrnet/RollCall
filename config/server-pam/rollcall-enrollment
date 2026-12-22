@@ -1,0 +1,4 @@
+# Dedicated password authentication and account checks for REST enrollment.
+# Never include RollCall session hooks or bypass account/site policy.
+auth       include      system-auth
+account    include      system-auth

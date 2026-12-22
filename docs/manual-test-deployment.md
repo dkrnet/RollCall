@@ -1,3 +1,5 @@
+> Historical source-test workflow: new installations are retired. Use [RPM HTTPS enrollment](rpm-deployment.md#client-and-pam). The source installer remains available for uninstall only. Historical SSH examples below are not current enrollment instructions.
+
 # RollCall — manual deployment and end-to-end tests (RHEL 8 and 9)
 
 **Scope:** Phase 8/9 source checkout, before RPM packaging; optional PAM integration candidate. Use disposable, isolated test hosts and approved air-gap transfer

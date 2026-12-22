@@ -15,6 +15,7 @@ from rollcall.common.local_identity import peer_credentials
 from rollcall.server.api import API, _error
 from rollcall.server.authentication import CentralAuthority
 from rollcall.server.config import load_server_config
+from rollcall.server.enrollment_auth import EnrollmentAuthenticator
 from rollcall.server.nss_worker import BoundedAuthorizer
 from rollcall.server.storage import REQUEST_DEADLINE, Repository
 
@@ -146,7 +147,10 @@ def main():
     with proxy, local:
         repository = Repository(config.data_directory)
         repository.initialize()
-        authority = CentralAuthority(repository, args.audience, authorizer=BoundedAuthorizer(config, timeout=config.nss_timeout_seconds))
+        authority = CentralAuthority(repository, args.audience,
+                                     authorizer=BoundedAuthorizer(config, timeout=config.nss_timeout_seconds),
+                                     enrollment_authenticator=EnrollmentAuthenticator(config.runtime_directory)
+                                     if config.api_enrollment else None)
         service = Service(API(authority), args.proxy_uid, remote_workers=config.remote_workers,
                           local_workers=config.local_workers, timeout=config.request_timeout_seconds)
         service.serve(proxy, local)

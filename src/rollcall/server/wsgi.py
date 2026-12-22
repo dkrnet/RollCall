@@ -28,7 +28,8 @@ def create_application(proxy_socket, *, listener_uid, timeout=5):
                 if type(length) is not str or not length.isascii() or not length.isdecimal() or len(length) > 16:
                     raise wire.WireError("Content length required")
                 count = int(length)
-                if not 0 < count <= wire.MAX_BODY:
+                limit = 32768 if environ["PATH_INFO"] == "/v1/enrollments" else wire.MAX_BODY
+                if not 0 < count <= limit:
                     raise wire.LimitExceeded("Body limit")
                 # Apache bounds incoming body time/rate; WSGI must not read unbounded input.
                 raw = environ["wsgi.input"].read(count)

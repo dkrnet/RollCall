@@ -37,7 +37,7 @@ repository-local admin/query ---> protected admin.sock (SO_PEERCRED)
 Only the central service initializes and opens the repository. The WSGI adapter
 has an explicit network route allowlist, does not import the repository, and
 cannot convey local peer provenance. No general-purpose proxy to admin.sock,
-no TCP listener in Python, no remote enrollment or privileged mutation method.
+no TCP listener in Python. Only routine enrollment is exposed remotely (explicitly enabled, password-authenticated); other privileged mutation methods stay local.
 The central service independently checks the configured distinct proxy UID on
 every connection, and independently checks local peer credentials on every local
 operation. TLS identity and host-key proof are separate checks. Apache is trusted
@@ -236,3 +236,16 @@ Tests use generated temporary identities/keys/certs, temporary databases, socket
 isolated loopback TLS and isolated Unix listeners; no live Apache, PAM, remote hosts,
 production NSS/credentials, real session data or system configuration modifications.
 Actual Apache + systemd + SELinux + FIPS deployment tests remain separate gates.
+
+## Routine HTTPS enrollment (supersedes original local-only enrollment route)
+
+POST /v1/enrollments uses strict JSON fields username, password, derived_machine_id,
+public_key, kind, attributes; maximum 32 KiB. Returns host_id and credential_ref.
+The dedicated root-owned enrollment-auth.sock accepts only the repository service
+UID and invokes PAM authentication/account management; no session or arbitrary
+command/interface. PAM returns canonical username/UID, which the central authority
+independently checks via NSS for enrollment membership. No caller-supplied groups,
+UID or duplicate confirmation. 403 denies authentication/authorization/conflicts,
+429 indicates bounded authentication capacity, and other errors use existing
+envelopes. Exact authorized repeats return the same UUID without mutation.
+Password is only sent after verified TLS and never stored or logged.

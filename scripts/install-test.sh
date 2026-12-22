@@ -1881,21 +1881,8 @@ main() {
     exec 9>>/run/rollcall-test-install.lock
     flock -n 9 || die "Another installer is running."
     if [[ $ACTION == uninstall ]]; then uninstall; return; fi
-    select_os
-    preflight
-    packages
-    # semanage/ss may have just been installed. Query only on the server,
-    # never use a client's local policy to choose its remote endpoint.
-    choose_port
-    if server_role; then check_http_port; check_apache; fi
-    save port "$REPO_PORT"
-    common_files
-    if (( PAM_TEST )); then prepare_pam_test; fi
-    if server_role; then start_server; else ensure_fapolicyd_trust; fi
-    if client_role; then start_client; fi
-    if (( PAM_TEST && ! CLIENT_PAUSED )); then activate_pam_test; fi
-    close_repository_ssh
-    printf 'See docs/manual-test-deployment.md for enrollment, tests and troubleshooting.\n'
+    die "Source enrollment installer retired; use the RPM deployment guide. --uninstall remains supported."
+
 }
 # Sourceable only for unprivileged tests of pure validation functions.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

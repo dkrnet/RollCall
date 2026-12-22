@@ -19,7 +19,8 @@ class Permissions:
     read_all: bool = False
     admin_sessions: bool = False
     enrollment: bool = False
-    # Local-only audit attribution; a remote attestation never supplies these.
+    # Audit attribution comes from kernel peers or authenticated PAM enrollment.
+    # Remote host attestations never supply these.
     actor_username: Optional[str] = None
     actor_uid: Optional[int] = None
 
@@ -70,6 +71,12 @@ class Authorizer:
         return Permissions(identity, read_all=(self.config.auditors_group in groups
                                               or self.config.admins_group in groups))
 
+    def enrollment_identity(self, identity):
+        """Only call with a canonical identity verified by the dedicated PAM helper."""
+        if type(identity) is not UserIdentity or self.config.enrollment_group not in self._groups(identity):
+            raise AuthenticationError("Enrollment group required")
+        return identity.username, identity.uid
+
     def local(self, connection) -> Permissions:
         return self._local_uid(peer_credentials(connection).uid)
 
@@ -82,8 +89,9 @@ class Authorizer:
         except (KeyError, OSError, ValueError, TypeError, AuthenticationError):
             identity = None
         if peer_uid == 0:
-            # Only SO_PEERCRED UID 0 is implicit root, independent of group resolution.
-            return Permissions(identity, True, True, True,
+            # Root retains session administration, never implicit enrollment.
+            enrollment = identity is not None and self.config.enrollment_group in self._groups(identity)
+            return Permissions(identity, True, True, enrollment,
                                identity.username if identity else "uid:0", 0)
         if identity is None:
             raise AuthenticationError("Cannot resolve repository-local user")

@@ -269,7 +269,7 @@ class MultiHostReporterTests(unittest.TestCase):
             sources, reporters, failures, hosts = [], [], [], []
             for machine in (MACHINE_A, MACHINE_B):
                 key = signer()
-                with patch("rollcall.server.authorization.peer_credentials", return_value=PeerCredentials(42, 0, 0)):
+                with patch("rollcall.server.authorization.peer_credentials", return_value=PeerCredentials(42, 1002, 0)):
                     host, _ = authority.enroll(None, derived_machine_id=machine,
                                                public_key=key.public.canonical_key, at_us=1, reason="fixture")
                 identity = HostIdentity(host, fresh_id(), machine)

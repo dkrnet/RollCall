@@ -8,6 +8,10 @@ auditors = rollcall_auditors
 admins = rollcall_admins
 enrollment = rollcall_enrollment
 
+[authorization]
+# Explicitly enable password-authenticated REST enrollment.
+api_enrollment = false
+
 [timing]
 stale_host_seconds = 180
 prolonged_closing_seconds = 900

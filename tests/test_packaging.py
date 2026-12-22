@@ -62,7 +62,7 @@ class PackagingTests(unittest.TestCase):
                     policy = payload / "usr/share/selinux/packages/targeted" / f"rollcall_{role}.pp"
                     self.assertEqual(policy.read_bytes(), b"fixture only; vendor policy compiler required")
                     self.assertEqual(stat.S_IMODE(policy.stat().st_mode), 0o644)
-                self.assertFalse((payload / "etc/pam.d").exists())
+                self.assertEqual([p.name for p in (payload / "etc/pam.d").iterdir()], ["rollcall-enrollment"])
                 self.assertFalse((payload / "etc/profile.d").exists())
                 self.assertFalse((payload / "etc/xdg/autostart").exists())
                 self.assertFalse((payload / "etc/httpd/conf.d").exists())

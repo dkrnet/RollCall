@@ -211,7 +211,7 @@ class AuthorizationTests(unittest.TestCase):
     def test_roles_primary_supplementary_cumulative_and_local_root(self):
         for user, expected in ((1000, (False, False, False)), (1001, (True, True, False)),
                                (1002, (False, False, True)), (1003, (True, False, False)),
-                               (1004, (True, True, True)), (0, (True, True, True))):
+                               (1004, (True, True, True)), (0, (True, True, False))):
             rights = self.local(user)
             self.assertEqual((rights.read_all, rights.admin_sessions, rights.enrollment), expected)
         with self.assertRaises(AuthenticationError):
@@ -245,7 +245,7 @@ class AuthorizationTests(unittest.TestCase):
             self.assertEqual(rights.owner, UserIdentity("admin", 1001))
             self.assertFalse(rights.read_all)
             self.assertFalse(self.local(1001).admin_sessions)
-            self.assertTrue(self.local(0).enrollment)
+            self.assertFalse(self.local(0).enrollment)
         with patch.object(self.nss, "user_by_uid", side_effect=OSError("failed")):
             self.assertEqual(self.local(0).actor_username, "uid:0")
             with self.assertRaises(AuthenticationError):

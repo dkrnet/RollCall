@@ -73,3 +73,38 @@ optional_policy(`
     allow httpd_t rollcall_proxy_socket_t:sock_file write;
     allow httpd_t rollcall_server_t:unix_stream_socket connectto;
 ')
+
+# Dedicated one-request PAM process: no repository DB or admin socket access.
+type rollcall_enrollment_auth_t;
+type rollcall_enrollment_auth_exec_t;
+init_daemon_domain(rollcall_enrollment_auth_t, rollcall_enrollment_auth_exec_t)
+allow init_t rollcall_enrollment_auth_t:process2 nnp_transition;
+type rollcall_enrollment_auth_socket_t;
+files_pid_file(rollcall_enrollment_auth_socket_t)
+type rollcall_enrollment_auth_tmpfs_t;
+files_tmp_file(rollcall_enrollment_auth_tmpfs_t)
+
+corecmd_exec_bin(rollcall_enrollment_auth_t)
+libs_use_ld_so(rollcall_enrollment_auth_t)
+libs_use_shared_libs(rollcall_enrollment_auth_t)
+files_read_usr_files(rollcall_enrollment_auth_t)
+files_read_etc_files(rollcall_enrollment_auth_t)
+miscfiles_read_localization(rollcall_enrollment_auth_t)
+dev_read_urand(rollcall_enrollment_auth_t)
+dev_rw_null(rollcall_enrollment_auth_t)
+kernel_read_system_state(rollcall_enrollment_auth_t)
+auth_use_nsswitch(rollcall_enrollment_auth_t)
+auth_read_shadow(rollcall_enrollment_auth_t)
+auth_manage_faillog(rollcall_enrollment_auth_t)
+logging_send_syslog_msg(rollcall_enrollment_auth_t)
+fs_tmpfs_filetrans(rollcall_enrollment_auth_t, rollcall_enrollment_auth_tmpfs_t, file)
+allow rollcall_enrollment_auth_t rollcall_enrollment_auth_tmpfs_t:file { create getattr open read write setattr map execute };
+allow rollcall_enrollment_auth_t self:process { getsched };
+allow rollcall_enrollment_auth_t self:unix_stream_socket create_stream_socket_perms;
+
+allow init_t rollcall_enrollment_auth_t:unix_stream_socket create_stream_socket_perms;
+allow rollcall_enrollment_auth_t init_t:fd use;
+manage_sock_files_pattern(init_t, rollcall_runtime_t, rollcall_enrollment_auth_socket_t)
+filetrans_pattern(init_t, rollcall_runtime_t, rollcall_enrollment_auth_socket_t, sock_file, "enrollment-auth.sock")
+allow rollcall_server_t rollcall_enrollment_auth_socket_t:sock_file write;
+allow rollcall_server_t rollcall_enrollment_auth_t:unix_stream_socket connectto;

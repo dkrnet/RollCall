@@ -172,6 +172,31 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.local("remove", remove, user=1002)["status"], 403)
         self.assertEqual(wire.result_of(self.local("remove", remove, user=1001)), {"removed": 1})
 
+    def test_https_enrollment_requires_pam_and_group_and_reuses_binding(self):
+        from rollcall.common.auth_protocol import AuthenticationError
+        body = {"username": "enroller", "password": "fixture", "derived_machine_id": MACHINE_A,
+                "public_key": self.key.public.canonical_key, "kind": "ssh_host",
+                "attributes": wire.normalized(HostAttributes())}
+        request = {"route": "/v1/enrollments", "body": body}
+        self.assertEqual(self.api.network(request)["status"], 403)
+        helper = Mock(side_effect=AuthenticationError("fixture"))
+        self.authority.enrollment_authenticator = helper
+        self.assertEqual(self.api.network(request)["status"], 403)
+        helper.side_effect = None
+        for identity in (UserIdentity("dave", 1000), UserIdentity("root", 0)):
+            helper.return_value = identity
+            self.assertEqual(self.api.network(request)["status"], 403)
+        helper.return_value = UserIdentity("enroller", 1002)
+        expected = {"host_id": self.host, "credential_ref": self.key.public.credential_ref}
+        self.assertEqual(wire.result_of(self.api.network(request)), expected)
+        self.assertEqual(wire.result_of(self.api.network(request)), expected)
+        self.authority.authorizer.nss.memberships["root"] = [2002]
+        helper.return_value = UserIdentity("root", 0)
+        body["username"] = "root"
+        self.assertEqual(wire.result_of(self.api.network(request)), expected)
+        body["confirm_duplicate_machine"] = True
+        self.assertEqual(self.api.network(request)["status"], 400)
+
     def test_local_enrollment_retry_returns_original_wire_identity(self):
         body = {"derived_machine_id": MACHINE_A, "public_key": self.key.public.canonical_key,
                 "reason": "repeat install", "kind": "ssh_host",
@@ -352,6 +377,18 @@ class TLSFixtureTests(unittest.TestCase):
                     with self.assertRaises(wire.RemoteError):
                         authenticated_call(**{**kwargs, **changed})
                 self.assertEqual(len(seen), 2)  # no proof/request sent on failed TLS
+                from rollcall.client.enrollment import enroll
+                authority.enrollment_authenticator = Mock(return_value=UserIdentity("enroller", 1002))
+                enrollment = {"username": "enroller", "password": "fixture-secret",
+                              "derived_machine_id": MACHINE_A, "public_key": key.public.canonical_key,
+                              "kind": "ssh_host", "attributes": wire.normalized(HostAttributes())}
+                self.assertEqual(enroll(origin, cert_file, enrollment),
+                                 {"host_id": host, "credential_ref": key.public.credential_ref})
+                self.assertEqual(seen[-1], "/v1/enrollments")
+                authority.enrollment_authenticator.assert_called_once_with("enroller", "fixture-secret")
+                with self.assertRaises(wire.RemoteError):
+                    enroll(origin.replace("localhost", "127.0.0.1"), cert_file, enrollment)
+                authority.enrollment_authenticator.assert_called_once()
                 server.slow = True
                 start = time.monotonic()
                 with self.assertRaises(wire.RemoteError) as unavailable:
