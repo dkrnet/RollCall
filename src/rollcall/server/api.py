@@ -20,6 +20,8 @@ def _response(operation):
         body = wire.success(result)
         wire.encode(body)  # no partial or truncated successful response
         return {"status": 200, "body": body}
+    except wire.RemoteError as exc:
+        status = exc.status if exc.status in wire.ERRORS else 503
     except wire.LimitExceeded:
         status = 413
     except (AuthenticationError, AuthorityError):
@@ -55,6 +57,13 @@ class API:
             wire.encode(body)
             if route == "/v1/challenges":
                 return asdict(self.authority.issue_challenge(wire.construct(RequestClaim, body)))
+            if route == "/v1/enrollments":
+                wire.encode(body, maximum=32768)
+                data = dict(wire.object_fields(body, ("username", "password", "derived_machine_id",
+                                                       "public_key", "kind", "attributes")))
+                data["attributes"] = wire.attributes(data["attributes"])
+                host, ref = self.authority.remote_enroll(at_us=self.clock(), **data)
+                return {"host_id": host, "credential_ref": ref}
             nonce, signature, payload = wire.proof(body)
             now = self.clock()
             if route == "/v1/generations":

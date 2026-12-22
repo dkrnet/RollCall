@@ -49,13 +49,25 @@ class BoundedAuthorizer:
         return Permissions(identity, read_all=result is not None and result.read_all is True
                            and result.owner == identity)
 
+    def enrollment_identity(self, identity):
+        if type(identity) is not UserIdentity:
+            raise AuthenticationError("Invalid enrollment identity")
+        result = self._resolve({"enrollment_identity": asdict(identity)})
+        if (result is None or result.owner != identity or result.actor_uid != identity.uid
+                or result.actor_username != identity.username or not result.enrollment
+                or result.read_all or result.admin_sessions):
+            raise AuthenticationError("Enrollment group required")
+        return result.enrollment_actor()
+
     def local(self, connection):
         peer_uid = peer_credentials(connection).uid
         result = self._resolve({"uid": peer_uid})
         if peer_uid == 0:
-            # Kernel UID 0 remains privileged even when NSS is unavailable.
+            # NSS failure preserves local session administration, not enrollment.
             owner = result.owner if result is not None and result.owner is not None and result.owner.uid == 0 else None
-            return Permissions(owner, True, True, True, owner.username if owner else "uid:0", 0)
+            enrollment = bool(owner is not None and result.enrollment
+                              and result.actor_uid == 0 and result.actor_username == owner.username)
+            return Permissions(owner, True, True, enrollment, owner.username if owner else "uid:0", 0)
         if (result is None or type(result.owner) is not UserIdentity or result.owner.uid != peer_uid
                 or result.actor_uid != peer_uid or result.actor_username != result.owner.username):
             raise AuthenticationError("Cannot resolve repository-local identity")
@@ -70,6 +82,10 @@ def main():
     authorizer = Authorizer(ServerConfig(auditors_group=groups[0], admins_group=groups[1], enrollment_group=groups[2]))
     if set(request) == {"identity"}:
         result = authorizer.attested_read(wire.construct(UserIdentity, request["identity"]))
+    elif set(request) == {"enrollment_identity"}:
+        identity = wire.construct(UserIdentity, request["enrollment_identity"])
+        name, number = authorizer.enrollment_identity(identity)
+        result = Permissions(identity, enrollment=True, actor_username=name, actor_uid=number)
     else:
         wire.object_fields(request, ("uid",))
         result = authorizer._local_uid(uid(request["uid"]))

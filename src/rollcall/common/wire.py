@@ -24,16 +24,17 @@ NETWORK_ROUTES = {
     "/v1/reports": "report",
     "/v1/queries": "read",
     "/v1/attributes": "attributes",
+    "/v1/enrollments": "enrollment",
 }
 STATUS = {
     200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed", 408: "Request Timeout", 413: "Payload Too Large",
-    415: "Unsupported Media Type", 500: "Internal Server Error", 503: "Service Unavailable",
+    415: "Unsupported Media Type", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable",
 }
 ERRORS = {
     400: "invalid_request", 403: "not_authorized", 404: "not_found",
     405: "method_not_allowed", 408: "deadline_exceeded", 413: "limit_exceeded",
-    415: "unsupported_media_type", 500: "internal_error", 503: "unavailable",
+    415: "unsupported_media_type", 429: "rate_limited", 500: "internal_error", 503: "unavailable",
 }
 
 

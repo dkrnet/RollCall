@@ -37,7 +37,7 @@ repository-local admin/query ---> protected admin.sock (SO_PEERCRED)
 Only the central service initializes and opens the repository. The WSGI adapter
 has an explicit network route allowlist, does not import the repository, and
 cannot convey local peer provenance. No general-purpose proxy to admin.sock,
-no TCP listener in Python, no remote enrollment or privileged mutation method.
+no TCP listener in Python. Only routine enrollment is exposed remotely (explicitly enabled, password-authenticated); other privileged mutation methods stay local.
 The central service independently checks the configured distinct proxy UID on
 every connection, and independently checks local peer credentials on every local
 operation. TLS identity and host-key proof are separate checks. Apache is trusted
@@ -58,10 +58,10 @@ to terminate HTTPS and preserve the body, not to authorize host or user claims.
   `/run/rollcall/admin.sock`. A **root-owned** directory with no non-root
   write permission prevents path substitution; socket owner root and mode 0660.
   Proxy socket group permits only the dedicated proxy identity. Local socket
-  group (proposed `rollcall_local`) permits authorized local users/automation
+  group (`rollcall_local` by default, configurable at setup) and setup-managed ACLs for each configured role group permit authorized local users/automation
   to connect; membership grants **no application permissions**. Enrollment and
   session roles remain independently checked by NSS; root and restricted sudo
-  remain valid paths. Proxy identity must not be in the local socket group.
+  remain valid paths for authorized local operations (root needs enrollment membership too). Proxy identity must not have access via the configured socket group or role ACLs.
   Use protected filesystem/SELinux labels and finite listener backlog (initial
   proposal 16 proxy, 4 local); confirm unit naming, cleanup, activation order,
   socket access and daemon identity on RHEL before shipping.
@@ -78,7 +78,7 @@ to terminate HTTPS and preserve the body, not to authorize host or user claims.
   does not create directories or change permissions. A production unit must
   restrict access to the data path, set finite shutdown time and apply least
   privilege, process/file-descriptor/memory limits, and SELinux confinement.
-  No service, RPM, systemd or Apache configuration is automatically installed.
+  The RPM provides the service/socket and Apache configuration; setup activates it explicitly.
 - Root-owned WSGI entry script uses
   `from rollcall.server.wsgi import create_application` and
   `application = create_application("/run/rollcall/https-proxy.sock", listener_uid=0)`.
@@ -122,6 +122,7 @@ Only these paths are defined:
 | /v1/reports | Proof with normalized Report body | updated, removed, ignored, duplicate, complete_boundary_advanced |
 | /v1/queries | Proof with normalized AttestedQuery body (Phase 8 extended signed view/host_name) | legacy sessions array, or authorized host/session/status projection |
 | /v1/attributes | Proof with normalized HostAttributes body | empty object |
+| /v1/enrollments | username, password, derived_machine_id, public_key, kind, attributes (separate PAM/NSS authentication; opt-in) | host_id, credential_ref |
 
 All proof bodies are objects with exactly nonce (64 hex chars), signature
 (canonical standard base64 of the raw cryptographic signature), and body.
@@ -151,6 +152,7 @@ has `result.sessions=[]`. Errors have `{"ok":false,"error":{"code":"..."}}`.
 | 408 | deadline_exceeded | timeout |
 | 413 | limit_exceeded | input/result exceeds protocol bounds |
 | 415 | unsupported_media_type | not application/json |
+| 429 | rate_limited | enrollment authentication busy or global attempts exhausted |
 | 500 | internal_error | unexpected internal failure |
 | 503 | unavailable | storage/transport/service failure |
 
@@ -206,7 +208,7 @@ explicit audited approval. Phase 8 implements [CLI commands and query helper](cl
   without entering a work queue. WSGI maps backend failure to unavailable.
   No persistent NSS cache; failed elevated NSS lookup preserves attested own-read,
   non-root local identity failure denies local authority, kernel local root
-  remains privileged and is audited. A child process is killed on NSS timeout.
+  retains session administration/read only and is audited; enrollment authority fails closed if NSS cannot establish membership. A child process is killed on NSS timeout.
 - Client uses mandatory verified HTTPS and a short-lived internal Python worker
   with one absolute parent timeout (default 5s), including validation, local
   key reading, DNS, TLS, two exchanges and signing. Separate 2-second connection
@@ -236,3 +238,16 @@ Tests use generated temporary identities/keys/certs, temporary databases, socket
 isolated loopback TLS and isolated Unix listeners; no live Apache, PAM, remote hosts,
 production NSS/credentials, real session data or system configuration modifications.
 Actual Apache + systemd + SELinux + FIPS deployment tests remain separate gates.
+
+## Routine HTTPS enrollment
+
+POST /v1/enrollments uses strict JSON fields username, password, derived_machine_id,
+public_key, kind, attributes; maximum 32 KiB. Returns host_id and credential_ref.
+The dedicated root-owned enrollment-auth.sock accepts only the repository service
+UID and invokes PAM authentication/account management; no session or arbitrary
+command/interface. PAM returns canonical username/UID, which the central authority
+independently checks via NSS for enrollment membership. No caller-supplied groups,
+UID or duplicate confirmation. 403 denies authentication/authorization/conflicts,
+429 indicates bounded authentication capacity, and other errors use existing
+envelopes. Exact authorized repeats return the same UUID without mutation.
+Password is only sent after verified TLS and never stored or logged by RollCall. Client input options (interactive prompt, stdin, protected password file or explicit command-line password) do not alter the wire schema or repository authentication; see [RPM deployment](rpm-deployment.md#client-and-pam). The endpoint is disabled by default ([authorization] api_enrollment); server setup can enable it via --enable-api-enrollment. One active authentication and five attempts per minute globally, with bounded deadlines; no other privileged route or duplicate override.

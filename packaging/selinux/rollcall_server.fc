@@ -7,3 +7,5 @@
 /var/run/rollcall-httpd(/.*)? gen_context(system_u:object_r:httpd_var_run_t,s0)
 /usr/libexec/rollcall/wsgi(/.*)? gen_context(system_u:object_r:httpd_sys_content_t,s0)
 /usr/libexec/rollcall/empty-www(/.*)? gen_context(system_u:object_r:httpd_sys_content_t,s0)
+/usr/libexec/rollcall/enrollment-auth -- gen_context(system_u:object_r:rollcall_enrollment_auth_exec_t,s0)
+/var/run/rollcall/enrollment-auth\.sock -s gen_context(system_u:object_r:rollcall_enrollment_auth_socket_t,s0)

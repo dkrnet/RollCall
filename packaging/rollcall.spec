@@ -108,6 +108,8 @@ Requires:       rollcall-common = %{version}-%{release}
 Requires(post): rollcall-common = %{version}-%{release}
 Requires(postun): rollcall-common
 Requires:       httpd
+Requires:       pam
+Requires:       acl
 Requires:       mod_ssl
 Requires:       %{rc_wsgi_rpm}
 Requires:       mailcap
@@ -221,8 +223,8 @@ fi
 # Replace the package-owned priority-200 module, including on upgrade.
 semodule -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/rollcall_server.pp || exit 1
 if selinuxenabled; then
-    restorecon -Ri /usr/libexec/rollcall/server /etc/rollcall/server.conf \
-        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock \
+    restorecon -Ri /usr/libexec/rollcall/server /usr/libexec/rollcall/enrollment-auth /etc/rollcall/server.conf \
+        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock /run/rollcall/enrollment-auth.sock \
         /run/rollcall-httpd /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www || exit 1
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
@@ -244,7 +246,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %if %{rc_build_server}
 %preun server
 if [ "$1" -eq 0 ]; then
-    systemctl disable --now rollcall-httpd.service rollcall-admin.socket rollcall-proxy.socket >/dev/null 2>&1 || :
+    systemctl disable --now rollcall-httpd.service rollcall-admin.socket rollcall-proxy.socket rollcall-enrollment-auth.socket >/dev/null 2>&1 || :
     systemctl stop rollcall-server.service >/dev/null 2>&1 || :
 fi
 %endif
@@ -271,8 +273,8 @@ fi
 if [ "$1" -eq 0 ]; then
     semodule -s targeted -X 200 -r rollcall_server || exit 1
     if selinuxenabled; then
-        restorecon -Ri /usr/libexec/rollcall/server /etc/rollcall/server.conf \
-        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock \
+        restorecon -Ri /usr/libexec/rollcall/server /usr/libexec/rollcall/enrollment-auth /etc/rollcall/server.conf \
+        /var/lib/rollcall /run/rollcall/https-proxy.sock /run/rollcall/admin.sock /run/rollcall/enrollment-auth.sock \
         /run/rollcall-httpd /usr/libexec/rollcall/wsgi /usr/libexec/rollcall/empty-www || exit 1
     fi
 fi
@@ -316,6 +318,8 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_sbindir}/rollcall-admin
 %{_sbindir}/rollcall-server-setup
 %{_libexecdir}/rollcall/server
+%{_libexecdir}/rollcall/enrollment-auth
+%config(noreplace) %{_sysconfdir}/pam.d/rollcall-enrollment
 %{_libexecdir}/rollcall/wsgi
 %dir %{_libexecdir}/rollcall/empty-www
 %attr(0700,rollcall,rollcall) %dir %{_localstatedir}/lib/rollcall
@@ -326,6 +330,8 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_unitdir}/rollcall-httpd.service
 %{_unitdir}/rollcall-proxy.socket
 %{_unitdir}/rollcall-admin.socket
+%{_unitdir}/rollcall-enrollment-auth.socket
+%{_unitdir}/rollcall-enrollment-auth@.service
 %{_datadir}/selinux/packages/targeted/rollcall_server.pp
 %endif
 

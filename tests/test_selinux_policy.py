@@ -119,6 +119,7 @@ systemctl() { :; }
             "server": {"/usr/libexec/rollcall/server", "/etc/rollcall/server.conf",
                        "/var/lib/rollcall", "/run/rollcall/https-proxy.sock",
                        "/run/rollcall/admin.sock", "/run/rollcall-httpd",
+                       "/usr/libexec/rollcall/enrollment-auth", "/run/rollcall/enrollment-auth.sock",
                        "/usr/libexec/rollcall/wsgi", "/usr/libexec/rollcall/empty-www"},
             "client": {"/usr/libexec/rollcall/reporter", "/etc/rollcall/client.conf",
                        "/etc/rollcall/client-setup", "/run/rollcall/reporter",

@@ -55,7 +55,7 @@ class CLIViewTests(unittest.TestCase):
 
     def enroll(self, machine, hostname, open_generation=True):
         key = signer()
-        host, _ = self.authority.enroll(0, derived_machine_id=machine,public_key=key.public.canonical_key,
+        host, _ = self.authority.enroll(1002, derived_machine_id=machine,public_key=key.public.canonical_key,
                                         at_us=1,reason="fixture",attributes=HostAttributes(hostname=hostname))
         boot = fresh_id()
         identity = HostIdentity(host,boot,machine)

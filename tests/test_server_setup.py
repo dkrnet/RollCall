@@ -26,7 +26,7 @@ class ServerSetupTests(unittest.TestCase):
         self.active = False
         self.binds = []
         for name in ("etc/httpd/conf", "etc/sysconfig", "etc/pki/tls/certs",
-                     "etc/pki/tls/private", "etc/rollcall", "var/lib/rollcall"):
+                     "etc/pki/tls/private", "etc/rollcall", "var/lib/rollcall", "etc/systemd/system"):
             (self.root / name).mkdir(parents=True, mode=0o700)
         self.apache = self.root / "etc/httpd/conf/rollcall.conf"
         self.env = self.root / "etc/sysconfig/rollcall-server"
@@ -36,6 +36,13 @@ class ServerSetupTests(unittest.TestCase):
         self.env.chmod(0o600)
         self.tls = [self.root / name for name in ("etc/pki/tls/certs/rollcall.crt",
                     "etc/pki/tls/private/rollcall.key", "etc/rollcall/repository-ca.pem")]
+        self.config = self.root / "etc/rollcall/server.conf"
+        self.config.write_bytes((ROOT / "config/server.conf.example").read_bytes())
+        self.config.chmod(0o640)
+        self.dropin = self.root / "etc/systemd/system/rollcall-admin.socket.d/60-rollcall-setup.conf"
+        self.groups = {"rollcall_local": 100, "rollcall_admins": 101, "rollcall_auditors": 102,
+                       "rollcall_enrollment": 103, "ipa-admins@example.com": 201,
+                       "ipa-auditors": 202, "ipa-enrollers": 203, "ipa-local": 204}
         self.database = self.root / "var/lib/rollcall/existing-db"
         self.database.write_bytes(b"persistent repository")
 
@@ -43,7 +50,15 @@ class ServerSetupTests(unittest.TestCase):
         self.calls.append(args)
         status = 0
         data = b""
-        if args[0] == "/usr/bin/getent":
+        if args[:2] == ["/usr/bin/getent", "group"]:
+            name = next((name for name, gid in self.groups.items()
+                         if args[2] in (name, str(gid))), None)
+            if name is None:
+                raise setup.SetupError("group not found")
+            data = f"{name}:x:{self.groups[name]}:\n".encode()
+        if args[:2] == ["/usr/bin/id", "-G"]:
+            data = b"999"
+        if args[:2] == ["/usr/bin/getent", "ahostsv4"]:
             data = b"192.0.2.10 STREAM repository.example\n192.0.2.10 DGRAM\n"
         if args[:2] == [setup.SYSTEMCTL, "is-active"]:
             status = 0 if self.active else 3
@@ -84,6 +99,46 @@ class ServerSetupTests(unittest.TestCase):
             self.invoke()
             self.assertEqual(before, (self.apache.stat().st_ino, self.env.stat().st_ino))
             self.assertEqual(self.binds, [("192.0.2.10", 0), ("192.0.2.10", 8443), ("192.0.2.10", 0)])
+
+    def test_group_options_and_api_applied_before_start_and_resume(self):
+        from rollcall.server.config import load_server_config
+        self.install_fixture()
+        with self.config.open("a") as stream:
+            stream.write("\n")
+        with patch.object(setup, "validate_tls"):
+            self.invoke("--admins-group", "ipa-admins@example.com", "--auditors-group", "ipa-auditors",
+                        "--enrollment-group", "ipa-enrollers", "--local-group", "ipa-local",
+                        "--enable-api-enrollment")
+            config = load_server_config(self.config)
+            self.assertEqual((config.admins_group, config.auditors_group, config.enrollment_group,
+                              config.local_group, config.api_enrollment),
+                             ("ipa-admins@example.com", "ipa-auditors", "ipa-enrollers", "ipa-local", True))
+            self.assertEqual(self.config.stat().st_mode & 0o777, 0o640)
+            self.assertIn("SocketGroup=204", self.dropin.read_text())
+            self.assertIn("g:201:rw,g:202:rw,g:203:rw,m::rw,o::---", self.dropin.read_text())
+            self.assertLess(self.calls.index([setup.SYSTEMCTL, "daemon-reload"]),
+                            self.calls.index([setup.SYSTEMCTL, "start", setup.HTTPD]))
+            before = self.config.stat().st_ino, self.dropin.stat().st_ino
+            self.invoke()
+            self.assertEqual(before, (self.config.stat().st_ino, self.dropin.stat().st_ino))
+            with self.assertRaises(setup.SetupError):
+                self.invoke("--admins-group", "rollcall_admins")
+            self.assertEqual(load_server_config(self.config), config)
+            self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "restart"] for c in self.calls))
+
+    def test_bad_groups_refused_before_writing(self):
+        self.install_fixture()
+        before = self.config.read_bytes()
+        with patch.object(setup, "validate_tls"):
+            for group in ("missing", "bad;group", "bad\nname"):
+                with self.assertRaises(setup.SetupError):
+                    self.invoke("--admins-group", group)
+            self.groups["proxy-overlap"] = 999
+            with self.assertRaises(setup.SetupError):
+                self.invoke("--admins-group", "proxy-overlap")
+        self.assertFalse(self.dropin.exists())
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "start"] for c in self.calls))
 
     def test_test_tls_and_explicit_activation_options(self):
         with patch.object(setup, "test_bundle", return_value=BUNDLE) as generate, \

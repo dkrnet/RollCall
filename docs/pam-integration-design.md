@@ -307,7 +307,7 @@ a consumed notice.
 
 ## 4. Isolated live validation plan
 
-No PAM changes by default. The source-test installer now supports explicit --pam-test and separate activation confirmation; see [the live checklist](manual-test-deployment.md#phase-9--optional-pam-login-notification-testing). Before any isolated test, keep an
+No login PAM changes by default. Use the RPM-installed setup --enable-pam or --disable-pam options and [current acceptance checklist](rpm-deployment.md#phase-10c-acceptance-checklist). The following source-test stack examples are historical design references only; the source installer is retired for new installs. The separate repository PAM enrollment service authenticates enrollment accounts and does not open login sessions or activate the client PAM module. Before any isolated test, keep an
 independent access/recovery path and back up the specific service
 configuration; review the local stack and the systemd-logind integration.
 Use the module as an optional **session** entry only, after required

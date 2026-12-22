@@ -1,0 +1,14 @@
+[Unit]
+Description=RollCall private PAM authentication socket
+After=systemd-tmpfiles-setup.service
+
+[Socket]
+ListenStream=/run/rollcall/enrollment-auth.sock
+Accept=yes
+SocketUser=root
+SocketGroup=rollcall
+SocketMode=0660
+DirectoryMode=0755
+Backlog=2
+MaxConnections=1
+RemoveOnStop=yes

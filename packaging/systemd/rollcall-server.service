@@ -1,7 +1,7 @@
 [Unit]
 Description=RollCall central repository
-Requires=rollcall-proxy.socket rollcall-admin.socket
-After=rollcall-proxy.socket rollcall-admin.socket
+Requires=rollcall-proxy.socket rollcall-admin.socket rollcall-enrollment-auth.socket
+After=rollcall-proxy.socket rollcall-admin.socket rollcall-enrollment-auth.socket
 ConditionPathExists=/etc/sysconfig/rollcall-server
 
 ConditionSecurity=selinux
@@ -16,6 +16,7 @@ EnvironmentFile=/etc/sysconfig/rollcall-server
 ExecStart=/usr/libexec/rollcall/server
 UMask=0077
 NoNewPrivileges=yes
+LimitCORE=0
 PrivateTmp=yes
 Restart=on-failure
 RestartSec=5s

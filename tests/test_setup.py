@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Isolated RPM client setup tests; no real SSH, systemd or machine identities."""
+"""Isolated RPM client setup tests; no real HTTPS, systemd or machine identities."""
 import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import sys
@@ -19,98 +20,17 @@ DERIVATIVE = "a" * 64
 CA = b"fixture CA"
 VALIDATE_CA = setup.validate_ca
 SELECT_KEY = setup.select_key
+ENROLL_API = setup.enroll_api
 PUBLIC = SimpleNamespace(canonical_key="ssh-rsa AAAA", credential_ref="fixture")
 
 
 class SetupTests(unittest.TestCase):
-    def test_endpoint_ssh_and_remote_command(self):
+    def test_endpoint(self):
         self.assertEqual(setup.origin_for("Repo.Example", 8443), "https://repo.example:8443")
         self.assertEqual(setup.origin_for("repo.example", 443), "https://repo.example")
         for host in ("-oProxyCommand", "a@b", "https://repo", "a..b", "a;id", "a.-b"):
             with self.assertRaises(setup.SetupError):
                 setup.origin_for(host, 8443)
-        for batch in (True, False):
-            args = setup.ssh_args("repo", "admin", batch, enrollment=True)
-            self.assertIn("ForwardAgent=no", args)
-            self.assertIn("StrictHostKeyChecking=" + ("yes" if batch else "ask"), args)
-            self.assertIn("-T" if batch else "-tt", args)
-        with self.assertRaises(setup.SetupError):
-            setup.ssh_args("repo", "-x", True)
-        for sudo, batch, expected in ((False, True, "$(/usr/sbin/rollcall-admin"),
-                                      (True, False, "$(sudo -p 'RollCall repository sudo password: ' /usr/sbin/rollcall-admin"),
-                                      (True, True, "$(sudo -n /usr/sbin/rollcall-admin")):
-            cmd = setup.remote_command(DERIVATIVE, "ssh_host", "test-host", PUBLIC.canonical_key, sudo, batch)
-            self.assertIn(expected, cmd)
-            self.assertIn("base64 -d", cmd)
-            self.assertNotIn("PRIVATE KEY", cmd)
-        with self.assertRaises(setup.SetupError):
-            setup.remote_command(DERIVATIVE, "ssh_host", "a;id", PUBLIC.canonical_key, False, True)
-
-    def test_private_connection_reuse_cleanup_and_passwordless_defaults(self):
-        with patch("rollcall.client.setup.subprocess.run") as run, setup.SSHConnection(self.args) as connection:
-            first = connection.command()
-            second = connection.command(enrollment=True)
-            self.assertIn("ControlMaster=auto", first)
-            self.assertIn("ControlPersist=300", first)
-            self.assertIn("ControlPath=" + str(connection.control), first)
-            self.assertIn("ControlPath=" + str(connection.control), second)
-            self.assertEqual(connection.control.parent.stat().st_mode & 0o777, 0o700)
-            self.assertIn("BatchMode=yes", first)
-            self.assertNotIn("PreferredAuthentications=password", first)
-            connection.control.touch()
-            control_dir = connection.control.parent
-        self.assertIn("-O", run.call_args.args[0])
-        self.assertIn("exit", run.call_args.args[0])
-        self.assertFalse(control_dir.exists())
-        self.args.batch = False
-        self.args.identity_file = Path("/fixture/key with spaces")
-        with patch("builtins.input") as prompt, setup.SSHConnection(self.args) as connection:
-            command = connection.command()
-            self.assertIn("BatchMode=no", command)
-            self.assertIn("StrictHostKeyChecking=ask", command)
-            self.assertIn("-T", command)
-            self.assertEqual(command[command.index("-i") + 1], str(self.args.identity_file))
-            self.assertNotIn("PreferredAuthentications=password", command)
-            prompt.assert_not_called()
-
-    def test_connection_cleanup_preserves_failure(self):
-        with patch("rollcall.client.setup.subprocess.run", side_effect=OSError("fixture")) as run:
-            with self.assertRaisesRegex(setup.SetupError, "original"):
-                with setup.SSHConnection(self.args) as connection:
-                    connection.command()
-                    connection.control.touch()
-                    directory = connection.control.parent
-                    raise setup.SetupError("original")
-        run.assert_called_once()
-        self.assertFalse(directory.exists())
-
-    def test_ssh_output_capture_hides_noise_and_relays_only_sudo_prompt(self):
-        command = [sys.executable, "-c",
-                   "import sys,time; sys.stderr.write('ssh noise'); sys.stderr.flush(); "
-                   "sys.stdout.write('banner: RollCall repository '); sys.stdout.flush(); "
-                   "time.sleep(.05); sys.stdout.write('sudo password: result')"]
-        with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
-            captured = setup.capture_ssh(command, timeout=5, maximum=1024, stage="test", sudo_prompt=True)
-        self.assertIn(b"result", captured)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), setup.SUDO_PROMPT.decode())
-        out, err = io.BytesIO(), io.BytesIO()
-        with patch.object(setup.sys, "stdout", SimpleNamespace(buffer=out)), \
-                patch.object(setup.sys, "stderr", SimpleNamespace(buffer=err)):
-            self.assertEqual(setup.capture_ssh(command, timeout=5, maximum=1024,
-                                              stage="test", show_output=True), captured)
-        self.assertEqual(out.getvalue(), captured)
-        self.assertEqual(err.getvalue(), b"ssh noise")
-        with self.assertRaisesRegex(setup.SetupError, "output exceeds limit"):
-            setup.capture_ssh(command, timeout=5, maximum=1, stage="test")
-        with patch.object(setup, "MAX_RESULT", 1), self.assertRaisesRegex(setup.SetupError, "output exceeds limit"):
-            setup.capture_ssh(command, timeout=5, maximum=1024, stage="test")
-        with self.assertRaisesRegex(setup.SetupError, "deadline"):
-            setup.capture_ssh([sys.executable, "-c", "import time; time.sleep(2)"],
-                              timeout=.1, maximum=1024, stage="test")
-        with self.assertRaisesRegex(setup.SetupError, "failed"):
-            setup.capture_ssh([sys.executable, "-c", "raise SystemExit(1)"],
-                              timeout=5, maximum=1024, stage="test")
 
     def test_key_fallback_and_saved_key_no_regeneration(self):
         fake = SimpleNamespace(CryptoPolicy=SimpleNamespace(system=lambda: object()))
@@ -134,14 +54,6 @@ class SetupTests(unittest.TestCase):
                 SELECT_KEY(self.state, {"key_path": "/etc/ssh/ssh_host_rsa_key"})
             run.assert_not_called()
 
-    def test_acknowledgement_strict(self):
-        raw = b'prompt\r\nROLLCALL_ENROLLMENT_RESULT=' + json.dumps(
-            {"version": 1, "ok": True, "result": {"host_id": HOST}}).encode() + b'\r\n'
-        self.assertEqual(setup.result_id(raw), HOST)
-        for data in (b"", raw + raw, raw.replace(b"true", b"false"), raw.replace(b'"version": 1', b'"version": 2')):
-            with self.assertRaises(setup.SetupError):
-                setup.result_id(data)
-
     def test_invalid_ca(self):
         for raw in (b"", b"-----BEGIN PRIVATE KEY-----\nabc", b"a" * (setup.MAX_CA+1)):
             with self.assertRaises(setup.SetupError):
@@ -153,21 +65,168 @@ class SetupTests(unittest.TestCase):
         self.config = Path(directory.name) / "client.conf"
         self.config.write_text("[client]\n[login]\ndialog_modal = true\n")
         self.config.chmod(0o600)
-        self.args = argparse.Namespace(repository="repo.example", port=8443, ssh_user="admin",
-                                      batch=True, sudo=False, show_ssh_output=False, identity_file=None, ca_file=None, ca_sha256=None,
-                                      host_id=None, retry_confirmed=False)
+        self.args = argparse.Namespace(repository="repo.example", port=8443, user="admin",
+                                      password=None, password_file=None, password_stdin=False, ca_file=None, ca_sha256=None)
         self.state = self.config.parent / "client-setup"
         for target, values in (
                 ("rollcall.client.host_identity.local_identifiers", {"return_value": (HOST, DERIVATIVE)}),
-                ("rollcall.client.setup.fetch_ca", {"return_value": CA}),
+                ("rollcall.client.setup.system_ca", {"return_value": CA}),
                 ("rollcall.client.setup.validate_ca", {}),
                 ("rollcall.client.setup.check_tls", {}),
                 ("rollcall.client.setup.select_key", {"return_value": (Path("/etc/ssh/ssh_host_rsa_key"), "ssh_host", PUBLIC)}),
-                ("rollcall.client.setup.enroll_ssh", {"return_value": HOST}),
+                ("rollcall.client.setup.enroll_api", {"return_value": HOST}),
                 ("rollcall.client.setup.start_reporter", {})):
             mocked = patch(target, **values)
             setattr(self, target.split(".")[-1], mocked.start())
             self.addCleanup(mocked.stop)
+
+    def test_enrollment_credential_sources(self):
+        # RT-ENROLL-003: all input modes produce the same credentials without echo.
+        fixture = " fixture password "
+        with patch("builtins.input", return_value="account") as username, \
+                patch.object(setup.getpass, "getpass", return_value=fixture) as prompt:
+            args = argparse.Namespace(user=None, password=None, password_file=None, password_stdin=False)
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            args.user = "account"
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            username.assert_called_once()
+            self.assertEqual(prompt.call_count, 2)
+            prompt.reset_mock()
+            args.password = fixture
+            self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            args.password = None
+            args.password_stdin = True
+            with patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(fixture.encode() + b"\n"))):
+                self.assertEqual(setup.enrollment_credentials(args), ("account", fixture))
+            prompt.assert_not_called()
+
+    def test_invalid_password_and_conflicting_options(self):
+        for secret in ("", "x" * 1025, "x\x00y"):
+            with self.assertRaises(setup.SetupError):
+                setup.enrollment_credentials(argparse.Namespace(
+                    user="account", password=secret, password_file=None, password_stdin=False))
+        for argv in (
+                ["repo.example", "--password", "fixture-secret"],
+                ["repo.example", "--password-stdin"],
+                ["repo.example", "--password-file", "/fixture"],
+                ["repo.example", "--user", "account", "--password-file", "/fixture", "--password-stdin"],
+                ["repo.example", "--user", "account", "--password-file", "/fixture", "--password", "fixture-secret"],
+                ["--disable-pam", "--user", "account", "--password-file", "/fixture"],
+                ["repo.example", "--user", "account", "--password", "fixture-secret", "--password-stdin"],
+                ["--enable-pam", "--user", "account", "--password", "fixture-secret"],
+                ["repo.example", "--user", "account", "--password", "fixture-secret", "extra-fixture-secret"]):
+            output = io.StringIO()
+            with patch.object(setup.os, "geteuid", return_value=0), \
+                    patch.object(setup, "configure") as configure, redirect_stderr(output):
+                with self.assertRaises(SystemExit) as exc:
+                    setup.main(argv)
+                self.assertEqual(exc.exception.code, 2)
+                configure.assert_not_called()
+            self.assertNotIn("fixture-secret", output.getvalue())
+
+    def root_file_stat(self, path, uid=0):
+        # Exercise real open, file type, mode and link count on unprivileged CI.
+        inode = path.stat().st_ino
+        original = os.fstat
+        def fstat(fd):
+            info = original(fd)
+            if info.st_ino == inode:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=uid, st_nlink=info.st_nlink)
+            return info
+        return patch.object(setup.os, "fstat", side_effect=fstat)
+
+    def test_password_file_contents_and_modes(self):
+        path = self.config.parent / "password"
+        fixtures = ((b" fixture password ", " fixture password "),
+                    (b" fixture password \n", " fixture password "),
+                    (b"x" * 1024 + b"\n", "x" * 1024),
+                    ("café\n".encode(), "café"))
+        for mode in (0o400, 0o600):
+            for raw, expected in fixtures:
+                # Recreate mode-0400 fixtures without requiring root write permission.
+                if path.exists():
+                    path.unlink()
+                path.write_bytes(raw)
+                path.chmod(mode)
+                with self.root_file_stat(path):
+                    args = argparse.Namespace(user="account", password=None,
+                                              password_file=path, password_stdin=False)
+                    self.assertEqual(setup.enrollment_credentials(args), ("account", expected))
+                self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        path.write_bytes(b"fixture")
+        for mode in (0o644, 0o640, 0o660, 0o700, 0o200, 0o4600):
+            path.chmod(mode)
+            with self.root_file_stat(path), self.assertRaises(setup.SetupError):
+                setup.read_password_file(path)
+        path.chmod(0o600)
+        with self.root_file_stat(path, uid=12345), self.assertRaises(setup.SetupError):
+            setup.read_password_file(path)
+        for raw in (b"", b"\n", b"\xff", b"x\x00y", b"x\ny", b"x\r\n", b"x" * 1025, b"x" * 2048):
+            path.write_bytes(raw)
+            with self.root_file_stat(path), self.assertRaises(setup.SetupError):
+                setup.read_password_file(path)
+
+    def test_password_file_rejects_unsafe_paths(self):
+        path = self.config.parent / "password"
+        path.write_bytes(b"fixture")
+        path.chmod(0o600)
+        symlink = self.config.parent / "symlink"
+        symlink.symlink_to(path)
+        hardlink = self.config.parent / "hardlink"
+        os.link(path, hardlink)
+        fifo = self.config.parent / "fifo"
+        os.mkfifo(fifo, 0o600)
+        with self.root_file_stat(path):
+            for bad in (path, hardlink, symlink, fifo, self.config.parent,
+                        self.config.parent / "missing"):
+                with self.assertRaises(setup.SetupError):
+                    setup.read_password_file(bad)
+
+    def test_password_file_cli_accepts_explicit_username_and_path(self):
+        output = io.StringIO()
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "configure", return_value=HOST) as configure, \
+                redirect_stderr(output), redirect_stdout(output):
+            self.assertEqual(setup.main(["repo.example", "--user", "account",
+                                         "--password-file", "/run/fixture"]), 0)
+        self.assertEqual(configure.call_args.args[0].password_file, Path("/run/fixture"))
+        self.assertNotIn("Warning:", output.getvalue())
+
+    def test_password_file_only_read_for_actual_enrollment_and_not_persisted(self):
+        path = self.config.parent / "password"
+        path.write_bytes(b"fixture-secret\n")
+        path.chmod(0o600)
+        self.args.password_file = path
+        self.enroll_api.side_effect = ENROLL_API
+        with self.root_file_stat(path), patch("rollcall.client.enrollment.enroll",
+                return_value={"host_id": HOST, "credential_ref": PUBLIC.credential_ref}) as enroll:
+            self.check_tls.side_effect = OSError("TLS verification failed")
+            with patch.object(setup, "read_password_file", wraps=setup.read_password_file) as read:
+                with self.assertRaises(OSError):
+                    setup.configure(self.args, self.config)
+                read.assert_not_called()
+            enroll.assert_not_called()
+            self.check_tls.side_effect = None
+            self.assertEqual(setup.configure(self.args, self.config), HOST)
+            self.assertEqual(enroll.call_args.args[2]["password"], "fixture-secret")
+            self.assertEqual(path.read_bytes(), b"fixture-secret\n")
+            for persisted in (self.config, self.state / "state.json"):
+                self.assertNotIn(b"fixture-secret", persisted.read_bytes())
+            path.unlink()
+            self.assertEqual(setup.configure(self.args, self.config), HOST)
+            enroll.assert_called_once()
+
+    def test_explicit_password_warning_and_no_echo(self):
+        output = io.StringIO()
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "configure", return_value=HOST) as configure, \
+                redirect_stderr(output), redirect_stdout(output):
+            self.assertEqual(setup.main(["repo.example", "--user", "account",
+                                         "--password", "fixture-secret"]), 0)
+        self.assertEqual(configure.call_args.args[0].password, "fixture-secret")
+        self.assertIn("Warning:", output.getvalue())
+        self.assertNotIn("fixture-secret", output.getvalue())
 
     def test_confirmed_resume_preserves_config_and_no_second_enrollment(self):
         self.assertEqual(setup.configure(self.args, self.config), HOST)
@@ -177,35 +236,31 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(config.host_id, HOST)
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(setup.configure(self.args, self.config), HOST)
-        self.enroll_ssh.assert_called_once()
-        self.fetch_ca.assert_called_once()
-        self.assertIs(self.fetch_ca.call_args.args[0], self.enroll_ssh.call_args.args[0])
+        self.enroll_api.assert_called_once()
+        self.system_ca.assert_called_once()
         (self.state / "ca.pem").write_bytes(b"changed")
         with self.assertRaises(setup.SetupError):
             setup.configure(self.args, self.config)
-        self.enroll_ssh.assert_called_once()
+        self.enroll_api.assert_called_once()
 
-    def test_uncertain_write_manual_resume(self):
-        self.enroll_ssh.side_effect = setup.SetupError("lost response")
+    def test_uncertain_write_exact_retry(self):
+        self.enroll_api.side_effect = setup.SetupError("lost response")
         with self.assertRaises(setup.SetupError):
             setup.configure(self.args, self.config)
         self.assertTrue(json.loads((self.state / "state.json").read_text())["attempted"])
-        with self.assertRaises(setup.SetupError):
-            setup.configure(self.args, self.config)
-        self.enroll_ssh.assert_called_once()
-        self.args.host_id = HOST
+        self.enroll_api.side_effect = None
         self.assertEqual(setup.configure(self.args, self.config), HOST)
-        self.enroll_ssh.assert_called_once()
+        self.assertEqual(self.enroll_api.call_count, 2)
+        self.system_ca.assert_called_once()
 
     def test_uncertain_pinned_ca_mismatch(self):
-        self.enroll_ssh.side_effect = setup.SetupError("lost response")
+        self.enroll_api.side_effect = setup.SetupError("lost response")
         with self.assertRaises(setup.SetupError):
             setup.configure(self.args, self.config)
-        self.args.retry_confirmed = True
-        self.fetch_ca.return_value = b"different CA"
+        (self.state / "ca.pem").write_bytes(b"different CA")
         with self.assertRaises(setup.SetupError):
             setup.configure(self.args, self.config)
-        self.enroll_ssh.assert_called_once()
+        self.enroll_api.assert_called_once()
 
     def test_manual_ca_hash_and_tls_failure_prevent_enrollment(self):
         self.args.ca_file = self.config.parent / "manual.pem"
@@ -217,8 +272,8 @@ class SetupTests(unittest.TestCase):
         self.check_tls.side_effect = OSError("TLS verification failed")
         with self.assertRaises(OSError):
             setup.configure(self.args, self.config)
-        self.enroll_ssh.assert_not_called()
-        self.fetch_ca.assert_not_called()
+        self.enroll_api.assert_not_called()
+        self.system_ca.assert_not_called()
 
     def test_confirmed_response_recovers_from_start_failure(self):
         self.start_reporter.side_effect = OSError("not ready")
@@ -226,7 +281,7 @@ class SetupTests(unittest.TestCase):
             setup.configure(self.args, self.config)
         self.start_reporter.side_effect = None
         self.assertEqual(setup.configure(self.args, self.config), HOST)
-        self.enroll_ssh.assert_called_once()
+        self.enroll_api.assert_called_once()
 
 
 if __name__ == "__main__":

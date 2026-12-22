@@ -69,6 +69,8 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, polic
     if "server" in roles:
         launcher("/usr/sbin/rollcall-admin", "rollcall.server.admin_cli")
         launcher("/usr/sbin/rollcall-server-setup", "rollcall.server.setup")
+        launcher("/usr/libexec/rollcall/enrollment-auth", "rollcall.server.pam_auth")
+        put(ROOT / "config/server-pam/rollcall-enrollment", "/etc/pam.d/rollcall-enrollment")
         # Exec in-place: systemd LISTEN_PID remains valid.
         write("/usr/libexec/rollcall/server",
               '#!/bin/bash\nset -eu\n'
@@ -82,7 +84,8 @@ def stage(root, python, purelib, libdir, unitdir, tmpfilesdir, pam_module, polic
             target = "/etc/httpd/conf/" if name.endswith(".conf") else "/usr/libexec/rollcall/wsgi/"
             put(ROOT / "packaging/apache" / name, target + name)
         for name in ("rollcall-server.service", "rollcall-httpd.service",
-                     "rollcall-admin.socket", "rollcall-proxy.socket"):
+                     "rollcall-admin.socket", "rollcall-proxy.socket",
+                     "rollcall-enrollment-auth.socket", "rollcall-enrollment-auth@.service"):
             put(units / name, Path(unitdir) / name)
         dest("/usr/libexec/rollcall/empty-www").mkdir(exist_ok=True)
         dest("/var/lib/rollcall").mkdir(parents=True, exist_ok=True, mode=0o700)

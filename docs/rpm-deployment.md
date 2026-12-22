@@ -80,7 +80,7 @@ for each artifact before approving installation. A basic build and the
 
 - `rollcall-common`: shared Python code, root-owned runtime parent and docs.
 - `rollcall-server`: central service, local admin CLI in /usr/sbin, two
-  distinct Unix sockets, standalone /etc/httpd/conf/rollcall.conf, WSGI
+  distinct Unix sockets, isolated PAM enrollment helper, dedicated PAM auth/account stack, vendor acl dependency, standalone /etc/httpd/conf/rollcall.conf, WSGI
   script and server configuration. Dedicated non-login accounts rollcall
   (database owner) and rollcall_proxy (WSGI process); neither may administer
   hosts merely by running as a service account.
@@ -158,6 +158,41 @@ maintenance procedure; do not remove retained state to bypass a conflict.
 If setup reports a failure, inspect `httpd -t -f /etc/httpd/conf/rollcall.conf`
 and `journalctl -u rollcall-server -u rollcall-httpd` before retrying.
 
+Set authorization groups at initial setup, before the first service start:
+
+```bash
+sudo rollcall-server-setup repository.example --test-tls \
+    --admins-group site-rollcall-admins \
+    --auditors-group site-rollcall-auditors \
+    --enrollment-group site-rollcall-enrollment \
+    --enable-api-enrollment
+```
+
+Use canonical group names returned by `getent group GROUP`; both local and
+centrally managed POSIX groups use the same NSS lookup. FreeIPA, Active
+Directory and LDAP are examples of identity providers that can expose such
+groups through SSSD. SSSD is a client-side identity and authentication
+service, not a separate kind of group. RollCall has no direct dependency
+on a particular identity provider or on SSSD. All group options are optional:
+defaults are rollcall_admins,
+rollcall_auditors, rollcall_enrollment, and rollcall_local (or previously saved
+settings). `--local-group GROUP` selects an optional additional socket-access
+group (not an authorization role by itself). Setup validates NSS names and
+reverse GID lookups, preserves other config values, and configures the
+root-owned admin socket with ACLs for all three role groups. Members do not
+also need to join rollcall_local. The setup-managed systemd drop-in applies
+the ACL at every socket startup, using resolved numeric GIDs to avoid a boot
+dependency on directory-service availability. No manual daemon restart or reboot is needed after
+initial setup; `systemctl daemon-reload` is done before startup. Check the
+actual socket ACL using `getfacl -n /run/rollcall/admin.sock`.
+If changing an existing running site's role names or GIDs, stop the RollCall
+services and admin socket first and rerun setup; no live role reconfiguration
+is attempted. Re-run setup after group GID changes. A user whose memberships
+were changed since login still needs a new login to obtain kernel groups.
+Unrelated manual admin socket drop-ins require manual maintenance.
+The setup-managed drop-in is retained with configuration across RPM erase;
+remove it explicitly when intentionally discarding the configuration.
+
 Add `--enable` to enable RollCall at boot after verification. By default
 the firewall is not modified. With site authorization, explicitly add
 `--firewall-zone ZONE` to open the selected TCP port in that existing
@@ -174,31 +209,25 @@ Apache config listens only on loopback until the administrator explicitly
 sets the desired address and DNS name. It is outside conf.d and only the
 dedicated rollcall-httpd.service loads it. Do not add it to another Apache
 instance's include list. Configure site-provided server certificate/key,
-publish the verified public CA certificate bundle (no private key) at `/etc/rollcall/repository-ca.pem`, readable by the SSH enrollment administrator, and set
+publish the verified public CA certificate bundle (no private key) at `/etc/rollcall/repository-ca.pem`, available for administrator-verified CA distribution, and set
 ROLLCALL_AUDIENCE in /etc/sysconfig/rollcall-server to the exact HTTPS
 origin (including port). Ensure the TLS certificate SAN matches that name.
 Check the site Apache modules, socket permissions and labels; do not change
 another service's port or TLS policy. Firewall opening is an explicit site
 decision, not an RPM install action.
 
-The root-owned socket paths use group rollcall_proxy for HTTPS, and
-rollcall_local for repository-local administration. Add authorized users to
-rollcall_local for socket access and the appropriate distinct central NSS
-roles (rollcall_enrollment, rollcall_admins, rollcall_auditors); refresh login
-group memberships. FreeIPA/SSSD-backed groups can be used rather than local
-groups: use their canonical NSS names in the `[groups]` settings of
-`/etc/rollcall/server.conf`, and set `SocketGroup=your_ipa_access_group`
-under `[Socket]` with `systemctl edit rollcall-admin.socket`. Stop
-`rollcall-httpd`, `rollcall-server`, `rollcall-admin.socket` and
-`rollcall-proxy.socket`, run `systemctl daemon-reload`, then start
-`rollcall-httpd` to recreate the listeners and reload role configuration.
-Use a fresh login so supplementary groups are current; verify `id`,
-`getent group GROUP`, `ls -lZ /run/rollcall/admin.sock`, and
-`rollcall-admin hosts --all` as the authorized non-root account. Enrollment
-testing must omit `--sudo` to exercise the enrollment group. Repository-local root remains authorized. No group grants
-network administrative mutation. Preserve the 0700 rollcall-owned
-/var/lib/rollcall directory. The service uses the systemd named socket
-descriptors and authenticates proxy UID separately from local callers.
+The root-owned proxy socket remains restricted to rollcall_proxy. The
+repository-local admin socket uses rollcall_local by default, with ACLs for
+the three configured role groups when configured through server setup.
+For manual deployment without the setup-managed drop-in, configure an
+appropriate local socket access group separately, and ensure all local
+administrative users belong to it. Never grant the proxy account local
+administrative socket access. The central service checks role membership
+independently on every request, including for centrally managed identities exposed through NSS.
+Enrollment requires the configured enrollment group, including root.
+Use a fresh login if the user's OS supplementary group membership changed;
+membership already present in the current login is sufficient.
+Preserve the 0700 rollcall-owned /var/lib/rollcall directory.
 
 After policy qualification and configuration, start explicitly via
 `systemctl start rollcall-httpd.service` (creates the Apache runtime directory,
@@ -210,74 +239,94 @@ TLS endpoint with the verified CA, and use
 
 ### Client and PAM
 
-The installed client.conf is deliberately incomplete: no invented UUID,
-CA or origin. After production policy qualification, invoke the client setup
-command explicitly (it is never called by an RPM scriptlet):
+If not already enabled through `--enable-api-enrollment` during server setup, explicitly enable routine enrollment in `/etc/rollcall/server.conf`:
 
-```bash
-sudo rollcall-setup repository.example --ssh-user enrollment-admin
-# Optional repository-side sudo and a different HTTPS port:
-sudo rollcall-setup repository.example --port 443 --ssh-user enrollment-admin --sudo
-# Noninteractive operation with an independently preverified SSH host key:
-sudo rollcall-setup repository.example --ssh-user enrollment-admin --batch
+```ini
+[authorization]
+api_enrollment = true
 ```
 
-Default HTTPS port is 8443; the SSH connection uses port 22. The utility
-uses the local root SSH identity and standard known-hosts files, with
-independent host-key verification (check the fingerprint out of band on first
-use). It intentionally does not load arbitrary SSH configuration, forward
-agents or collect passwords. CA retrieval and enrollment reuse an authenticated
-SSH connection where available, via a private per-invocation control socket
-closed at setup completion (five-minute idle fallback). SSH itself selects
-authentication: passwordless SSH works without a password prompt, and SSH
-prompts directly on the controlling terminal only when necessary. The default
-SSH login keys available to local root or its SSH agent are used; use
-`--identity-file /absolute/path/to/key` for a nondefault login key.
-Direct enrollment is the default; `--sudo` uses remote sudo (interactive
-terminal with a distinct password prompt if needed, or `sudo -n` in explicit
-batch mode). Routine SSH and remote output is bounded and suppressed; no
-authentication transcript is saved. If unusual SSH/sudo authentication prompts
-or diagnostics are needed, explicitly use `--show-ssh-output` in interactive
-mode. `--batch` never requests credentials. The server publishes the public CA at
-the path above. The setup validates the public PEM, pins its digest and
-verifies the HTTPS hostname and certificate before any enrollment. It chooses
-a compatible root-owned SSH RSA, ECDSA or Ed25519 key, or creates a dedicated
-RSA key without changing SSH key permissions. Only the public key and
-necessary enrollment attributes are sent via administrator SSH; the protected
-local rollcall-admin mediates the write.
+If changing an already running repository, restart the upgraded repository services (including the new socket). For first setup with --enable-api-enrollment, no restart is needed. Verify the listener is active:
 
-Setup retains its root-only state, pinned CA and any dedicated key in
-`/etc/rollcall/client-setup/` (including after RPM erase). It preserves the
-existing configuration settings, although INI comments and formatting are
-normalized on first setup. It will not overwrite a different or manually
-configured enrollment. A confirmed UUID is persisted before configuration
-and service activation, so a failed startup can be resumed with the same
-command without a second enrollment. On success the reporter is restarted
-and checked active, not enabled; confirm repository receipt and explicitly
-enable it if desired. An active service does not prove a successful report.
+```bash
+sudo systemctl daemon-reload
+sudo systemctl stop rollcall-httpd rollcall-server rollcall-admin.socket rollcall-proxy.socket rollcall-enrollment-auth.socket
+sudo systemctl start rollcall-httpd
+sudo systemctl status rollcall-enrollment-auth.socket
+```
 
-If an enrollment acknowledgement is missing, independently inspect the
-repository host and credential binding. Use `--host-id UUID` only after
-verifying the assigned UUID belongs to this exact machine derivative and
-trusted key; use `--retry-confirmed` only after verifying no enrollment was
-created. Setup refuses a changed pinned CA or key, changed origin, and an
-unconfirmed retry. For verified manual CA transfer, use `--ca-file PATH
---ca-sha256 TRUSTED_DIGEST`; the digest must be obtained independently.
-A changed repository trust anchor or credential requires administrator-led
-manual recovery, not removal of state to bypass the guard. For a prepared
-setup, the private state.json identifies the selected key path and public
-fingerprint; use `ssh-keygen -y -f KEY_PATH` to export only its public key.
+Add the enrollment account to the configured repository NSS enrollment group
+(default `rollcall_enrollment`). Root has no implicit enrollment privilege.
+For a local account, e.g. `sudo usermod -aG rollcall_enrollment enrollment-admin`.
+Centrally managed accounts use their normal directory group membership. The
+repository NSS and PAM configuration must resolve the account and permit
+its password authentication and account access.
+The dedicated PAM service `/etc/pam.d/rollcall-enrollment` includes the site's
+system-auth authentication and account rules; single-password authentication
+only, not MFA/challenge-response or expired-password changes. No SSH session,
+remote sudo or local admin socket membership is required for REST enrollment.
+Five authentication attempts per minute across the repository and one active
+request are permitted. Disable the endpoint when not needed.
 
-Manual enrollment remains supported:
-use the installed root-only `rollcall enrollment-info` to inspect the derived
-machine identity, independently verify and transfer only the compatible
-SSH host public key, and run the authorized server command
-`rollcall-admin enroll --machine-derivative DERIVATIVE --public-key PATH --json`.
-Use its returned UUID in root-owned 0600 /etc/rollcall/client.conf along with
-the exact HTTPS origin, protected private-key path and independently verified
-CA file; alternatively resume a prepared setup using the verified UUID as
-described above. Keep the private key on the client. Routine retry returns the same
-UUID only for an exact enabled binding. Do not rotate or reactivate implicitly.
+After installing the client RPM, run:
+
+```bash
+sudo rollcall-setup repository.example --user enrollment-admin
+# optional port or PAM activation:
+sudo rollcall-setup repository.example --port 443 --user enrollment-admin --enable-pam
+```
+
+The password is prompted without echo after TLS validation. Without --user,
+setup prompts for the username too. For automation, prefer --user and
+--password-stdin, supplying a single line from a protected secret source.
+For file-based provisioning, use:
+
+```bash
+sudo rollcall-setup repository.example --user enrollment-admin \
+  --password-file /run/rollcall-enrollment-password
+```
+
+The file must be a regular file owned by root (UID 0), with mode exactly
+0400 or 0600, no symbolic or hard links. It must contain one nonempty
+UTF-8 password line of at most 1024 bytes, optionally terminated by LF
+(no CR, embedded newline or NUL); leading/trailing spaces are preserved.
+The file is opened only after TLS validation and only for an actual
+enrollment attempt. RollCall never modifies or deletes it. Provision it
+in a trusted root-controlled directory, preferably temporary storage
+under /run, and remove it when no longer needed. Keep it out of backups,
+images, logs and source control. Use a least-privilege enrollment account.
+A secret source piped or redirected through --password-stdin is not
+subject to password-file permission checks.
+
+Explicit command-line input is also supported:
+
+```bash
+sudo rollcall-setup repository.example --user enrollment-admin \
+  --password='EXAMPLE_PASSWORD'
+```
+
+The latter emits a warning: process listings, shell history, sudo and audit
+logs can expose the password even when it comes from a shell variable.
+Use only when explicitly required by provisioning and approved by site
+policy. All three explicit password options are mutually exclusive and require
+--user. They can be combined with --enable-pam for ordinary enrollment,
+but not with standalone PAM activation/deactivation.
+Default HTTPS port is 8443. CA trust must already exist on the client
+(e.g. the site CA installed in the RHEL trust store); alternatively use
+`--ca-file PATH --ca-sha256 TRUSTED_DIGEST` with an independently verified
+digest. Never download and blindly trust a CA from the endpoint.
+Setup pins the verified public CA bundle, selects a compatible host key or
+creates a dedicated key, submits only the public key and identity attributes
+with the enrollment credentials over HTTPS, and persists the confirmed UUID.
+Private keys remain on the client; passwords are never stored.
+
+Root-only state in /etc/rollcall/client-setup/ survives erase. Exact retries
+after lost acknowledgements recover the assigned UUID without another mutation.
+Changed origin, key or CA requires manual recovery. Already configured clients
+continue reporting and do not need reenrollment. Setup restarts the reporter
+but does not enable it. Confirm receipt of inventory.
+For explicit conflict resolution use local rollcall-admin and a verified public
+key; only a member of the enrollment group can perform credential management.
 
 Once policy and configuration are qualified, start via
 `systemctl start rollcall-client.service`; enable only after observing the
@@ -291,7 +340,7 @@ Explicitly enable PAM after enrollment and reporter startup:
 ```bash
 sudo rollcall-setup --enable-pam
 # Or request activation after successful client enrollment:
-sudo rollcall-setup repository.example --ssh-user enrollment-admin --enable-pam
+sudo rollcall-setup repository.example --user enrollment-admin --enable-pam
 ```
 
 Keep an independent root recovery session open. Activation checks the installed
@@ -364,7 +413,7 @@ reinstallation testing.
 
 Other reported results:
 
-- Basic automated RPM client setup and enrollment work.
+- Basic automated RPM client setup and enrollment worked with the previous SSH-based workflow; the replacement HTTPS workflow and setup-time group ACLs have not yet been tested on live RHEL.
 - FreeIPA-managed groups worked with the RHEL 8 repository after a full
   restart of the repository services/sockets and a fresh login.
 - RHEL 9 uninstall/reinstall successfully auto-enrolled again against the
@@ -429,8 +478,8 @@ for PAM, service, policy and package lifecycle tests.
      it and verify a fresh complete inventory reconciles the absent session.
      No records on other hosts are deleted. Repeat on each release.
    - [ ] Restart the dedicated repository stack (not unrelated httpd):
-     stop rollcall-httpd, rollcall-server, rollcall-admin.socket and
-     rollcall-proxy.socket, then start rollcall-httpd. Check state and host
+     stop rollcall-httpd, rollcall-server, rollcall-admin.socket,
+     rollcall-proxy.socket and rollcall-enrollment-auth.socket, then start rollcall-httpd. Check state and host
      UUID persistence, socket labels and fresh inventories from both clients.
    - [ ] On disposable hosts explicitly enable the appropriate service
      (`rollcall-client` or `rollcall-httpd`) if boot startup is desired;
@@ -445,12 +494,21 @@ for PAM, service, policy and package lifecycle tests.
      Confirm no accumulation of workers or orphan notices.
 
 3. **Enrollment, PAM and package lifecycle (RT-ENROLL-003/004,
-   RT-PAM-003/004, RT-PKG-001).**
+   RT-SETUP-GROUP-001, RT-PAM-003/004, RT-PKG-001).**
    - [ ] Exercise separate role installations and combined installation on
      each release. Check initial inactivity, no enrollment or added PAM
-     lines before explicit setup. Test direct group enrollment (including
-     FreeIPA), passwordless SSH, authenticated SSH/sudo as applicable,
-     batch and dedicated-key paths, CA validation and rejected wrong CA.
+     lines before explicit setup. Configure distinct existing local and centrally managed
+     role groups and enable REST enrollment before first startup; verify
+     existing members can connect without rollcall_local membership or
+     restart, unauthorized accounts cannot, and ACLs persist on recreation.
+     Test disabled endpoint, valid/wrong passwords, locked/expired accounts,
+     unauthorized group membership, root with/without membership, password
+     stdin, protected password file (including unsafe mode/owner/link rejection),
+     both interactive prompt modes and explicit password argument with
+     warning, rate limiting, exact retry, dedicated-key
+     fallback, system CA trust, explicit verified CA and wrong CA/hostname.
+     Verify no passwords in application logs, child arguments or persisted setup
+     files; explicit --password can expose initial argv and external OS logs.
    - [ ] Run standalone --disable-pam and --enable-pam on each existing
      enrolled client; verify only managed entries/hooks change, no enrollment
      change and all four notices return after reactivation.
@@ -469,7 +527,7 @@ for PAM, service, policy and package lifecycle tests.
 
 4. **Confinement and coexistence (RT-PKG-001/002, RT-PAM-002/005).**
    - [ ] Verify real server/proxy/client process and socket peer labels,
-     private PAM socket permissions, proxy/admin separation, unauthorized
+     private PAM socket permissions, root enrollment-helper domain/socket isolation, proxy/admin separation, unauthorized
      user/Apache access refusal, key and database protection, and properly
      authorized group access on both releases. Follow the
      [confinement plan](selinux-deployment.md); do not widen policy to

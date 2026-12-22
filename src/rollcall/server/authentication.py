@@ -84,9 +84,10 @@ class CentralAuthority:
     BOOT_APPROVAL_US = 600_000_000
 
     def __init__(self, repository: Repository, audience: str, *, authorizer=None, crypto_policy=None,
-                 challenges=None, reconciler=None):
+                 challenges=None, reconciler=None, enrollment_authenticator=None):
         self.repository = repository
         self.authorizer = authorizer if authorizer is not None else Authorizer()
+        self.enrollment_authenticator = enrollment_authenticator
         self.crypto_policy = crypto_policy if crypto_policy is not None else CryptoPolicy.system()
         self.challenges = challenges if challenges is not None else ChallengeLedger(audience)
         if self.challenges.audience != audience:
@@ -287,6 +288,22 @@ class CentralAuthority:
                reason: str, kind="ssh_host", attributes: HostAttributes = HostAttributes(),
                confirm_duplicate_machine=False):
         actor = self.authorizer.local(connection).enrollment_actor()
+        return self._enroll(actor, derived_machine_id=derived_machine_id, public_key=public_key,
+                            at_us=at_us, reason=reason, kind=kind, attributes=attributes,
+                            confirm_duplicate_machine=confirm_duplicate_machine)
+
+    def remote_enroll(self, *, username, password, derived_machine_id, public_key, kind, attributes, at_us):
+        """Only this routine enrollment operation is remotely exposed; never local provenance."""
+        if self.enrollment_authenticator is None:
+            raise AuthenticationError("REST enrollment disabled")
+        identity = self.enrollment_authenticator(username, password)
+        actor = self.authorizer.enrollment_identity(identity)
+        return self._enroll(actor, derived_machine_id=derived_machine_id, public_key=public_key,
+                            at_us=at_us, reason="HTTPS host enrollment", kind=kind, attributes=attributes,
+                            confirm_duplicate_machine=False)
+
+    def _enroll(self, actor, *, derived_machine_id, public_key, at_us, reason, kind, attributes,
+                confirm_duplicate_machine):
         hex_digest(derived_machine_id)
         identifier(reason)
         _time_us(at_us)

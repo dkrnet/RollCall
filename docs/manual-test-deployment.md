@@ -1,4 +1,6 @@
-# RollCall — manual deployment and end-to-end tests (RHEL 8 and 9)
+> Historical source-test workflow: new installations are retired. Use [RPM HTTPS enrollment](rpm-deployment.md#client-and-pam). The source installer remains available for uninstall only. Historical SSH examples below are not current enrollment instructions.
+
+# Archived: RollCall source deployment and end-to-end tests (RHEL 8 and 9)
 
 **Scope:** Phase 8/9 source checkout, before RPM packaging; optional PAM integration candidate. Use disposable, isolated test hosts and approved air-gap transfer
 procedures. This guide is a proposed test configuration, not an installed
@@ -8,11 +10,9 @@ Do not use an existing production Apache server, repository database, or host
 credentials belonging to another machine. Phase 10 must still deliver and
 validate the supported RPMs, units, Apache and SELinux policy.
 
-## Quick start (recommended: interactive installer)
+## Historical quick start (not supported for new installations)
 
-The temporary [install-test.sh](../scripts/install-test.sh) automates the
-manual setup in §§2–5 on both supported RHEL releases. Use it on fresh,
-disposable test hosts before proceeding to the end-to-end tests in §6.
+The temporary [install-test.sh](../scripts/install-test.sh) formerly automated the manual setup in §§2–5. Its current main entry point supports uninstall only. The older installation examples are archival and must not be used with the current source.
 It is not the future RPM installer. On any role, when `fapolicyd.service`
 is active, it registers the installed reviewed Python modules, CLI wrappers
 and (on the server) WSGI entry point in the dedicated trust file

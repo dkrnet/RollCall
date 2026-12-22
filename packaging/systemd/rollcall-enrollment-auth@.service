@@ -1,0 +1,20 @@
+[Unit]
+Description=RollCall isolated enrollment PAM authentication
+ConditionSecurity=selinux
+
+[Service]
+Type=simple
+User=root
+Group=root
+SELinuxContext=system_u:system_r:rollcall_enrollment_auth_t:s0
+ExecStart=/usr/libexec/rollcall/enrollment-auth
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=8s
+TimeoutStopSec=1s
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+TasksMax=8
