@@ -318,6 +318,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %{_sbindir}/rollcall-admin
 %{_sbindir}/rollcall-server-setup
 %{_libexecdir}/rollcall/server
+%{_libexecdir}/rollcall/server-defaults
 %{_libexecdir}/rollcall/enrollment-auth
 %config(noreplace) %{_sysconfdir}/pam.d/rollcall-enrollment
 %{_libexecdir}/rollcall/wsgi
