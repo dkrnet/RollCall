@@ -17,6 +17,7 @@ class ServerConfig:
     auditors_group: str = "rollcall_auditors"
     admins_group: str = "rollcall_admins"
     enrollment_group: str = "rollcall_enrollment"
+    local_group: str = "rollcall_local"
     stale_host_seconds: float = 180
     prolonged_closing_seconds: float = 900
     log_level: str = "INFO"
@@ -29,7 +30,7 @@ class ServerConfig:
 
 _SCHEMA = {
     "server": ("data_directory", "runtime_directory"),
-    "groups": ("auditors", "admins", "enrollment"),
+    "groups": ("auditors", "admins", "enrollment", "local_access"),
     "authorization": ("api_enrollment",),
     "timing": ("stale_host_seconds", "prolonged_closing_seconds"),
     "logging": ("level",),
@@ -56,6 +57,7 @@ def load_server_config(path: PathLike) -> ServerConfig:
         auditors_group=string_setting(parser, "groups", "auditors", defaults.auditors_group),
         admins_group=string_setting(parser, "groups", "admins", defaults.admins_group),
         enrollment_group=string_setting(parser, "groups", "enrollment", defaults.enrollment_group),
+        local_group=string_setting(parser, "groups", "local_access", defaults.local_group),
         stale_host_seconds=seconds_setting(parser, "timing", "stale_host_seconds", defaults.stale_host_seconds),
         prolonged_closing_seconds=seconds_setting(
             parser, "timing", "prolonged_closing_seconds", defaults.prolonged_closing_seconds,

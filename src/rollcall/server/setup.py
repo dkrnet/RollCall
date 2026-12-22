@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Explicit repository initialization for the server RPM; never run by scriptlets."""
 import argparse
+import configparser
+import io
 import fcntl
 import ipaddress
 import json
@@ -18,6 +20,7 @@ import tempfile
 import time
 
 from rollcall.common import wire
+from rollcall.server.config import load_server_config
 
 
 class SetupError(ValueError):
@@ -27,6 +30,10 @@ class SetupError(ValueError):
 MAX_FILE = 1024 * 1024
 HTTPD = "rollcall-httpd.service"
 SERVER = "rollcall-server.service"
+ADMIN_SOCKET = "rollcall-admin.socket"
+GROUP_OPTIONS = {"auditors": "auditors_group", "admins": "admins_group",
+                 "enrollment": "enrollment_group", "local_access": "local_group"}
+DROPIN_HEADER = "# Managed by rollcall-server-setup; do not edit.\n"
 OPENSSL = "/usr/bin/openssl"
 SYSTEMCTL = "/usr/bin/systemctl"
 CURL = "/usr/bin/curl"
@@ -168,6 +175,67 @@ def configure(apache, env, host, address, port, origin):
     return text.encode(), env_text.encode()
 
 
+def authorization_config(config_path, original, args, *, command):
+    """Resolve configured NSS groups before any writes or service start."""
+    existing = load_server_config(config_path)
+    names = {key: getattr(args, option) if getattr(args, option) is not None else getattr(existing, option)
+             for key, option in GROUP_OPTIONS.items()}
+    def group_id(name):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.@-]{0,254}", name):
+            raise SetupError("Use a canonical NSS group name (letters, digits, _, ., @, -)")
+        def lookup(key):
+            result = command(["/usr/bin/getent", "group", key], timeout=5)
+            fields = result.stdout.decode("utf-8").splitlines()
+            if len(fields) != 1 or len(fields[0].split(":")) != 4:
+                raise SetupError("Ambiguous NSS group lookup")
+            group, _, gid, _ = fields[0].split(":")
+            if group != name or not gid.isascii() or not gid.isdecimal() or not 0 <= int(gid) < 4294967295:
+                raise SetupError("NSS group name or GID mismatch")
+            return int(gid)
+        gid = lookup(name)
+        if lookup(str(gid)) != gid:
+            raise SetupError("NSS group reverse lookup mismatch")
+        return gid
+    gids = {key: group_id(name) for key, name in names.items()}
+    proxy = command(["/usr/bin/id", "-G", "rollcall_proxy"], timeout=5)
+    try:
+        proxy_groups = {int(gid) for gid in proxy.stdout.split()}
+    except ValueError:
+        raise SetupError("Cannot verify proxy group separation") from None
+    if not proxy_groups or proxy_groups.intersection(gids.values()):
+        raise SetupError("Authorization groups must not include the dedicated proxy account")
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read_string(original.decode("utf-8"))
+    if not ini.has_section("groups"):
+        ini.add_section("groups")
+    changed = False
+    for key, name in names.items():
+        if getattr(existing, GROUP_OPTIONS[key]) != name or not ini.has_option("groups", key):
+            ini.set("groups", key, name)
+            changed = True
+    if args.enable_api_enrollment and not existing.api_enrollment:
+        if not ini.has_section("authorization"):
+            ini.add_section("authorization")
+        ini.set("authorization", "api_enrollment", "true")
+        changed = True
+    if changed:
+        output = io.StringIO()
+        ini.write(output)
+        data = output.getvalue().encode()
+    else:
+        data = original
+    # Use validated GIDs so socket creation does not depend on SSSD startup
+    # ordering. The server still resolves names and membership for every request.
+    local_gid = gids["local_access"]
+    role_gids = sorted(set(gids.values()) - {local_gid})
+    acl = ",".join(["u::rw", "g::rw", *(f"g:{gid}:rw" for gid in role_gids),
+                    "m::rw", "o::---"])
+    dropin = (DROPIN_HEADER + "[Socket]\n"
+              f"SocketGroup={local_gid}\n"
+              f"ExecStartPost=/usr/bin/setfacl --set={acl} /run/rollcall/admin.sock\n").encode()
+    return data, dropin
+
+
 def validate_tls(bundle, host, *, command=run):
     _, _, ca = bundle
     # Refuse private keys, comments, or other arbitrary data in the public CA.
@@ -276,6 +344,8 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
     path = lambda name: root / name.lstrip("/")
     apache = path("/etc/httpd/conf/rollcall.conf")
     env = path("/etc/sysconfig/rollcall-server")
+    config = path("/etc/rollcall/server.conf")
+    dropin = path("/etc/systemd/system/rollcall-admin.socket.d/60-rollcall-setup.conf")
     tls = tuple(path(name) for name in ("/etc/pki/tls/certs/rollcall.crt",
                 "/etc/pki/tls/private/rollcall.key", "/etc/rollcall/repository-ca.pem"))
     for file in (apache, env, *tls):
@@ -288,11 +358,29 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
             raise SetupError("Unprotected setup lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         command(["/usr/sbin/selinuxenabled"])
+        old_config = read_file(config)
+        auth_requested = any(getattr(args, name) is not None for name in GROUP_OPTIONS.values()) or args.enable_api_enrollment
+        active = any(command([SYSTEMCTL, "is-active", "--quiet", unit],
+                             check=False).returncode == 0 for unit in (SERVER, HTTPD))
+        socket_active = command([SYSTEMCTL, "is-active", "--quiet", ADMIN_SOCKET],
+                                check=False).returncode == 0
+        old_dropin = None
+        if dropin.parent.exists():
+            protected_dir(dropin.parent)
+            if any(file != dropin for file in dropin.parent.glob("*.conf")):
+                raise SetupError("Existing admin socket overrides require manual maintenance")
+            old_dropin = read_file(dropin, optional=True)
+            if old_dropin is not None and not old_dropin.startswith(DROPIN_HEADER.encode()):
+                raise SetupError("Existing admin socket override is not setup-managed")
+        # Preserve an already running legacy setup when no new settings were requested.
+        manage_groups = auth_requested or not (active or socket_active) or old_dropin is not None
+        new_config, new_dropin = (authorization_config(config, old_config, args, command=command)
+                                  if manage_groups else (old_config, old_dropin))
+        if (active or socket_active) and (old_config != new_config or old_dropin != new_dropin):
+            raise SetupError("Authorization changes require stopped RollCall services and admin socket")
         old = (read_file(apache), read_file(env, private=True))
         new = configure(*old, host, address, args.port, origin)
         existing = tuple(read_file(file, private=i == 1, optional=True) for i, file in enumerate(tls))
-        active = any(command([SYSTEMCTL, "is-active", "--quiet", unit],
-                             check=False).returncode == 0 for unit in (SERVER, HTTPD))
         if active and (old != new or any(part is None for part in existing)):
             raise SetupError("Stop the RollCall services before changing endpoint configuration")
         bind(address, 0)
@@ -316,8 +404,7 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
         for file, previous, data, mode in zip(tls, existing, bundle, (0o644, 0o600, 0o644)):
             if previous is None:
                 atomic_write(file, data, mode)
-        # This is validated public CA material, not a private key. The SSH
-        # enrollment administrator must be able to retrieve it.
+        # This is validated public CA material, not a private key.
         ca_fd = os.open(tls[2], os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fchmod(ca_fd, 0o644)
@@ -327,7 +414,17 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
             if previous != data:
                 original = file.stat()
                 atomic_write(file, data, original.st_mode & 0o777, group=original.st_gid)
-        command(["/usr/sbin/restorecon", *map(str, (apache, env, *tls))])
+        if old_config != new_config:
+            original = config.stat()
+            atomic_write(config, new_config, original.st_mode & 0o777, group=original.st_gid)
+        if old_dropin != new_dropin:
+            protected_dir(dropin.parent.parent)
+            dropin.parent.mkdir(mode=0o755, exist_ok=True)
+            atomic_write(dropin, new_dropin, 0o644)
+            command(["/usr/sbin/restorecon", "-R", str(dropin.parent)])
+        if manage_groups and not (active or socket_active):
+            command([SYSTEMCTL, "daemon-reload"])
+        command(["/usr/sbin/restorecon", *map(str, (apache, env, config, *tls))])
         # The unit creates /run/rollcall-httpd and checks Apache in ExecStartPre.
         # A premature standalone httpd -t can fail on a fresh installation.
         command([SYSTEMCTL, "start", HTTPD], timeout=60)
@@ -351,6 +448,11 @@ def parser():
     p.add_argument("--key", type=Path)
     p.add_argument("--ca", type=Path)
     p.add_argument("--test-tls", action="store_true", help="Generate short-lived isolated-test TLS if absent")
+    p.add_argument("--auditors-group", help="NSS group for all-session reads")
+    p.add_argument("--admins-group", help="NSS group for session administration")
+    p.add_argument("--enrollment-group", help="NSS group for host enrollment and credential management")
+    p.add_argument("--local-group", help="Additional NSS group allowed to connect to local admin socket")
+    p.add_argument("--enable-api-enrollment", action="store_true", help="Enable HTTPS password-authenticated enrollment")
     p.add_argument("--enable", action="store_true", help="Enable RollCall at boot after verification")
     p.add_argument("--firewall-zone", help="Explicitly open the selected TCP port in this existing firewalld zone")
     return p

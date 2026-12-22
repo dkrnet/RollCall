@@ -109,6 +109,7 @@ Requires(post): rollcall-common = %{version}-%{release}
 Requires(postun): rollcall-common
 Requires:       httpd
 Requires:       pam
+Requires:       acl
 Requires:       mod_ssl
 Requires:       %{rc_wsgi_rpm}
 Requires:       mailcap

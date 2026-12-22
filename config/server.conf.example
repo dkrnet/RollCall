@@ -7,6 +7,7 @@ runtime_directory = /run/rollcall
 auditors = rollcall_auditors
 admins = rollcall_admins
 enrollment = rollcall_enrollment
+local_access = rollcall_local
 
 [authorization]
 # Explicitly enable password-authenticated REST enrollment.

@@ -58,7 +58,7 @@ to terminate HTTPS and preserve the body, not to authorize host or user claims.
   `/run/rollcall/admin.sock`. A **root-owned** directory with no non-root
   write permission prevents path substitution; socket owner root and mode 0660.
   Proxy socket group permits only the dedicated proxy identity. Local socket
-  group (proposed `rollcall_local`) permits authorized local users/automation
+  group (`rollcall_local` by default, configurable at setup) and setup-managed ACLs for each configured role group permit authorized local users/automation
   to connect; membership grants **no application permissions**. Enrollment and
   session roles remain independently checked by NSS; root and restricted sudo
   remain valid paths. Proxy identity must not be in the local socket group.

@@ -253,3 +253,5 @@ The architectural baseline and distribution-specific Python runtime selections a
 ## License
 
 See the existing [LICENSE](LICENSE) file. The license is unchanged.
+
+For RPM server setup, specify existing NSS role groups with `--admins-group`, `--auditors-group`, and `--enrollment-group`; optionally specify `--local-group` for additional local socket access and `--enable-api-enrollment` to opt in to HTTPS enrollment. Setup configures the role groups and protected admin socket before starting the repository. See [RPM deployment](docs/rpm-deployment.md#recommended-rpm-server-setup).
