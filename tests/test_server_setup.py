@@ -272,17 +272,24 @@ class ServerSetupTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "start"] for c in self.calls))
 
-    def test_test_tls_and_explicit_activation_options(self):
+    def test_legacy_test_tls_option_is_rejected(self):
+        with self.assertRaises(SystemExit) as error:
+            setup.parser().parse_args(["repository.example", "--test-tls"])
+        self.assertEqual(error.exception.code, 2)
+        args = setup.parser().parse_args(["repository.example", "--generate-test-tls"])
+        self.assertTrue(args.generate_test_tls)
+
+    def test_generate_test_tls_and_explicit_activation_options(self):
         with patch.object(setup, "test_bundle", return_value=BUNDLE) as generate, \
                 patch.object(setup, "validate_tls"):
-            self.invoke("--test-tls", "--port", "443", "--enable", "--firewall-zone", "internal")
+            self.invoke("--generate-test-tls", "--port", "443", "--enable", "--firewall-zone", "internal")
             generate.assert_called_once()
             self.assertEqual([p.read_bytes() for p in self.tls], list(BUNDLE))
             self.assertIn(b"ROLLCALL_AUDIENCE=https://repository.example\n", self.env.read_bytes())
             self.assertIn([setup.SYSTEMCTL, "enable", setup.HTTPD], self.calls)
             self.assertIn(["/usr/bin/firewall-cmd", "--zone=internal", "--add-port=443/tcp"], self.calls)
             self.assertIn(["/usr/bin/firewall-cmd", "--permanent", "--zone=internal", "--add-port=443/tcp"], self.calls)
-            self.invoke("--test-tls", "--port", "443")
+            self.invoke("--generate-test-tls", "--port", "443")
             generate.assert_called_once()
 
     def test_external_tls_paths_preserved_and_reused(self):
@@ -346,7 +353,7 @@ class ServerSetupTests(unittest.TestCase):
             self.invoke()
         self.tls[0].write_bytes(BUNDLE[0])
         with self.assertRaises(setup.SetupError):
-            self.invoke("--test-tls")
+            self.invoke("--generate-test-tls")
         self.assertEqual(self.apache.read_bytes(), before)
         self.assertFalse(any(c[:2] == [setup.SYSTEMCTL, "start"] for c in self.calls))
 
