@@ -8,7 +8,7 @@ from rollcall.common import wire
 from rollcall.common.auth_protocol import AuthenticationError, UserIdentity
 from rollcall.common.local_identity import PeerCredentials
 from rollcall.server.enrollment_auth import EnrollmentAuthenticator
-from rollcall.server.pam_auth import serve
+from rollcall.server.pam_auth import serve, verify_password
 
 
 class EnrollmentAuthTests(unittest.TestCase):
@@ -37,6 +37,16 @@ class EnrollmentAuthTests(unittest.TestCase):
             serve(left, repository_uid=1000, authenticate=Mock(side_effect=AuthenticationError("fixture-secret")))
             result = wire.receive_frame(right, wire.Deadline(1))
             self.assertEqual(result, {"status": 403, "body": wire.error(403)})
+
+    def test_pam_nss_failure_logs_fixed_category(self):
+        nss = Mock()
+        nss.user_by_name.side_effect = KeyError("fixture-secret")
+        with self.assertLogs("rollcall.server.pam_auth", "WARNING") as events:
+            with self.assertRaises(AuthenticationError):
+                verify_password("fixture-name", "fixture-secret", nss=nss)
+        self.assertIn("canonical NSS account lookup failed", events.output[0])
+        self.assertNotIn("fixture-secret", events.output[0])
+        self.assertNotIn("fixture-name", events.output[0])
 
     def test_global_budget_and_root_listener(self):
         now = [0]
