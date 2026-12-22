@@ -6,6 +6,7 @@ creation, command execution or database access. Unsupported conversations fail
 closed. This module is never invoked by the HTTP proxy.
 """
 import ctypes as C
+import logging
 import os
 import pwd
 import socket
@@ -15,6 +16,7 @@ from rollcall.common.auth_protocol import AuthenticationError, UserIdentity
 from rollcall.common.local_identity import SystemNSS, matched_account, peer_credentials
 from rollcall.server.enrollment_auth import credentials
 
+LOG = logging.getLogger(__name__)
 SERVICE = b"rollcall-enrollment"
 PAM_SUCCESS = 0
 PAM_CONV_ERR = 19
@@ -48,7 +50,8 @@ def verify_password(username, password, *, nss=None):
         account = nss.user_by_name(username)
         identity = UserIdentity(account.pw_name, account.pw_uid)
         matched_account(nss, identity)
-    except (KeyError, OSError, ValueError, TypeError) as exc:
+    except (KeyError, OSError, ValueError, TypeError):
+        LOG.warning("Enrollment PAM denied: canonical NSS account lookup failed")
         raise AuthenticationError("Enrollment authentication failed") from None
 
     pam = C.CDLL("libpam.so.0")
@@ -112,19 +115,27 @@ def verify_password(username, password, *, nss=None):
     pam.pam_get_item.restype = C.c_int
     status = pam.pam_start(SERVICE, identity.username.encode("utf-8"), C.byref(conv), C.byref(handle))
     if status != PAM_SUCCESS:
+        LOG.warning("Enrollment PAM denied: pam_start failed (status %d)", status)
         raise AuthenticationError("Enrollment authentication failed")
     try:
         status = pam.pam_authenticate(handle, PAM_DISALLOW_NULL_AUTHTOK)
         if status != PAM_SUCCESS or not supplied or failed:
+            LOG.warning("Enrollment PAM denied: password authentication or conversation failed (status %d)", status)
             raise AuthenticationError("Enrollment authentication failed")
         status = pam.pam_acct_mgmt(handle, PAM_DISALLOW_NULL_AUTHTOK)
         if status != PAM_SUCCESS or failed:
+            LOG.warning("Enrollment PAM denied: account policy or conversation failed (status %d)", status)
             raise AuthenticationError("Enrollment authentication failed")
         name = C.c_void_p()
         status = pam.pam_get_item(handle, PAM_USER, C.byref(name))
         if status != PAM_SUCCESS or not name.value or C.string_at(name).decode("utf-8") != identity.username:
+            LOG.warning("Enrollment PAM denied: canonical PAM identity changed")
             raise AuthenticationError("Enrollment identity changed")
-        matched_account(nss, identity)
+        try:
+            matched_account(nss, identity)
+        except (KeyError, OSError, ValueError, TypeError):
+            LOG.warning("Enrollment PAM denied: final NSS identity lookup failed")
+            raise AuthenticationError("Enrollment authentication failed") from None
         return identity
     finally:
         pam.pam_end(handle, status)
@@ -144,6 +155,7 @@ def serve(connection, *, repository_uid, authenticate=verify_password):
     except (AuthenticationError, ValueError, TypeError, KeyError, UnicodeError):
         response = {"status": 403, "body": wire.error(403)}
     except (OSError, RuntimeError):
+        LOG.warning("Enrollment PAM unavailable: helper operation failed")
         response = {"status": 503, "body": wire.error(503)}
     try:
         wire.send_frame(connection, response, deadline)
