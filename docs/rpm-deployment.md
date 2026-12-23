@@ -444,13 +444,24 @@ Root-only state in /etc/rollcall/client-setup/ survives ordinary RPM erase unles
 after lost acknowledgements recover the assigned UUID without another mutation.
 Changed origin, key or CA requires manual recovery. Already configured clients
 continue reporting and do not need reenrollment. Setup restarts the reporter
-but does not enable it. Confirm receipt of inventory.
+but does not enable it at boot unless explicitly requested with --enable.
+Confirm receipt of inventory.
 For explicit conflict resolution use local rollcall-admin and a verified public
 key; only a member of the enrollment group can perform credential management.
 
-Once policy and configuration are qualified, start via
-`systemctl start rollcall-client.service`; enable only after observing the
-expected reports. Journal diagnostics:
+Once policy and configuration are qualified, explicitly enable boot startup:
+
+```bash
+sudo rollcall-setup --enable
+# Or request enablement after successful enrollment (optionally with PAM):
+sudo rollcall-setup repository.example --user enrollment-admin --enable --enable-pam
+```
+
+Standalone --enable requires an already-enrolled active reporter; it verifies
+service activity, enables the unit at boot and verifies enablement, without
+restarting the service or changing enrollment/PAM. If stopped, run
+`sudo rollcall-setup --restart` first. When combined with enrollment or
+PAM activation, enablement follows their successful completion. Journal diagnostics:
 `journalctl -u rollcall-client`. The client has a private local query
 listener; the reporter must be root for validated local peer identities,
 logind and private host key access.
@@ -474,7 +485,7 @@ under the root-private `/etc/rollcall/pam-setup/` directory. Modified or
 duplicate RollCall entries, shared stack references and unrelated hook
 content require manual review, not automatic overwrite. Other site edits
 remain intact. Test a fresh login; a user's .hushlogin can suppress terminal
-output. Activation does not enable reporter startup at boot.
+output. Activation alone does not enable reporter startup at boot; use --enable explicitly.
 
 To disable login notices without removing the client:
 
