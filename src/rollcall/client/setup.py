@@ -240,6 +240,21 @@ def restart_client(*, root=Path("/"), run=subprocess.run):
         run([SYSTEMCTL, "is-active", "--quiet", SERVICE], check=True, timeout=10)
 
 
+def enable_client(*, root=Path("/"), run=subprocess.run):
+    """Enable the already-configured, active reporter at boot, without restarting it."""
+    from rollcall.client.config import load_client_config
+    config = root / CONFIG.relative_to("/")
+    with setup_lock(config):
+        read_private(config, MAX_CA)
+        existing = load_client_config(config)
+        if not (existing.repository_origin and existing.host_id and existing.key_path and existing.ca_file):
+            raise SetupError("Enrolled client configuration required")
+        # Verify readiness before changing persistent service startup.
+        run([SYSTEMCTL, "is-active", "--quiet", SERVICE], check=True, timeout=10)
+        run([SYSTEMCTL, "enable", SERVICE], check=True, timeout=30)
+        run([SYSTEMCTL, "is-enabled", "--quiet", SERVICE], check=True, timeout=10)
+
+
 def cleanup_candidates(state):
     """Identify only known, protected RollCall-owned enrollment files."""
     candidates = []
@@ -393,6 +408,7 @@ def main(argv=None):
     pam.add_argument("--disable-pam", action="store_true", help="Deactivate installed PAM integration without reenrollment")
     pam.add_argument("--restart", action="store_true", help="Restart the reporter without changing enrollment or PAM")
     pam.add_argument("--uninstall", action="store_true", help="Reset local enrollment and PAM; preserve RPMs, system trust and SSH keys")
+    parser.add_argument("--enable", action="store_true", help="Enable the active RollCall reporter at boot after setup, or standalone")
     parser.add_argument("--yes", action="store_true", help="Confirm deletion of local RollCall enrollment state with --uninstall")
     parser.add_argument("--port", type=int)
     parser.add_argument("--user", help="Repository enrollment account (otherwise prompt)")
@@ -411,6 +427,8 @@ def main(argv=None):
         return 3
     if args.yes and not args.uninstall:
         parser.error("--yes requires --uninstall")
+    if args.enable and (args.restart or args.uninstall or args.disable_pam):
+        parser.error("--enable cannot be combined with --restart, --uninstall or --disable-pam")
     if args.restart or args.uninstall:
         if args.repository is not None:
             parser.error("--restart and --uninstall are standalone operations")
@@ -419,7 +437,7 @@ def main(argv=None):
     if args.disable_pam and args.repository:
         parser.error("--disable-pam is a standalone operation")
     if not args.repository:
-        if not (args.enable_pam or args.disable_pam or args.restart or args.uninstall):
+        if not (args.enable or args.enable_pam or args.disable_pam or args.restart or args.uninstall):
             parser.error("Specify the repository hostname or a standalone maintenance operation")
         if (args.user is not None or args.password is not None or args.password_stdin or args.password_file is not None
                 or args.ca_file is not None or args.ca_sha256 is not None or args.port is not None):
@@ -458,7 +476,7 @@ def main(argv=None):
         print("Setup incomplete. Check repository authorization, HTTPS/TLS and service status; retry with the same saved identity.", file=sys.stderr)
         return 4
     if host_id is not None:
-        print("Reporter active (not enabled); confirm inventory at repository. Host UUID: " + host_id)
+        print("Reporter active; confirm inventory at repository. Host UUID: " + host_id)
     if args.enable_pam or args.disable_pam:
         from rollcall.client.pam_setup import configure_pam, PamSetupError
         if args.enable_pam and not args.repository:
@@ -477,6 +495,16 @@ def main(argv=None):
             print("PAM enabled: " + ", ".join(services) + ". Test a new login.")
         else:
             print("PAM disabled. Client enrollment and reporter are unchanged.")
+    if args.enable:
+        try:
+            enable_client()
+        except SetupError as error:
+            print("Client boot enablement incomplete: " + str(error), file=sys.stderr)
+            return 4
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+            print("Client boot enablement incomplete. Check reporter status; restart if needed and retry --enable.", file=sys.stderr)
+            return 4
+        print("RollCall client reporter enabled at boot.")
     return 0
 
 
