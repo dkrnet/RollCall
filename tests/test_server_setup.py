@@ -52,6 +52,10 @@ class ServerSetupTests(unittest.TestCase):
 
     def command(self, args, **kwargs):
         self.calls.append(args)
+        # Model a host with SELinux disabled. Server setup/restart must not
+        # require this command to succeed.
+        if args == ["/usr/sbin/selinuxenabled"]:
+            raise setup.SetupError("SELinux is disabled")
         status = 0
         data = b""
         if args[:2] == ["/usr/bin/getent", "group"]:

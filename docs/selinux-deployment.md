@@ -93,9 +93,13 @@ absence of relevant AVCs, and the remainder of the
 still need explicit evidence. Permissive testing is diagnostic only;
 normal audit behavior and enforcing mode must be restored.
 
-Both service units specify the dedicated SELinux process context and retain
-NoNewPrivileges. They do not silently select an unconfined fallback if an
-enabled policy lacks the role type. Named file transitions and file contexts
+The reporter and repository service units specify dedicated SELinux process
+contexts and retain NoNewPrivileges. The enrollment authentication helper also
+specifies a dedicated context. They do not silently select an unconfined fallback if an
+enabled policy lacks the role type. None requires SELinux to be enabled;
+systemd ignores the SELinuxContext directive when disabled. PAM readiness still
+requires the correct socket type, root ownership and mode, and verifies the
+role label whenever SELinux is enabled (including permissive mode). Named file transitions and file contexts
 provide matching labels across recreation/reboot. The packaged setup
 relabels its protected config and client-setup directory before starting the
 reporter. Custom config/data/key/runtime paths are **not automatically
@@ -114,8 +118,10 @@ not its contents. Missing optional paths are ignored. No manual module load
 or relabel step is needed. No services are enabled or started, no PAM stacks
 are edited, and no firewall, SELinux enforcement, boolean or local context
 configuration is changed. If SELinux is disabled, the targeted policy store
-is still updated; live relabeling is skipped. Disabled or non-targeted
-SELinux is not a supported acceptance environment.
+is still updated; live relabeling is skipped. The server and client support
+SELinux-disabled sites without changing site settings. Qualify disabled-host
+operation separately from the enforcing confinement acceptance tests. Other
+SELinux policy types remain outside the targeted-policy qualification.
 
 The RollCall module names at priority 200 are reserved for the RPMs,
 including modules loaded manually from the previous candidate. Before

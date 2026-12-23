@@ -28,7 +28,7 @@ RollCall handles security-sensitive information: which users are logged into whi
 
 ## Deployment
 
-The deployment architecture is approved (single SPEC for common/server/client/client-gui RPMs, systemd, SELinux enforcing and protected SQLite storage), but implementation, detailed security configuration and deployment validation are outstanding. Do not expose a prototype central service to untrusted networks or integrate it with production authentication until its authentication, authorization, transport security, storage protections, and tests have been reviewed.
+The deployment architecture is approved (single SPEC for common/server/client/client-gui RPMs, systemd, SELinux enforcing/permissive/disabled (site-selected mode) and protected SQLite storage), but implementation, detailed security configuration and deployment validation are outstanding. Do not expose a prototype central service to untrusted networks or integrate it with production authentication until its authentication, authorization, transport security, storage protections, and tests have been reviewed.
 
 ## Disclosure and handling
 

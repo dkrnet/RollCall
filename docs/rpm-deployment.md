@@ -7,7 +7,9 @@ on target hosts; see the [confinement plan](selinux-deployment.md) and
 [Phase 10c acceptance checklist](#phase-10c-acceptance-checklist) for remaining
 qualification. The source-test installer is a separate development path.
 Do not install the broad source-test SELinux grants on a production host or
-disable SELinux/fapolicyd to make this candidate work.
+disable SELinux/fapolicyd to make this candidate work. RollCall supports sites
+that already run SELinux enforcing, permissive or disabled; setup and services
+do not require SELinux to be enabled or change the site's mode.
 
 ## Supported targets and build dependencies
 
@@ -475,8 +477,8 @@ sudo rollcall-setup repository.example --user enrollment-admin --enable-pam
 ```
 
 Keep an independent root recovery session open. Activation checks the installed
-module, helpers and active reporter's standard PAM socket permissions/SELinux
-labels; it appends the optional directive once to existing supported
+module, helpers and active reporter's standard PAM socket type, root ownership
+and permissions in all modes, and SELinux labels when enabled; it appends the optional directive once to existing supported
 `login`, `sshd`, `gdm-password` and `xrdp-sesman` service-specific stacks and
 installs the corresponding terminal profile and graphical desktop hooks.
 It never changes shared authselect stacks. Exact previously manually installed
@@ -613,6 +615,11 @@ sharing evidence. Keep a separate privileged console/recovery path available
 for PAM, service, policy and package lifecycle tests.
 
 1. **Baseline and package inspection (RT-PKG-001/002, RT-PAM-005).**
+   - [ ] On isolated RHEL 8/9 hosts already configured with SELinux disabled,
+     verify RPM installation, server setup/restart, REST enrollment, reporter
+     startup/reporting and PAM enablement/notices, including GUI services when
+     installed. Confirm the site's SELinux state remains unchanged and unsafe
+     PAM socket metadata is rejected. Retain the separate enforcing tests.
    - [ ] On both RHEL builds, inspect actual all/default, independent client
      and independent server RPM artifacts, dependencies and scriptlets with
      the build commands above. Check exact common dependency, expected
