@@ -35,7 +35,7 @@ check() {
         fi
     fi
     rpmspec --define "rhel $release" "$@" -q --builtrpms --qf '%{NAME}\n' "$spec" \
-        | grep -Ex "rollcall-(common|client|server)" | sort -u > "$tmp/packages"
+        | grep -Ex "rollcall-(common|client|client-gui|server)" | sort -u > "$tmp/packages"
     printf '%s\n' rollcall-common > "$tmp/expected"
     for role in client server; do
         if [[ "$expected" == all || "$expected" == "$role" ]]; then
@@ -51,6 +51,98 @@ check() {
             ! grep -Eq -- "--policy-dir .*--role $role" "$tmp/parsed" || return 1
         fi
     done
+    if [[ "$expected" != server ]]; then
+        printf '%s\n' rollcall-client-gui >> "$tmp/expected"
+        grep -q '^%files client-gui
+    diff -u "$tmp/expected" "$tmp/packages"
+    if [[ "$expected" == server ]]; then
+        ! grep -Eq '^BuildRequires:[[:space:]]+(pam-devel|gcc)$|^make -C pam ' "$tmp/parsed" || return 1
+    else
+        grep -Eq '^BuildRequires:[[:space:]]+pam-devel$' "$tmp/parsed"
+        grep -q '^make -C pam ' "$tmp/parsed"
+    fi
+}
+check all
+check all --define "_with_all 1"
+check all --define "_with_client 1" --define "_with_server 1"
+check client --define "_with_client 1"
+check client --define "_without_server 1"
+check server --define "_with_server 1"
+check server --define "_without_client 1"
+check client --define "_with_client 1" --define "_without_server 1"
+check server --define "_with_server 1" --define "_without_client 1"
+for excluded in client server; do
+    if rpmspec --define "rhel $release" --define "_with_all 1" --define "_without_${excluded} 1" -P "$spec" > /dev/null 2>&1; then
+        echo "Unexpected success for conflicting all and $excluded options" >&2
+        exit 1
+    fi
+done
+if rpmspec --define "rhel $release" --define "_without_client 1" --define "_without_server 1" -P "$spec" > /dev/null 2>&1; then
+    echo "Unexpected success with no selected roles" >&2
+    exit 1
+fi
+ "$tmp/parsed"
+        test "$(grep -Ec '^Requires:[[:space:]]+gtk3
+    diff -u "$tmp/expected" "$tmp/packages"
+    if [[ "$expected" == server ]]; then
+        ! grep -Eq '^BuildRequires:[[:space:]]+(pam-devel|gcc)$|^make -C pam ' "$tmp/parsed" || return 1
+    else
+        grep -Eq '^BuildRequires:[[:space:]]+pam-devel$' "$tmp/parsed"
+        grep -q '^make -C pam ' "$tmp/parsed"
+    fi
+}
+check all
+check all --define "_with_all 1"
+check all --define "_with_client 1" --define "_with_server 1"
+check client --define "_with_client 1"
+check client --define "_without_server 1"
+check server --define "_with_server 1"
+check server --define "_without_client 1"
+check client --define "_with_client 1" --define "_without_server 1"
+check server --define "_with_server 1" --define "_without_client 1"
+for excluded in client server; do
+    if rpmspec --define "rhel $release" --define "_with_all 1" --define "_without_${excluded} 1" -P "$spec" > /dev/null 2>&1; then
+        echo "Unexpected success for conflicting all and $excluded options" >&2
+        exit 1
+    fi
+done
+if rpmspec --define "rhel $release" --define "_without_client 1" --define "_without_server 1" -P "$spec" > /dev/null 2>&1; then
+    echo "Unexpected success with no selected roles" >&2
+    exit 1
+fi
+ "$tmp/parsed")" -eq 1
+        grep -Eq '^Supplements:.*rollcall-client.*gdm or xrdp' "$tmp/parsed"
+    else
+        ! grep -Eq '^%(package|files) client-gui$|^Requires:[[:space:]]+gtk3
+    diff -u "$tmp/expected" "$tmp/packages"
+    if [[ "$expected" == server ]]; then
+        ! grep -Eq '^BuildRequires:[[:space:]]+(pam-devel|gcc)$|^make -C pam ' "$tmp/parsed" || return 1
+    else
+        grep -Eq '^BuildRequires:[[:space:]]+pam-devel$' "$tmp/parsed"
+        grep -q '^make -C pam ' "$tmp/parsed"
+    fi
+}
+check all
+check all --define "_with_all 1"
+check all --define "_with_client 1" --define "_with_server 1"
+check client --define "_with_client 1"
+check client --define "_without_server 1"
+check server --define "_with_server 1"
+check server --define "_without_client 1"
+check client --define "_with_client 1" --define "_without_server 1"
+check server --define "_with_server 1" --define "_without_client 1"
+for excluded in client server; do
+    if rpmspec --define "rhel $release" --define "_with_all 1" --define "_without_${excluded} 1" -P "$spec" > /dev/null 2>&1; then
+        echo "Unexpected success for conflicting all and $excluded options" >&2
+        exit 1
+    fi
+done
+if rpmspec --define "rhel $release" --define "_without_client 1" --define "_without_server 1" -P "$spec" > /dev/null 2>&1; then
+    echo "Unexpected success with no selected roles" >&2
+    exit 1
+fi
+ "$tmp/parsed" || return 1
+    fi
     sort -u "$tmp/expected" -o "$tmp/expected"
     diff -u "$tmp/expected" "$tmp/packages"
     if [[ "$expected" == server ]]; then
