@@ -187,15 +187,16 @@ Both targets have now been tested; see the documented live results and follow-up
 
 The initial deployment runtime is Red Hat-maintained Python 3.12 on RHEL 8.10 and Python 3.9 on RHEL 9; source and regression tests remain compatible with Python 3.9–3.12. The single SPEC selects the interpreter and matching RPM dependencies for each distribution without altering the OS Python default.
 
-One SPEC file, `packaging/rollcall.spec`, builds three RPMs:
+One SPEC file, `packaging/rollcall.spec`, builds four RPMs:
 
 | Package | Contents |
 | --- | --- |
 | `rollcall-common` | Shared Python modules and protocol definitions |
 | `rollcall-server` | Central service, persistence and administrative CLI |
-| `rollcall-client` | Host reporting service, ordinary query CLI, PAM and graphical integration |
+| `rollcall-client` | Host reporting service, ordinary query CLI, native PAM and terminal notices; no GUI dependencies |
+| `rollcall-client-gui` | Optional GDM/XRDP graphical notice helpers and GTK3 dependency |
 
-Build all three RPMs by default or explicitly with `rpmbuild -bb --with all packaging/rollcall.spec`; use `--with client` or `--with server` to build only that role and common. The inverse `--without server` and `--without client` options are also supported. Server-only builds do not require PAM development headers. The SPEC manages private temporary directories inside the configured RPM build directory; no manual TMPDIR setting is required. See the [RPM build instructions](docs/rpm-deployment.md#select-the-rpms-to-build). Server and client depend on the exact matching common version/release, not each other. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
+Build all four RPMs by default or explicitly with `rpmbuild -bb --with all packaging/rollcall.spec`; use `--with client` to build common, client and client-gui, or `--with server` to build common and server. The inverse `--without server` and `--without client` options are also supported. Server-only builds do not require PAM development headers. The SPEC manages private temporary directories inside the configured RPM build directory; no manual TMPDIR setting is required. See the [RPM build instructions](docs/rpm-deployment.md#select-the-rpms-to-build). Server and client depend on the exact matching common version/release, not each other. The optional GUI package requires the matching client. DNF can select it automatically when the client and GDM or XRDP are installed and the GUI RPM is available with weak dependencies enabled. For local RPM installation, explicitly include it on graphical hosts and omit it on headless systems; do not install every RPM by wildcard. On graphical upgrades include the matching add-on in the same transaction. Install both if the repository host should also report its own sessions. Service configuration defaults to `/etc/rollcall/server.conf` and `/etc/rollcall/client.conf`; runtime files to `/run/rollcall/`. Services use systemd, journald, least privilege and SELinux enforcing. Installation will not automatically change PAM, enroll hosts or modify firewall rules; upgrades must preserve configuration and data.
 
 After installing the matching server and common RPMs, initialize the repository with existing canonical NSS group names (local or centrally managed). For an isolated test with no existing TLS credentials:
 
@@ -271,7 +272,7 @@ must resolve the changed key binding. See [RPM deployment](docs/rpm-deployment.m
 ## RPM deployment (Phase 10 candidate)
 
 A single [SPEC](packaging/rollcall.spec) now defines matching
-`rollcall-common`, `rollcall-server` and `rollcall-client` payloads,
+`rollcall-common`, `rollcall-server`, `rollcall-client` and `rollcall-client-gui` payloads,
 conditional RHEL 8.10/9 interpreters, role-specific systemd units and isolated
 Apache configuration. See the [Phase 10 RPM build and deployment plan](docs/rpm-deployment.md).
 This is a **development candidate**, not a production release. The RPM-installed streamlined enrollment command is implemented for isolated regression testing; role-specific SELinux policy modules are installed, updated and removed automatically by the matching RPMs, with RPM-managed fapolicyd trust documented in the [confinement plan](docs/selinux-deployment.md). Owner-confirmed cross-version RPM operation and login-notice tests have passed; remaining enforcing-host, build/manifest, lifecycle and recovery qualification is tracked in the [Phase 10c checklist](docs/rpm-deployment.md#phase-10c-acceptance-checklist). Do not use the temporary source-test SELinux policy in
