@@ -42,6 +42,64 @@ class StorageTests(unittest.TestCase):
             tx.bind_credential(first.host_id, "opaque-key-ref")
         return first, second, a, b, c, d
 
+    def test_human_session_order_and_host_name_resolution(self):
+        from rollcall.common.auth_protocol import UserIdentity
+        from rollcall.common.models import QuerySpec
+        from rollcall.server.authorization import Permissions
+        from rollcall.server.query_view import authorized_view
+        from rollcall.server.storage import HostSelectionError
+
+        self.repo.initialize()
+        with self.repo.transaction(write=True) as tx:
+            z = tx.create_host("z", hostname="Zebra")
+            a = tx.create_host("a", hostname="alpha", fqdn="alpha.example")
+            f = tx.create_host("f", fqdn="middle.example")
+            for host in (z, a, f):
+                tx.record_instance(host.host_id, "boot", 100)
+                tx.register_generation(host.host_id, "boot", 1)
+                tx.set_current_boot_after_verification(host.host_id, "boot")
+            rows = ((a, "8", "dave", 80), (z, "7", "dave", 30),
+                    (a, "9", "dave", 40), (a, "0", "dave", None),
+                    (a, "5", "dave", 300), (z, "4", "alice", 40),
+                    (a, "6", "zoe", 10), (f, "3", "dave", 20))
+            for host, sid, name, start in rows:
+                tx.persist_reconciled_session(
+                    SessionRecord(SessionKey(host.host_id, "boot", sid), name,
+                                  1000 if name == "dave" else 1001, 200, 200,
+                                  started_us=start), Position(1, 1))
+            self.assertEqual(tx.resolve_host_selector(a.host_id), a.host_id)
+            self.assertEqual(tx.resolve_host_selector("alpha"), a.host_id)
+            self.assertEqual(tx.resolve_host_selector("alpha.example"), a.host_id)
+            # Matching both name fields on one host is not an ambiguity.
+            tx.update_host_attributes(a.host_id, hostname="alpha", fqdn="alpha", addresses=())
+            self.assertEqual(tx.resolve_host_selector("alpha"), a.host_id)
+            # A disabled duplicate is still a distinct enrolled host.
+            duplicate = tx.create_host("duplicate", hostname="duplicate", fqdn="alpha")
+            tx.set_host_enabled(duplicate.host_id, False)
+            with self.assertRaises(HostSelectionError) as exc:
+                tx.resolve_host_selector("alpha")
+            self.assertTrue(exc.exception.ambiguous)
+            with self.assertRaises(HostSelectionError) as exc:
+                tx.resolve_host_selector("missing")
+            self.assertFalse(exc.exception.ambiguous)
+
+        def ids(view):
+            return [item["session"]["key"]["session_id"] for item in view["sessions"]]
+
+        with self.repo.transaction() as tx:
+            own = Permissions(UserIdentity("dave", 1000))
+            view = authorized_view(tx, own, QuerySpec(view="list"), now=250, stale_seconds=180)
+            self.assertEqual(ids(view), ["9", "8", "0", "5", "3", "7"])
+            all_read = Permissions(UserIdentity("dave", 1000), read_all=True)
+            view = authorized_view(tx, all_read, QuerySpec(view="list", all_sessions=True),
+                                   now=250, stale_seconds=180)
+            self.assertEqual(ids(view), ["4", "9", "8", "0", "5", "3", "7", "6"])
+            # Filtering still precedes ordering; duplicate host names are legal read filters.
+            view = authorized_view(tx, all_read, QuerySpec(view="list", all_sessions=True,
+                                                           host_name="alpha"),
+                                   now=250, stale_seconds=180)
+            self.assertEqual(ids(view), ["9", "8", "0", "5", "6"])
+
     def test_initialization_and_configurable_directory(self):
         self.assertEqual(Repository().path, Path("/var/lib/rollcall") / DATABASE_NAME)
         self.assertEqual(self.repo.path.parent, self.directory)
