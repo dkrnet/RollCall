@@ -287,7 +287,7 @@ RPM reporter troubleshooting: if the journal reports incomplete discovery, check
 
 The owner-approved native `pam_rollcall.so` sends nonblocking login/logout hints to the Python reporter; logind remains authoritative for session state. The optional notice path queries only the authenticated user's sessions and delivers a one-use token to an interactive helper. The graphical path uses verified logind correlation and an unprivileged GTK3 dialog (nonmodal by default). No login or logout should block on RollCall failure.
 
-Use the RPM-installed `sudo rollcall-setup --enable-pam` and `--disable-pam` commands; the earlier source-test installer is retired for new installations. The owner confirmed all four services (console, SSH, GDM, XRDP) on RHEL 8 and 9 under enforcing RPM policy after PR #79. A user's .hushlogin may intentionally silence terminal notices. See the [PAM design](docs/pam-integration-design.md) and the [RPM acceptance checklist](docs/rpm-deployment.md#phase-10c-acceptance-checklist) for remaining timing, lifecycle and security validation.
+Use the RPM-installed `sudo rollcall-setup --enable-pam` and `--disable-pam` commands; the earlier source-test installer is retired for new installations. The owner confirmed all four services (console, SSH, GDM, XRDP) on RHEL 8 and 9 under enforcing RPM policy after PR #79. Creating `~/.hushlogin` explicitly suppresses RollCall terminal notices (including failure messages) for both console and SSH; session reporting and graphical notices are unchanged. See the [PAM design](docs/pam-integration-design.md) and the [RPM acceptance checklist](docs/rpm-deployment.md#phase-10c-acceptance-checklist) for remaining timing, lifecycle and security validation.
 
 ## Requirements and project files
 
