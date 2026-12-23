@@ -429,7 +429,6 @@ def restart_server(*, root=Path("/"), command=run):
         if len(matches) != 1 or not matches[0]:
             raise SetupError("Repository is not configured")
         wire.https_origin(matches[0])
-        command(["/usr/sbin/selinuxenabled"])
         stop_server(command)
         command([SYSTEMCTL, "daemon-reload"])
         command([SYSTEMCTL, "start", HTTPD], timeout=60)
@@ -542,7 +541,6 @@ def setup(args, *, root=Path("/"), command=run, bind=check_bind, verify=verify_s
     for file in (apache, env, *tls):
         protected_dir(file.parent)
     with setup_lock(root):
-        command(["/usr/sbin/selinuxenabled"])
         old_config = read_file(config)
         auth_requested = any(getattr(args, name) is not None for name in GROUP_OPTIONS.values()) or args.enable_api_enrollment
         active = any(command([SYSTEMCTL, "is-active", "--quiet", unit],
