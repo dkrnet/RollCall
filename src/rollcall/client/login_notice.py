@@ -2,6 +2,7 @@
 """Unprivileged terminal login notice, invoked by an interactive login hook."""
 import argparse
 import os
+import pwd
 import sys
 
 from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, UNAVAILABLE, valid_token,
@@ -10,6 +11,27 @@ from rollcall.client.notice_protocol import (NOTICE_SOCKET, TOKEN_ENV, UNAVAILAB
 from rollcall.common import wire
 from rollcall.common.cli import absolute_path, protected_local_call
 from rollcall.common.config import RUNTIME_DIRECTORY
+
+
+def hush_login(environ):
+    """Honor the user's quiet-login marker without reading its contents."""
+    try:
+        # HOME is the login shell's home directory. This is an unprivileged
+        # display preference, not an identity or authorization assertion.
+        # Avoid a potentially slow redundant NSS lookup on domain logins.
+        home = environ.get("HOME")
+        if not home or not os.path.isabs(home):
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        if not os.path.isabs(home):
+            return True
+        os.stat(os.path.join(home, ".hushlogin"))
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (KeyError, OSError, ValueError):
+        # If quiet-login preference cannot be checked, err on the side of
+        # silence. The profile's existing timeout bounds slow home access.
+        return True
 
 
 def terminal_columns(out):
@@ -34,6 +56,10 @@ def main(argv=None, *, call=protected_local_call, stdin=None, out=None, environ=
     token = environ.pop(TOKEN_ENV, None)
     # Never write to redirected stdout, SCP/SFTP or noninteractive pipelines.
     if not token or not stdin.isatty() or not out.isatty():
+        return 0
+    # BUGFIX: SSH handles .hushlogin separately from PAM_SILENT.
+    # Suppress both notices and failure messages before the local claim.
+    if hush_login(environ):
         return 0
     text = unavailable(PAM_FAILURES[token]) if token in PAM_FAILURES else UNAVAILABLE
     if valid_token(token):

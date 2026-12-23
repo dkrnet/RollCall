@@ -484,8 +484,10 @@ sample lines/hooks are recognized. Backups of each changed stack are retained
 under the root-private `/etc/rollcall/pam-setup/` directory. Modified or
 duplicate RollCall entries, shared stack references and unrelated hook
 content require manual review, not automatic overwrite. Other site edits
-remain intact. Test a fresh login; a user's .hushlogin can suppress terminal
-output. Activation alone does not enable reporter startup at boot; use --enable explicitly.
+remain intact. Test a fresh login; `touch ~/.hushlogin` suppresses RollCall
+terminal notices and failure messages on both console and interactive SSH
+logins. Remove the marker to restore normal notices. Session reporting,
+graphical notices and explicit CLI queries are unaffected. Activation alone does not enable reporter startup at boot; use --enable explicitly.
 
 To disable login notices without removing the client:
 
@@ -593,7 +595,8 @@ Other reported results:
 - RHEL 9 uninstall/reinstall successfully auto-enrolled again against the
   updated RHEL 8 repository. Exact same-UUID/credential preservation has not
   yet been separately recorded for both releases.
-- A user's .hushlogin can intentionally suppress console notice output.
+- A user's .hushlogin was observed to suppress console notices; explicit
+  helper-side suppression now also covers SSH and requires live validation.
 - RHEL 8 graphical correlation required legacy cgroup traversal/metadata
   permissions; RHEL 9 passed after the initial cgroup fix. PR #79 addressed
   the RHEL 8 AVCs and confined IP address collection, with no net_admin grant.
