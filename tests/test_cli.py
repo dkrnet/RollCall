@@ -255,6 +255,60 @@ class CLIViewTests(unittest.TestCase):
         self.assertEqual(admin_cli.main(["hosts","--all","--json"],call=enrollment_only,out=out),3)
         self.assertEqual(json.loads(out.getvalue())["error"]["code"],"not_authorized")
 
+    def test_admin_host_selector_is_exact_unique_and_role_protected(self):
+        # Both "shared" hosts remain separate. Give only A a distinct FQDN.
+        a, b = self.a[0], self.b[0]
+        with self.repo.transaction(write=True) as tx:
+            tx.update_host_attributes(a.host_id, hostname="shared", fqdn="shared.example",
+                                      addresses=())
+        def call_as(uid):
+            def call(path, operation, body, **_):
+                return wire.result_of(self.api.local(uid, {"version": 1, "operation": operation, "body": body}))
+            return call
+        def invoke(uid, args, expected):
+            out = io.StringIO()
+            self.assertEqual(admin_cli.main(args + ["--json"], call=call_as(uid), out=out), expected)
+            return json.loads(out.getvalue())
+        for selector in ("shared.example", a.host_id, "unknown"):
+            result = invoke(1002, ["enrollment-status", "--host", selector], 0)
+            expected = self.c[0].host_id if selector == "unknown" else a.host_id
+            self.assertEqual(result["result"]["host"]["host_id"], expected)
+        for operation, extra in (("enrollment-status", []),
+                                 ("disable", ["--reason", "fixture"]),
+                                 ("remove", ["--all-host", "--confirm", "--reason", "fixture"])):
+            self.assertEqual(invoke(1004, [operation, "--host", "shared"] + extra, 5)
+                             ["error"]["code"], "ambiguous_host")
+            self.assertEqual(invoke(1004, [operation, "--host", "absent"] + extra, 5)
+                             ["error"]["code"], "not_found")
+            self.assertEqual(invoke(1000, [operation, "--host", "shared"] + extra, 3)
+                             ["error"]["code"], "not_authorized")
+        with self.repo.transaction() as tx:
+            self.assertTrue(tx.host(a.host_id).enabled)
+            self.assertTrue(tx.host(b.host_id).enabled)
+            self.assertEqual(len(list(tx.sessions(host_id=a.host_id))), 2)
+        invoke(1002, ["disable", "--host", "shared.example", "--reason", "fixture"], 0)
+        invoke(1002, ["enable", "--host", "shared.example", "--reason", "fixture"], 0)
+        invoke(1001, ["remove", "--host", "shared.example", "--boot", a.boot_id,
+                      "--session", "1", "--reason", "fixture"], 0)
+        with self.repo.transaction() as tx:
+            self.assertEqual([row.key.session_id for row in tx.sessions(host_id=a.host_id)], ["2"])
+            self.assertEqual([entry.action for entry in tx.enrollment_audit_entries(a.host_id)][-2:],
+                             ["disable", "enable"])
+            self.assertEqual(list(tx.audit_entries(a.host_id))[-1].keys[0].host_id, a.host_id)
+        # All credential operations resolve the same selector inside their write transaction.
+        ref = self.a[1].public.credential_ref
+        invoke(1002, ["approve-instance", "--host", "shared.example", "--credential", ref,
+                      "--boot", fresh_id(), "--prior-boot", a.boot_id,
+                      "--confirm-independent-verification", "--reason", "fixture"], 0)
+        key = signer()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "key.pub"
+            path.write_text(key.public.canonical_key)
+            rotated = invoke(1002, ["rotate", "--host", "shared.example", "--public-key", str(path),
+                                    "--reason", "fixture"], 0)
+        invoke(1002, ["revoke", "--host", "shared.example", "--credential",
+                      rotated["result"]["credential_ref"], "--reason", "fixture"], 0)
+
     def test_default_list_remains_tabular_at_narrow_width(self):
         result = wire.result_of(self.query(UserIdentity("dave",1000),QuerySpec(view="list")))
         out = io.StringIO()
