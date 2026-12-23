@@ -283,6 +283,35 @@ class ReconciliationTests(unittest.TestCase):
                    sessions=(self.obs(), self.obs("2")))
         self.assertEqual(len(self.rows(self.a)), 2)
 
+    def test_admin_removal_by_name_uses_canonical_scope_and_rejects_ambiguity(self):
+        from rollcall.server.storage import HostSelectionError
+        self.apply(self.a, 1, "inventory", complete=True, sessions=(self.obs(), self.obs("2")))
+        self.apply(self.b, 1, sessions=(self.obs(),))
+        with self.repository.transaction(write=True) as tx:
+            tx.update_host_attributes(self.b.host_id, hostname="alpha", fqdn="beta.example",
+                                      addresses=())
+        with self.assertRaises(HostSelectionError):
+            self.engine.administrative_remove(self.admin, RemovalScope("alpha"),
+                                              reason="ambiguous", confirm_bulk=True, at_us=200)
+        self.assertEqual(len(self.rows(self.a)), 2)
+        self.assertEqual(len(self.rows(self.b)), 1)
+        self.assertEqual(self.entries(self.a), [])
+        self.assertEqual(self.entries(self.b), [])
+        with self.repository.transaction(write=True) as tx:
+            tx.update_host_attributes(self.a.host_id, hostname="alpha", fqdn="alpha.example",
+                                      addresses=())
+        key = self.key(self.a)
+        removed = self.engine.administrative_remove(
+            self.admin, RemovalScope("alpha.example", key=replace(key, host_id="alpha.example")),
+            reason="individual", at_us=201)
+        self.assertEqual(removed, (key,))
+        self.assertEqual(self.entries(self.a)[-1].keys, (key,))
+        removed = self.engine.administrative_remove(
+            self.admin, RemovalScope("alpha.example", owner=("dave", 1000)),
+            reason="owner", confirm_bulk=True, at_us=202)
+        self.assertEqual(removed, (self.key(self.a, "2"),))
+        self.assertEqual(len(self.rows(self.b)), 1)
+
     def test_admin_bulk_scopes_exact_pair_and_confirmation(self):
         for seq, observation in enumerate((self.obs(), self.obs("2", uid=1001),
                                            self.obs("3", username="DAVE")), 1):
