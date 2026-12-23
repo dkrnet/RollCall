@@ -24,6 +24,11 @@
 %global __python3 %{rc_python}
 %global __brp_python_bytecompile %{nil}
 
+# BUGFIX: Keep transient build artifacts inside the configured build tree.
+# Each RPM phase uses its own shell; the install phase also runs vendor BRP
+# and debug-info helpers before its EXIT trap cleans up the private directory.
+%define rc_build_tmp_setup rc_tmpdir="$(mktemp -d -- "%{_builddir}/.rollcall-tmp.XXXXXXXX")" || exit 1; trap 'rm -rf -- "$rc_tmpdir"' EXIT; export TMPDIR="$rc_tmpdir"
+
 # RPM 4.14 (EL8) and newer expose --with/--without as _with_/_without_ macros.
 # Default to both roles; explicitly selecting a role restricts the build.
 %if 0%{?_without_all:1} || (0%{?_with_all:1} && (0%{?_without_server:1} || 0%{?_without_client:1}))
@@ -75,6 +80,7 @@ BuildRequires:  make
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  selinux-policy-devel
 BuildRequires:  findutils
+BuildRequires:  coreutils
 BuildRequires:  %{rc_crypto_rpm}
 %if %{rc_build_server}
 BuildRequires:  openssl
@@ -160,15 +166,18 @@ components. Does not enroll or modify PAM on installation.
 %endif
 
 %prep
+%{rc_build_tmp_setup}
 %autosetup
 
 %build
+%{rc_build_tmp_setup}
 %if %{rc_build_client}
 make -C pam CC="%{__cc}" CFLAGS="%{optflags}" LDFLAGS="%{?build_ldflags}"
 %endif
 make -C packaging/selinux -f /usr/share/selinux/devel/Makefile %{rc_policy_modules}
 
 %install
+%{rc_build_tmp_setup}
 %{rc_python} packaging/stage.py --root "%{buildroot}" \
     --python "%{rc_python}" --purelib "%{rc_purelib}" \
     --libdir "%{_libdir}" --unitdir "%{_unitdir}" --tmpfilesdir "%{_tmpfilesdir}" \
@@ -178,6 +187,7 @@ make -C packaging/selinux -f /usr/share/selinux/devel/Makefile %{rc_policy_modul
     -s "%{buildroot}" "%{buildroot}%{rc_purelib}/rollcall"
 
 %check
+%{rc_build_tmp_setup}
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_packaging.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_setup.py
 PYTHONPATH=src %{rc_python} -m unittest discover -s tests -p test_pam_setup.py
