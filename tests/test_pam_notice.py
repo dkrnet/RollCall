@@ -50,6 +50,9 @@ class NoticeTests(unittest.TestCase):
         self.config = ClientConfig(repository_origin=AUDIENCE, key_path=Path("/fixture"))
         self.identity = HostIdentity(fresh_id(), fresh_id(), MACHINE_A)
         self.store = NoticeStore()
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.notice_home = home.name
 
     def issue(self, *, peer=0, username=b"fixture", resolve=None, call=None, ms=1000, graphical=False, session=None):
         resolve = resolve or Mock(return_value=ResolvedName(username.decode("utf-8", errors="replace"), OWNER))
@@ -205,12 +208,12 @@ class NoticeTests(unittest.TestCase):
         with patch("rollcall.client.login_notice.os.get_terminal_size",
                    return_value=os.terminal_size((91, 24))) as size:
             login_notice.main([], call=call, stdin=stdin, out=out,
-                              environ={TOKEN_ENV:"a"*64})
+                              environ={"HOME": self.notice_home, TOKEN_ENV:"a"*64})
             size.assert_any_call(42)
         self.assertEqual(call.call_args.args[2], {"token":"a"*64,"columns":91})
         with patch("rollcall.client.login_notice.os.get_terminal_size", side_effect=OSError):
             login_notice.main([], call=call, stdin=stdin, out=out,
-                              environ={TOKEN_ENV:"a"*64})
+                              environ={"HOME": self.notice_home, TOKEN_ENV:"a"*64})
         self.assertEqual(call.call_args.args[2]["columns"], 80)
 
     def test_failure_diagnostics_are_fixed_and_no_identity_or_token_is_logged(self):
@@ -224,12 +227,12 @@ class NoticeTests(unittest.TestCase):
         stdin.isatty.return_value = True
         out.isatty = lambda: True
         login_notice.main([], call=Mock(), stdin=stdin, out=out,
-                          environ={TOKEN_ENV:"unavailable:socket"})
+                          environ={"HOME": self.notice_home, TOKEN_ENV:"unavailable:socket"})
         self.assertEqual(out.getvalue(), unavailable("PAM socket connection") + "\n")
         out = io.StringIO()
         out.isatty = lambda: True
         login_notice.main([], call=Mock(side_effect=PermissionError("private fixture")),
-                          stdin=stdin, out=out, environ={TOKEN_ENV:"a"*64})
+                          stdin=stdin, out=out, environ={"HOME": self.notice_home, TOKEN_ENV:"a"*64})
         self.assertEqual(out.getvalue(), unavailable("local notice claim") + "\n")
 
     def test_graphical_requires_same_os_session_and_channel(self):
@@ -692,7 +695,7 @@ class NoticeTests(unittest.TestCase):
             out.isatty = lambda: tty
             stdin = Mock()
             stdin.isatty.return_value = tty
-            environ = {TOKEN_ENV:"a"*64}
+            environ = {"HOME": self.notice_home, TOKEN_ENV:"a"*64}
             call = Mock(return_value={"text":"hello"})
             self.assertEqual(login_notice.main([], call=call, stdin=stdin, out=out, environ=environ), 0)
             self.assertNotIn(TOKEN_ENV, environ)
@@ -702,7 +705,7 @@ class NoticeTests(unittest.TestCase):
         out = io.StringIO()
         out.isatty = lambda: True
         login_notice.main([], call=Mock(return_value={"text":"\x1b[2J"}), stdin=stdin,
-                          out=out, environ={TOKEN_ENV:"a"*64})
+                          out=out, environ={"HOME": self.notice_home, TOKEN_ENV:"a"*64})
         self.assertEqual(out.getvalue(), UNAVAILABLE + "\n")
 
 
