@@ -399,11 +399,11 @@ class CentralAuthority:
 
     def rotate(self, connection, host_id: str, *, public_key: str, at_us: int, reason: str, kind="ssh_host"):
         actor = self.authorizer.local(connection).enrollment_actor()
-        uuid_id(host_id)
         _time_us(at_us)
         identifier(reason)
         key = self._new_key(public_key, kind)
         with self.repository.transaction(write=True) as tx:
+            host_id = tx.resolve_host_selector(host_id)
             host = tx.host(host_id)
             if host is None or tx.credential_binding(key.credential_ref) is not None:
                 raise AuthenticationError("Unknown host or credential already registered")
@@ -422,11 +422,11 @@ class CentralAuthority:
 
     def revoke(self, connection, host_id: str, credential_ref: str, *, at_us: int, reason: str):
         actor = self.authorizer.local(connection).enrollment_actor()
-        uuid_id(host_id)
         fingerprint(credential_ref)
         _time_us(at_us)
         identifier(reason)
         with self.repository.transaction(write=True) as tx:
+            host_id = tx.resolve_host_selector(host_id)
             host = tx.host(host_id)
             binding = tx.credential_binding(credential_ref)
             if host is None or binding != (host_id, True):
@@ -439,12 +439,12 @@ class CentralAuthority:
 
     def set_host_enabled(self, connection, host_id: str, enabled: bool, *, at_us: int, reason: str):
         actor = self.authorizer.local(connection).enrollment_actor()
-        uuid_id(host_id)
         _time_us(at_us)
         identifier(reason)
         if type(enabled) is not bool:
             raise AuthenticationError("Invalid enabled status")
         with self.repository.transaction(write=True) as tx:
+            host_id = tx.resolve_host_selector(host_id)
             host = tx.host(host_id)
             if host is None:
                 raise AuthenticationError("Unknown host")
@@ -462,7 +462,6 @@ class CentralAuthority:
         possession; authorization alone does not establish the underlying evidence.
         """
         actor = self.authorizer.local(connection).enrollment_actor()
-        uuid_id(host_id)
         fingerprint(credential_ref)
         uuid_id(boot_id)
         if expected_prior_boot is not None:
@@ -471,6 +470,7 @@ class CentralAuthority:
         _time_us(at_us + self.BOOT_APPROVAL_US)
         identifier(reason)
         with self.repository.transaction(write=True) as tx:
+            host_id = tx.resolve_host_selector(host_id)
             host = tx.host(host_id)
             if (host is None or not host.enabled or host.current_boot_id != expected_prior_boot
                     or tx.credential_binding(credential_ref) != (host_id, True)
@@ -490,8 +490,8 @@ class CentralAuthority:
     def enrollment_status(self, connection, host_id: str):
         """Protected local host/hold inspection; enrollment-only role receives no session records."""
         self.authorizer.local(connection).enrollment_actor()
-        uuid_id(host_id)
         with self.repository.transaction() as tx:
+            host_id = tx.resolve_host_selector(host_id)
             host = tx.host(host_id)
             if host is None:
                 raise AuthenticationError("Unknown host")
