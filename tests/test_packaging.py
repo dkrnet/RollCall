@@ -165,11 +165,11 @@ class PackagingTests(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
 
     def test_spec_role_partition_and_no_implicit_activation(self):
-        sections = dict(re.findall(r"(?ms)^%files (\w+)\n(.*?)(?=^%files |^%changelog)", SPEC))
-        self.assertEqual(set(sections), {"common", "server", "client"})
+        sections = dict(re.findall(r"(?ms)^%files ([\w-]+)\n(.*?)(?=^%files |^%changelog)", SPEC))
+        self.assertEqual(set(sections), {"common", "server", "client", "client-gui"})
         self.assertIn("%{rc_purelib}/rollcall/common", sections["common"])
         for role in sections:
-            for other in sections:
+            for other in ("common", "client", "server"):
                 module = f"rollcall_{other}.pp"
                 if role == other:
                     self.assertIn(module, sections[role])
@@ -187,7 +187,22 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn("httpd", sections["client"])
         self.assertNotIn("pam_rollcall.so", sections["server"])
         self.assertEqual(SPEC.count("Requires:       rollcall-common = %{version}-%{release}"), 2)
-        self.assertNotRegex(SPEC, r"Requires:\s+rollcall-(?:server|client)")
+        self.assertNotRegex(SPEC, r"Requires:\s+rollcall-server")
+        self.assertEqual(re.findall(r"(?m)^Requires:\s+rollcall-client[^\n]*", SPEC),
+                         ["Requires:       rollcall-client = %{version}-%{release}"])
+        gui = SPEC.split("%package client-gui\n", 1)[1].split("%description client-gui", 1)[0]
+        self.assertIn("Requires:       gtk3", gui)
+        self.assertEqual(SPEC.count("Requires:       gtk3"), 1)
+        self.assertIn("Supplements:    (rollcall-client = %{version}-%{release} and (gdm or xrdp))", gui)
+        for module in ("graphical_notice", "gtk_notice"):
+            for path in (f"%{{rc_purelib}}/rollcall/client/{module}.py",
+                         f"%{{rc_purelib}}/rollcall/client/__pycache__/{module}.*.pyc"):
+                self.assertIn("%exclude " + path, sections["client"])
+                self.assertIn(path, sections["client-gui"])
+        self.assertNotIn("/rollcall/graphical-notice", sections["client"])
+        self.assertIn("%{_libexecdir}/rollcall/graphical-notice", sections["client-gui"])
+        self.assertNotIn("graphical_session", sections["client-gui"])
+        self.assertNotIn("pam_rollcall.so", sections["client-gui"])
         self.assertIn("python3.12-cryptography", SPEC)
         self.assertIn("python3.12-mod_wsgi", SPEC)
         self.assertIn("python3-mod_wsgi", SPEC)
