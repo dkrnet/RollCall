@@ -4,7 +4,6 @@ Requires=rollcall-proxy.socket rollcall-admin.socket rollcall-enrollment-auth.so
 After=rollcall-proxy.socket rollcall-admin.socket rollcall-enrollment-auth.socket
 ConditionPathExists=/etc/sysconfig/rollcall-server
 
-ConditionSecurity=selinux
 
 [Service]
 SELinuxContext=system_u:system_r:rollcall_server_t:s0
