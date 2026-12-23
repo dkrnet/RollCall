@@ -4,7 +4,7 @@
 No JSON, network, PAM, NSS, credential verification, or repository-local IPC is exposed here.
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Optional, Tuple
 
 from rollcall.common.models import Report, ReportError, SessionObservation, _text, _timestamp, _uid
@@ -236,6 +236,13 @@ class Reconciler:
         if type(confirm_bulk) is not bool or (scope.key is None and not confirm_bulk):
             raise ReportError("Bulk removal requires explicit confirmation")
         with self.repository.transaction(write=True) as tx:
+            # REGRESSION GUARD: resolve a name and apply the override under
+            # the same write transaction; all persisted/audited keys use UUIDs.
+            host_id = tx.resolve_host_selector(scope.host_id)
+            if scope.key is not None:
+                scope = replace(scope, host_id=host_id, key=replace(scope.key, host_id=host_id))
+            else:
+                scope = replace(scope, host_id=host_id)
             host = tx.host(scope.host_id)
             if host is None:
                 raise ReportError("Unknown host")

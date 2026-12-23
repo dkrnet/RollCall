@@ -65,7 +65,19 @@ def authorized_view(tx, permissions, query, *, now, stale_seconds):
         coverage = "incomplete"
     sessions = []
     if query.view == "list":
-        for record in records:
+        def order(record):
+            host = statuses[record.key.host_id]
+            name = host["hostname"] or host["fqdn"] or record.key.host_id
+            # Sort by human-visible values; keep unknown/invalid starts last.
+            start = record.started_us
+            known = start is not None and 0 <= start <= min(now, record.last_verified_us)
+            primary = (record.username.casefold(), name.casefold()) if query.all_sessions else (
+                name.casefold(), record.username.casefold())
+            return (*primary, not known, start if known else 0,
+                    name, record.username, record.uid, record.key.host_id,
+                    record.key.boot_id, record.key.session_id)
+
+        for record in sorted(records, key=order):
             host = statuses[record.key.host_id]
             # Receipt age is measured on the repository clock, independently of
             # client OS state or idle hint. Also require a recent OS verification;

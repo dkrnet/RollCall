@@ -8,7 +8,7 @@ from dataclasses import asdict
 from rollcall.common.auth_protocol import AuthenticationError, RequestClaim
 from rollcall.common import wire
 from rollcall.server.reconciliation import AuthorityError, RemovalScope
-from rollcall.server.storage import StorageError
+from rollcall.server.storage import HostSelectionError, StorageError
 from rollcall.server.storage_models import SessionKey
 
 LOG = logging.getLogger(__name__)
@@ -24,6 +24,8 @@ def _response(operation):
         status = exc.status if exc.status in wire.ERRORS else 503
     except wire.LimitExceeded:
         status = 413
+    except HostSelectionError as exc:
+        status = 409 if exc.ambiguous else 404
     except (AuthenticationError, AuthorityError):
         status = 403
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
