@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import tempfile
 import sys
+import subprocess
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import redirect_stderr, redirect_stdout
 
 from rollcall.client import setup
@@ -102,6 +103,73 @@ class SetupTests(unittest.TestCase):
                 patch.object(setup, "uninstall_client") as uninstall:
             self.assertEqual(setup.main(["--uninstall", "--yes"]), 3)
             uninstall.assert_not_called()
+
+    def test_enable_client_requires_configuration_and_active_reporter(self):
+        root = self.config.parent
+        config = root / "etc/rollcall/client.conf"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(self.config.read_bytes())
+        config.chmod(0o600)
+        run = Mock()
+        with self.assertRaisesRegex(setup.SetupError, "Enrolled client"):
+            setup.enable_client(root=root, run=run)
+        run.assert_not_called()
+        self.assertEqual(setup.configure(self.args, config), HOST)
+        before = config.read_bytes()
+        run.side_effect = subprocess.CalledProcessError(3, ["systemctl", "is-active"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            setup.enable_client(root=root, run=run)
+        run.assert_called_once_with([setup.SYSTEMCTL, "is-active", "--quiet", setup.SERVICE],
+                                    check=True, timeout=10)
+        run.reset_mock()
+        run.side_effect = None
+        for _ in range(2):
+            setup.enable_client(root=root, run=run)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [setup.SYSTEMCTL, "is-active", "--quiet", setup.SERVICE],
+            [setup.SYSTEMCTL, "enable", setup.SERVICE],
+            [setup.SYSTEMCTL, "is-enabled", "--quiet", setup.SERVICE],
+        ] * 2)
+        self.assertEqual(config.read_bytes(), before)
+        with setup.setup_lock(config), self.assertRaises(BlockingIOError):
+            setup.enable_client(root=root, run=run)
+
+    def test_enable_cli_standalone_combined_and_failure(self):
+        with patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "configure", return_value=HOST) as enroll, \
+                patch.object(setup, "enable_client") as enable, \
+                patch.object(setup, "setup_lock") as lock, \
+                patch("rollcall.client.pam_setup.configure_pam", return_value=("login",)) as pam:
+            for args in (["--enable", "--restart"], ["--enable", "--uninstall", "--yes"],
+                         ["--enable", "--disable-pam"], ["--enable", "--port", "8443"]):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    setup.main(args)
+            enable.assert_not_called()
+            enroll.assert_not_called()
+            self.assertEqual(setup.main(["--enable"]), 0)
+            enable.assert_called_once_with()
+            enroll.assert_not_called()
+            pam.assert_not_called()
+            enable.reset_mock()
+            self.assertEqual(setup.main(["repo.example"]), 0)
+            enable.assert_not_called()
+            self.assertEqual(setup.main(["repo.example", "--enable", "--enable-pam"]), 0)
+            pam.assert_called_once_with(True)
+            enable.assert_called_once_with()
+            enable.reset_mock()
+            enroll.side_effect = setup.SetupError("fixture failure")
+            self.assertEqual(setup.main(["repo.example", "--enable"]), 4)
+            enable.assert_not_called()
+            enroll.side_effect = None
+            pam.side_effect = setup.SetupError("fixture PAM failure")
+            self.assertEqual(setup.main(["repo.example", "--enable", "--enable-pam"]), 4)
+            enable.assert_not_called()
+            enable.side_effect = subprocess.CalledProcessError(1, ["systemctl"])
+            self.assertEqual(setup.main(["--enable"]), 4)
+        with patch.object(setup.os, "geteuid", return_value=1000), \
+                patch.object(setup, "enable_client") as enable:
+            self.assertEqual(setup.main(["--enable"]), 3)
+            enable.assert_not_called()
 
     def test_client_uninstall_allows_fresh_enrollment(self):
         root = self.config.parent
