@@ -15,6 +15,8 @@ check() {
     shift
     echo "Checking $expected: $*"
     rpmspec --define "rhel $release" "$@" -P "$spec" > "$tmp/parsed"
+    # The vendor parser must expand the TMPDIR setup in every build phase.
+    test "$(grep -Fc 'export TMPDIR="$rc_tmpdir"' "$tmp/parsed")" -eq 4
     # Regression guard: verify both target interpreter selections through
     # the vendor parser (EL8 RPM 4.14 cannot parse newer conditional syntax).
     if [[ "$release" == 8 ]]; then
