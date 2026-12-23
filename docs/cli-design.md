@@ -50,7 +50,7 @@ is automatically retried after an uncertain response.
 * rollcall-admin list|hosts|status have the same read flags, plus enroll,
   rotate, revoke, enable, disable, approve-instance, enrollment-status and
   remove. See their --help. Enroll/rotate read one bounded public-key file,
-  never a private key. Exact host UUIDs are mandatory for writes. Bulk removal
+  never a private key. All host-specific admin commands accept an exact stored hostname, FQDN or UUID with --host. Names are case-sensitive and must uniquely match one enrolled host (including disabled hosts); no match returns not_found, multiple matches return ambiguous_host (exit 5). Use an exact UUID to disambiguate. Resolution occurs within the authorized operation's transaction and writes/audits use the resolved UUID. Bulk removal
   requires an explicit scope (--all-host or --user + --uid) and explicit --confirm
   in interactive and scripted use; there is no blocking confirmation prompt.
   Individual removal requires --boot and --session. Routine enrollment
@@ -68,9 +68,9 @@ is automatically retried after an uncertain response.
   characters in human-readable fields. --verbose shows full composite key,
   host name, timestamps, remote/terminal/display, state, idle and freshness;
   JSON always contains authorized details, not anonymized diagnostics.
-  The coverage line uses the concise wording `Coverage: …; data as of …`, preserving scope and the repository timestamp. Stable order: host UUID, boot UUID, session ID; hosts by UUID.
-  Actual hostnames are display/selection attributes, not identifiers.
-  Exact hostname/FQDN filter may match multiple hosts; write scopes use UUIDs.
+  The coverage line uses the concise wording `Coverage: …; data as of …`, preserving scope and the repository timestamp. Session list order: own listings (including PAM notices) by displayed hostname, username, then oldest valid start first; --all listings by username, hostname, then oldest valid start first. Host and user names sort case-insensitively, with FQDN or UUID fallback for unnamed hosts. Unknown/invalid start times sort last within the group; exact names, UID and composite session key deterministically break ties. JSON and human output use the same order. Host/status lists and legacy session-only responses retain their existing order.
+  Actual hostnames are display/selection attributes, not identity credentials.
+  Exact hostname/FQDN read filters may match multiple hosts; administrative selectors must match one UUID.
 
 ## Central projection and coverage
 
