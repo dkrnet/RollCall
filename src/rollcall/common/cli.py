@@ -124,7 +124,7 @@ def invoke(args, operation, body, *, call=protected_local_call, out=None, err=No
         return 0
     except wire.RemoteError as exc:
         code = exc.code
-        exit_code = 3 if exc.status == 403 else (5 if exc.status in (400,404,405,413,415) else 4)
+        exit_code = 3 if exc.status == 403 else (5 if exc.status in (400,404,405,409,413,415) else 4)
     except AuthenticationError:
         code, exit_code = "not_authorized", 3
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
