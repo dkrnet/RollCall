@@ -41,6 +41,42 @@ class PamSetupTests(unittest.TestCase):
     def configure(self, enable):
         return pam_setup.configure_pam(enable, root=self.root, check_ready=self.ready, run=self.run)
 
+    def test_readiness_checks_socket_metadata_in_all_selinux_modes(self):
+        config = Mock(repository_origin="https://repository.example:8443",
+                      runtime_directory=Path("/run/rollcall"))
+        for status, defect in ((0, None), (0, "label"), (1, None),
+                               (1, "owner"), (1, "mode"), (1, "type"),
+                               (0, "owner"), (2, None)):
+            with self.subTest(status=status, defect=defect):
+                def socket_info(path):
+                    mode = pam_setup.SOCKETS[path.name][1]
+                    return Mock(st_uid=1000 if defect == "owner" else 0,
+                                st_mode=(stat.S_IFREG if defect == "type" else stat.S_IFSOCK)
+                                | (0o777 if defect == "mode" else mode))
+
+                def label(path, *args, **kwargs):
+                    kind = "wrong_t" if defect == "label" else pam_setup.SOCKETS[path.name][0]
+                    return f"system_u:object_r:{kind}:s0".encode()
+
+                with patch.object(pam_setup, "load_client_config", return_value=config), \
+                     patch.object(pam_setup, "protected_file", return_value=(b"", Mock(st_mode=0o755))), \
+                     patch.object(pam_setup, "exists", return_value=True), \
+                     patch.object(pam_setup.subprocess, "run",
+                                  side_effect=[Mock(returncode=status), Mock(returncode=0)]) as run, \
+                     patch.object(Path, "lstat", socket_info), \
+                     patch.object(pam_setup.os, "getxattr", side_effect=label, create=True) as getxattr:
+                    if status in (0, 1) and defect is None:
+                        pam_setup.ready(self.root)
+                        run.assert_any_call(["/usr/bin/systemctl", "is-active", "--quiet",
+                                             "rollcall-client.service"], check=True, timeout=5)
+                    else:
+                        with self.assertRaises(pam_setup.PamSetupError):
+                            pam_setup.ready(self.root)
+                    if status != 0:
+                        getxattr.assert_not_called()
+                    elif defect is None:
+                        self.assertEqual(getxattr.call_count, len(pam_setup.SOCKETS))
+
     def test_standalone_enable_repeat_disable_preserves_site_edits(self):
         sshd = self.root / "etc/pam.d/sshd"
         sshd.chmod(0o640)
