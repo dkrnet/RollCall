@@ -35,7 +35,7 @@ check() {
         fi
     fi
     rpmspec --define "rhel $release" "$@" -q --builtrpms --qf '%{NAME}\n' "$spec" \
-        | grep -Ex "rollcall-(common|client|server)" | sort -u > "$tmp/packages"
+        | grep -Ex "rollcall-(common|client|client-gui|server)" | sort -u > "$tmp/packages"
     printf '%s\n' rollcall-common > "$tmp/expected"
     for role in client server; do
         if [[ "$expected" == all || "$expected" == "$role" ]]; then
@@ -51,6 +51,14 @@ check() {
             ! grep -Eq -- "--policy-dir .*--role $role" "$tmp/parsed" || return 1
         fi
     done
+    if [[ "$expected" != server ]]; then
+        printf '%s\n' rollcall-client-gui >> "$tmp/expected"
+        grep -q '^%files client-gui$' "$tmp/parsed"
+        test "$(grep -Ec '^Requires:[[:space:]]+gtk3$' "$tmp/parsed")" -eq 1
+        grep -Eq '^Supplements:.*rollcall-client.*gdm or xrdp' "$tmp/parsed"
+    else
+        ! grep -Eq '^%(package|files) client-gui$|^Requires:[[:space:]]+gtk3$' "$tmp/parsed" || return 1
+    fi
     sort -u "$tmp/expected" -o "$tmp/expected"
     diff -u "$tmp/expected" "$tmp/packages"
     if [[ "$expected" == server ]]; then

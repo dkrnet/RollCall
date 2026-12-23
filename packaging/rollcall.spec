@@ -148,7 +148,6 @@ Requires(postun): rollcall-common
 Requires:       systemd
 Requires:       systemd-libs
 Requires:       pam
-Requires:       gtk3
 Requires:       openssh-clients
 Requires:       bash
 Requires:       coreutils
@@ -163,6 +162,17 @@ Requires(postun): systemd
 %description client
 Privileged host reporter, user CLI, and optional login notification
 components. Does not enroll or modify PAM on installation.
+
+%package client-gui
+Summary:        RollCall graphical login notices for GDM and XRDP
+BuildArch:      noarch
+Requires:       rollcall-client = %{version}-%{release}
+Requires:       gtk3
+# Install automatically when a supported graphical login service is present
+# and the package is available to DNF with weak dependencies enabled.
+Supplements:    (rollcall-client = %{version}-%{release} and (gdm or xrdp))
+%description client-gui
+Optional GTK3 graphical login notifications; requires the matching client.
 %endif
 
 %prep
@@ -349,17 +359,27 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %if %{rc_build_client}
 %files client
 %{rc_purelib}/rollcall/client
+%exclude %{rc_purelib}/rollcall/client/graphical_notice.py
+%exclude %{rc_purelib}/rollcall/client/gtk_notice.py
+%exclude %{rc_purelib}/rollcall/client/__pycache__/graphical_notice.*.pyc
+%exclude %{rc_purelib}/rollcall/client/__pycache__/gtk_notice.*.pyc
 %{_bindir}/rollcall
 %{_sbindir}/rollcall-setup
 %{_libexecdir}/rollcall/client-defaults
 %{_libexecdir}/rollcall/reporter
 %{_libexecdir}/rollcall/login-notice
-%{_libexecdir}/rollcall/graphical-notice
 %{_libdir}/security/pam_rollcall.so
 %config(noreplace) %attr(0600,root,root) %{_sysconfdir}/rollcall/client.conf
 %{_unitdir}/rollcall-client.service
 %{_docdir}/rollcall/pam
 %{_datadir}/selinux/packages/targeted/rollcall_client.pp
+
+%files client-gui
+%{rc_purelib}/rollcall/client/graphical_notice.py
+%{rc_purelib}/rollcall/client/gtk_notice.py
+%{rc_purelib}/rollcall/client/__pycache__/graphical_notice.*.pyc
+%{rc_purelib}/rollcall/client/__pycache__/gtk_notice.*.pyc
+%{_libexecdir}/rollcall/graphical-notice
 %endif
 
 %changelog

@@ -254,7 +254,7 @@ configured modality over a private stdin pipe to an isolated Python GTK3
 worker; no sensitive text in argv, environment, files or logs. The worker
 uses the existing vendor GTK3 library through standard-library ctypes, not
 a Python binding that may be unavailable for Python 3.12 on RHEL 8. No new
-Python dependency; GTK3 is needed only for graphical clients. The worker
+Python dependency; GTK3 is needed only for graphical clients and is required by the optional `rollcall-client-gui` RPM, not the base client. The worker
 lifetime is capped at 120 seconds including toolkit startup; the desktop
 startup hook must run asynchronously, not wait for dismissal. The scrollable
 dialog measures the complete plain-text notice with the widget’s [Pango layout](https://docs.gtk.org/gtk3/method.Widget.create_pango_layout.html) and caps its initial width to the primary (or first) monitor’s [work area](https://docs.gtk.org/gdk3/method.Monitor.get_workarea.html), allowing room for scrollbars and window decoration. The previous 720-pixel default remains the minimum where space allows and a fallback if monitor information is unavailable. The window manager controls placement. Long rows remain scrollable and unwrapped. The dialog uses the administrator's [login] dialog_modal setting (false by

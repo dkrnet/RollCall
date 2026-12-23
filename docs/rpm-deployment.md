@@ -29,7 +29,7 @@ Build on each target using subscribed/site-approved mirrored RPM repositories:
 `rpm-build`, `make`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, `coreutils`, and the
 selected Python RPM and cryptography RPM. Client or combined builds also
 require `gcc` and `pam-devel`; server-only builds do not. Runtime dependencies are declared in the SPEC, including
-GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
+logind libraries for the client, GTK3 only for the optional client-gui add-on, and httpd/mod_ssl/version-matched
 mod_wsgi for the server. No PyPI dependency, system Python alternatives change,
 or build-time network download is required. The packaging helper stages code
 directly into the selected interpreter's vendor site-packages and compiles
@@ -61,10 +61,10 @@ Run the desired command against the same SPEC and source archive:
 
 | Command (from the source checkout) | Application RPMs produced |
 | --- | --- |
-| `rpmbuild -bb --with client packaging/rollcall.spec` | common + client |
+| `rpmbuild -bb --with client packaging/rollcall.spec` | common + client + client-gui |
 | `rpmbuild -bb --with server packaging/rollcall.spec` | common + server |
-| `rpmbuild -bb --with all packaging/rollcall.spec` | common + client + server |
-| `rpmbuild -bb packaging/rollcall.spec` | common + client + server (default) |
+| `rpmbuild -bb --with all packaging/rollcall.spec` | common + client + client-gui + server |
+| `rpmbuild -bb packaging/rollcall.spec` | common + client + client-gui + server (default) |
 
 `--without server` and `--without client` are equivalent to selecting
 the other role. Both positive role options together also select both.
@@ -93,16 +93,18 @@ for each artifact before approving installation. A basic build and the
   (database owner) and rollcall_proxy (WSGI process); neither may administer
   hosts merely by running as a service account.
 - `rollcall-client`: root reporter, /usr/bin/rollcall, native PAM module,
-  terminal/GUI helpers, and sample login hooks. The client does **not**
-  install rollcall-admin or Apache.
+  terminal notice helper and inert sample login hooks. It has no GTK3 dependency;
+  OS session discovery (including graphical sessions) remains available.
+- `rollcall-client-gui`: optional graphical launcher, renderer modules and GTK3
+  dependency. It requires the exact matching client; it has no separate service
+  or policy module. Neither client package installs rollcall-admin or Apache.
 Each role RPM owns its compiled policy module; common owns the shared runtime
 parent policy. RPM installs or replaces each module at priority 200 and relabels its
 standard paths. Final erase removes only that package’s module; upgrade
 does not remove the replacement policy. Verify modules and labels before
 service activation using the confinement plan.
 
-Each role depends on the exact matching common version/release, not on the
-other role. Install both to track the repository host. Package scriptlets
+The base client and server depend on the exact matching common version/release, not on one another. Install both to track the repository host. Package scriptlets
 create required server identities and runtime directory and reload systemd
 unit metadata. They do not enable/start services, enroll, edit login stacks,
 change the firewall, install additional site SELinux grants, modify fapolicyd rules,
@@ -347,7 +349,27 @@ remote sudo or local admin socket membership is required for REST enrollment.
 Five authentication attempts per minute across the repository and one active
 request are permitted. Disable the endpoint when not needed.
 
-After installing the client RPM, run:
+Install the matching common and base client RPMs on every reporting host. On
+GDM or XRDP hosts also install the matching `rollcall-client-gui` RPM. When
+using an enabled RPM repository containing all packages, DNF's default weak
+dependency handling can select the GUI add-on automatically when the client
+and GDM or XRDP are installed. With local RPM files, explicitly supply the
+GUI RPM on graphical hosts, omit it on headless hosts, and avoid wildcard
+installs of all output RPMs. Install or upgrade the matching client and GUI
+add-on together on existing graphical deployments so graphical notices
+remain available. Removing a dependency does not automatically erase
+previously installed GTK packages; leave unrelated system packages alone.
+
+PAM activation on a headless client needs only the base RPM. If a supported
+graphical PAM stack exists, setup requires the GUI add-on before changing
+any stacks. After adding GUI support to an enrolled client, rerun
+`sudo rollcall-setup --enable-pam` to configure the supported stacks.
+Run `--disable-pam` before removing the graphical add-on if its hooks are
+active; this also disables terminal notices, which may be re-enabled on a
+headless host once graphical stacks are removed. Deactivation can still
+recognize the installed hooks if the GUI add-on was already removed.
+
+After installing the appropriate client RPMs, run:
 
 ```bash
 sudo rollcall-setup repository.example --user enrollment-admin
@@ -594,7 +616,7 @@ for PAM, service, policy and package lifecycle tests.
    Read-only initial commands (on each host):
    ```bash
    cat /etc/redhat-release
-   rpm -q rollcall-common rollcall-client rollcall-server
+   rpm -q rollcall-common rollcall-client rollcall-client-gui rollcall-server
    getenforce
    sudo semanage permissive -l
    sudo semodule -lfull | grep rollcall

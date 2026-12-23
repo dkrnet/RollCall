@@ -23,7 +23,8 @@ class PamSetupTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for directory in ("etc/rollcall", "etc/pam.d", "etc/profile.d",
-                          "etc/xdg/autostart", "usr/share/doc/rollcall/pam"):
+                          "etc/xdg/autostart", "usr/share/doc/rollcall/pam",
+                          "usr/libexec/rollcall"):
             (self.root / directory).mkdir(parents=True)
         for name in ("login", "sshd", "gdm-password"):
             (self.root / "etc/pam.d" / name).write_bytes(STACK)
@@ -31,6 +32,9 @@ class PamSetupTests(unittest.TestCase):
         for _, template in pam_setup.HOOKS.values():
             (self.root / "usr/share/doc/rollcall/pam" / template).write_bytes(
                 (ROOT / "config/pam" / template).read_bytes())
+        helper = self.root / "usr/libexec/rollcall/graphical-notice"
+        helper.write_bytes(b"fixture")
+        helper.chmod(0o755)
         self.ready = Mock()
         self.run = Mock()
 
@@ -75,11 +79,36 @@ class PamSetupTests(unittest.TestCase):
 
     def test_enable_only_installs_needed_hooks_and_disable_without_reporter(self):
         (self.root / "etc/pam.d/gdm-password").unlink()
+        (self.root / "usr/libexec/rollcall/graphical-notice").unlink()
         self.configure(True)
         self.assertFalse((self.root / DESKTOP).exists())
         self.ready.side_effect = RuntimeError("reporter stopped")
         self.configure(False)
         self.assertFalse((self.root / PROFILE).exists())
+
+    def test_graphical_services_require_optional_helper_before_activation(self):
+        helper = self.root / "usr/libexec/rollcall/graphical-notice"
+        helper.unlink()
+        for service in ("gdm-password", "xrdp-sesman"):
+            with self.subTest(service=service):
+                for graphical in ("gdm-password", "xrdp-sesman"):
+                    path = self.root / "etc/pam.d" / graphical
+                    if path.exists():
+                        path.unlink()
+                (self.root / "etc/pam.d" / service).write_bytes(STACK)
+                with self.assertRaisesRegex(pam_setup.PamSetupError, "Install rollcall-client-gui"):
+                    self.configure(True)
+                self.assertEqual((self.root / "etc/pam.d/sshd").read_bytes(), STACK)
+                self.assertFalse((self.root / PROFILE).exists())
+                self.assertFalse((self.root / DESKTOP).exists())
+        helper.write_bytes(b"fixture")
+        helper.chmod(0o755)
+        self.assertIn("xrdp-sesman", self.configure(True))
+        # Deactivation remains possible after erasing the optional package.
+        helper.unlink()
+        self.configure(False)
+        self.assertFalse((self.root / DESKTOP).exists())
+        self.assertEqual((self.root / "etc/pam.d/xrdp-sesman").read_bytes(), STACK)
 
     def test_readiness_failure_and_unrelated_hook_no_changes(self):
         self.ready.side_effect = RuntimeError("not ready")
