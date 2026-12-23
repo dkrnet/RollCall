@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Tuple
 
+from rollcall.common.auth_protocol import AuthenticationError, identifier, uuid_id
 from rollcall.common.config import DATA_DIRECTORY
 from rollcall.server.storage_models import (
     AuditEntry, BootApproval, EnrollmentAuditEntry, HostRecord, HostReporting, IdentityHold,
@@ -25,6 +26,14 @@ REQUEST_DEADLINE = ContextVar("repository_request_deadline", default=None)
 
 DATABASE_NAME = "rollcall.sqlite3"
 SQLITE_MINIMUM = (3, 24, 0)
+
+
+class HostSelectionError(ValueError):
+    """A hostname selector matched no host or more than one host."""
+
+    def __init__(self, *, ambiguous=False):
+        self.ambiguous = ambiguous
+        super().__init__("Ambiguous host name" if ambiguous else "Unknown host name")
 
 
 class StorageError(RuntimeError):
@@ -315,6 +324,21 @@ class RepositoryTransaction:
             query += " WHERE " + " AND ".join(clauses)
         for row in self._db.execute(query + " ORDER BY host_id", args):
             yield _host(row)
+
+    def resolve_host_selector(self, selector: str) -> str:
+        """Resolve a repository-local administrative selector in the caller's transaction."""
+        identifier(selector, maximum=256)
+        try:
+            return uuid_id(selector)
+        except AuthenticationError:
+            pass
+        matches = self.hosts(host_name=selector)
+        first = next(matches, None)
+        if first is None:
+            raise HostSelectionError()
+        if next(matches, None) is not None:
+            raise HostSelectionError(ambiguous=True)
+        return first.host_id
 
     def hosts_for_derived_machine(self, derived_machine_id: str) -> Iterator[HostRecord]:
         rows = self._db.execute(
