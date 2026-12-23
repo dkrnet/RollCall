@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Isolated checks for the candidate SPEC and staged payload (not RPM builds)."""
 import ast
+import os
 import importlib.util
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +121,48 @@ class PackagingTests(unittest.TestCase):
                                        "/usr/lib/systemd/system", "/usr/lib/tmpfiles.d",
                                        Path("unused"), Path("unused"), role=roles)
                 self.assertEqual(list(root.iterdir()), [])
+
+    def test_spec_private_temporary_directory_lifecycle(self):
+        # REGRESSION GUARD: staging, debug-info extraction and checks must
+        # inherit a build-owned TMPDIR even though RPM phases use separate shells.
+        macro = re.search(r"(?m)^%define rc_build_tmp_setup (.+)$", SPEC).group(1)
+        for phase in ("prep", "build", "install", "check"):
+            self.assertIn(f"%{phase}\n%{{rc_build_tmp_setup}}\n", SPEC)
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = Path(tmp) / "build tree"
+            builddir.mkdir()
+            caller_tmp = Path(tmp) / "caller"
+            caller_tmp.mkdir()
+            setup = macro.replace("%{_builddir}", str(builddir))
+            probe = (
+                "import os, stat, tempfile; "
+                "p = os.environ['TMPDIR']; "
+                "assert tempfile.gettempdir() == p; "
+                "assert stat.S_IMODE(os.stat(p).st_mode) == 0o700; "
+                "print(p); "
+                "open(os.path.join(p, 'artifact'), 'w').close()"
+            )
+            seen = set()
+            for status in (0, 1):
+                result = subprocess.run(
+                    ["bash", "-ec", setup + '\n"$1" -c "$2"\nexit "$3"',
+                     "rpm-phase", sys.executable, probe, str(status)],
+                    env={**os.environ, "TMPDIR": str(caller_tmp)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                path = Path(result.stdout.strip()).resolve()
+                self.assertEqual(path.parent, builddir.resolve())
+                self.assertTrue(path.name.startswith(".rollcall-tmp."))
+                self.assertNotIn(path, seen)
+                seen.add(path)
+                self.assertFalse(path.exists())
+                self.assertEqual(list(caller_tmp.iterdir()), [])
+            self.assertEqual(list(builddir.iterdir()), [])
+            # An unavailable build directory must fail, not fall back to /tmp.
+            bad_setup = macro.replace("%{_builddir}", str(builddir / "missing"))
+            failed = subprocess.run(["bash", "-ec", bad_setup], capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
 
     def test_spec_role_partition_and_no_implicit_activation(self):
         sections = dict(re.findall(r"(?ms)^%files (\w+)\n(.*?)(?=^%files |^%changelog)", SPEC))
