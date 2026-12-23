@@ -26,7 +26,7 @@ repository host if necessary. The standalone listener cannot resolve a
 system-wide mod_wsgi RPM conflict.
 
 Build on each target using subscribed/site-approved mirrored RPM repositories:
-`rpm-build`, `make`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, and the
+`rpm-build`, `make`, `systemd-rpm-macros`, `selinux-policy-devel`, `findutils`, `coreutils`, and the
 selected Python RPM and cryptography RPM. Client or combined builds also
 require `gcc` and `pam-devel`; server-only builds do not. Runtime dependencies are declared in the SPEC, including
 GTK3 and logind libraries for the client and httpd/mod_ssl/version-matched
@@ -46,6 +46,14 @@ git archive --format=tar --prefix=rollcall-0.1.0/ HEAD |
 cp packaging/rollcall.spec ~/rpmbuild/SPECS/
 rpmbuild -ba ~/rpmbuild/SPECS/rollcall.spec
 ```
+
+The SPEC automatically creates a private temporary directory under RPM's
+configured build directory (normally `~/rpmbuild/BUILD`) for each build phase,
+exports `TMPDIR` to build tools, debug-info extraction and regression tests,
+and removes it on shell exit, including ordinary build failures. No manual
+temporary directory or environment setting is required. The builder's site
+policy must permit normal build-artifact access within its build directory;
+RollCall does not modify fapolicyd or SELinux policy to enable builds.
 
 ### Select the RPMs to build
 
