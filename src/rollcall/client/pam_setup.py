@@ -176,17 +176,23 @@ def ready(root):
     if module is None:
         raise PamSetupError("Install the RollCall client RPM first")
     protected_file(module)
-    subprocess.run(["/usr/sbin/selinuxenabled"], check=True, timeout=5)
+    # Disabled SELinux is supported; permissive mode still has active labels.
+    status = subprocess.run(["/usr/sbin/selinuxenabled"], check=False, timeout=5).returncode
+    if status not in (0, 1):
+        raise PamSetupError("Unable to determine SELinux status")
+    selinux_enabled = status == 0
     subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "rollcall-client.service"],
                    check=True, timeout=5)
     for name, (label, mode) in SOCKETS.items():
         path = root / "run/rollcall" / name
         info = path.lstat()
-        context = os.getxattr(path, "security.selinux", follow_symlinks=False).split(b":", 3)
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0
-                or stat.S_IMODE(info.st_mode) != mode
-                or len(context) < 3 or context[2] != label.encode("ascii")):
-            raise PamSetupError(f"Reporter PAM listener not ready or correctly labeled: {name}")
+                or stat.S_IMODE(info.st_mode) != mode):
+            raise PamSetupError(f"Reporter PAM listener not ready: {name}")
+        if selinux_enabled:
+            context = os.getxattr(path, "security.selinux", follow_symlinks=False).split(b":", 3)
+            if len(context) < 3 or context[2] != label.encode("ascii"):
+                raise PamSetupError(f"Reporter PAM listener not correctly labeled: {name}")
 
 
 def hook_plans(root, state, present, enable):
