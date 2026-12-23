@@ -32,7 +32,7 @@ def _parser():
     def command(name, *, host=True, write=True, optional_reason=False):
         p = sub.add_parser(name)
         if host:
-            p.add_argument("--host", required=True,type=host_uuid)
+            p.add_argument("--host", required=True, help="exact host UUID, hostname or FQDN (unique match required)")
         if write:
             p.add_argument("--reason",required=not optional_reason,
                            help="Audit reason (default for routine enrollment: Initial host enrollment)"
@@ -75,6 +75,8 @@ def _parser():
 
 def _request(args):
     command = args.command
+    if command != "enroll":
+        identifier(args.host, maximum=256)
     if command == "enrollment-status":
         return "enrollment_status", {"host_id":args.host}
     if command == "enroll" and args.reason is None:
