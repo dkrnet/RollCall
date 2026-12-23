@@ -178,7 +178,13 @@ instead claims the token after login, only on an interactive terminal
 controlling terminal. No terminal text is sent through PAM, printed to
 a redirected stream, or transmitted by SCP/SFTP. The example profile
 fragment in config/pam/rollcall-terminal.sh.example invokes this helper
-only for interactive shells and clears the token afterward. A production
+only for interactive shells and clears the token afterward. The unprivileged
+helper checks the login shell's absolute HOME (NSS home fallback) for
+`.hushlogin` before claiming the token or displaying even a failure message.
+It consumes the local environment token regardless; if the quiet-login
+preference cannot be determined, it stays silent. This applies to console and
+SSH regardless of PAM_SILENT; graphical delivery, reporting and explicit
+queries are unchanged. A production
 launcher and profile packaging remain to be finalized; shell-specific
 and SSH environment propagation must be verified in live tests.
 
