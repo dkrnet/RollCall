@@ -168,10 +168,9 @@ def ready(root):
     if (not all((config.repository_origin, config.host_id, config.key_path, config.ca_file))
             or config.runtime_directory != Path("/run/rollcall")):
         raise PamSetupError("Configure the client with the standard runtime path before enabling PAM")
-    for name in ("login-notice", "graphical-notice"):
-        _, info = protected_file(root / "usr/libexec/rollcall" / name)
-        if not info.st_mode & 0o111:
-            raise PamSetupError(f"Missing executable helper: {name}")
+    _, info = protected_file(root / "usr/libexec/rollcall/login-notice")
+    if not info.st_mode & 0o111:
+        raise PamSetupError("Missing executable helper: login-notice")
     modules = [root / lib / "security/pam_rollcall.so" for lib in ("usr/lib64", "usr/lib")]
     module = next((path for path in modules if exists(path)), None)
     if module is None:
@@ -249,6 +248,15 @@ def configure_pam(enable, *, root=Path("/"), check_ready=ready, run=subprocess.r
         if enable:
             check_ready(root)
         present, stacks = stack_plans(root / "etc/pam.d", enable)
+        # REGRESSION GUARD: headless PAM setup does not need the optional
+        # desktop package. Do not silently enable an incomplete GUI login path.
+        if enable and present & {"gdm-password", "xrdp-sesman"}:
+            helper = root / "usr/libexec/rollcall/graphical-notice"
+            if not exists(helper):
+                raise PamSetupError("Install rollcall-client-gui before enabling graphical PAM services")
+            _, info = protected_file(helper)
+            if not info.st_mode & 0o111:
+                raise PamSetupError("Missing executable helper: graphical-notice")
         hooks = hook_plans(root, state, present, enable)
         # Install hooks before enabling stacks; remove stacks before hooks.
         for target, record, expected, old in hooks if enable else ():
