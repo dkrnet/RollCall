@@ -88,12 +88,11 @@ rollcall status --all
 # On the repository host only (using an authorized local identity):
 rollcall-admin hosts --all --json
 rollcall-admin list --all --min-age 24h
-rollcall-admin enrollment-status --host HOST_UUID --json
+rollcall-admin enrollment-status --host client.example --json
 ```
 
 Own sessions are the default. All-session reads and writes are authorized
-centrally. Both list commands support `--min-age AGE` (whole seconds or an integer with suffix `s`, `m`, `h`, `d`, `w`); only sessions at least that old since their known start, as of the repository clock, match. Unknown/invalid start times do not match; stale and closing sessions remain eligible and retain their freshness/state. Combine the filter with other list filters and any output format; it never removes or modifies sessions. Host filtering accepts exact UUID, hostname or FQDN; only UUIDs
-are accepted for mutations. The status distinguishes recent, stale, unknown,
+centrally. Both list commands support `--min-age AGE` (whole seconds or an integer with suffix `s`, `m`, `h`, `d`, `w`); only sessions at least that old since their known start, as of the repository clock, match. Unknown/invalid start times do not match; stale and closing sessions remain eligible and retain their freshness/state. Combine the filter with other list filters and any output format; it never removes or modifies sessions. Own-session listings (including PAM notices) are sorted by hostname, username, then session start time (oldest first). All-session listings sort by username, hostname, then start time. Unknown/invalid starts sort last within each group. Host filtering accepts exact UUID, hostname or FQDN. All `rollcall-admin` commands that take `--host` accept the same values; single-host administration requires a unique exact name match. Use a UUID when a name is ambiguous; no operation changes multiple enrolled hosts based on a name. The status distinguishes recent, stale, unknown,
 incomplete, held and disabled hosts; zero known sessions on an unreported
 host is not verified empty. JSON contains authorized actual values, not the
 anonymized standalone discovery diagnostic. Do not export raw CLI inventories.
