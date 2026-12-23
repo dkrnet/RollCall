@@ -183,6 +183,8 @@ with only route and body. They are never multiplexed or interchangeable.
 | approve_instance | host_id, credential_ref, boot_id, expected_prior_boot, reason |
 | enrollment_status | host_id |
 
+For protected local host-specific operations, the existing host_id string accepts a canonical UUID or exact stored hostname/FQDN. An individual removal key must use the same selector as its scope; the authority resolves a unique name after role authorization inside the operation's transaction and constructs canonical UUID keys for the resulting mutation/audit. Missing names return 404/not_found; ambiguous names return 409/ambiguous_host. Network host identity fields remain UUID-only; no changes to signed read digests or remote routes.
+
 Success returns sessions for query; removed count for remove; host_id and
 credential_ref for enroll; credential_ref for rotate; host/credentials/hold/approval
 for enrollment_status; empty object for the remaining mutations. All existing
