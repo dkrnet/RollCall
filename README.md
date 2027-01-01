@@ -144,7 +144,7 @@ A compromised privileged enrolled host can falsely attest user identities for re
 
 ## Session information and planned interfaces
 
-The OS determines whether a session exists. Each known record identifies the host, boot, session, owner, start time, service/type, remote origin, terminal/display, last-known OS state, idle information, state observation time and last verification where available. Unknown values remain unknown. Closing sessions remain visible; idle and verification freshness are separate from OS state.
+The OS determines whether a session exists. Each known record identifies the host, boot, session, owner, start time, service/type, remote origin, terminal/display, last-known OS state, idle information, state observation time and last verification where available. Unknown values remain unknown. Closing sessions remain visible; idle and verification freshness are separate from OS state. Human-readable idle durations use `HH:MM:SS`, with an elapsed-day prefix for periods of 24 hours or more (e.g. `yes (2d 03:04:05)`).
 
 - Login: concise terminal or graphical notification after authentication/authorization, excluding the current login only when reliably identified. The default end-to-end PAM display deadline is two seconds; GUI dialogs are nonmodal by default and modality is configurable. Neither notification nor reporting prevents normal login/logout; logout never waits for the network.
 - Query: `rollcall list` (own by default), authorized `--all`, combinable `--user`, `--uid`, `--host`, `--min-age`, plus `--verbose`, `--json`, `rollcall hosts`, `rollcall status`, help/version. Exact output and exit-code contracts remain to be designed.
