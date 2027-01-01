@@ -34,7 +34,14 @@ def idle(row, now):
         return "no"
     if row.idle_since_us is None or not 0 <= row.idle_since_us <= now:
         return "yes"
-    return "yes (%ds)" % ((now - row.idle_since_us) // 1_000_000)
+    seconds = (now - row.idle_since_us) // 1_000_000
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    duration = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    if days:
+        duration = f"{days}d {duration}"
+    return f"yes ({duration})"
 
 
 def _column_widths(headers, rows):
